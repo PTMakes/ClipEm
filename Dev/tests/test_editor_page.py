@@ -552,6 +552,31 @@ def test_ctrl_and_shift_pick_clips_and_show_the_bulk_bar(clips, page):
     assert tools.js(PICKED) == []
 
 
+@pytest.mark.parametrize("modifiers", [2, 8, 2 | 8], ids=["ctrl", "shift", "ctrl+shift"])
+def test_the_wheel_scrolls_the_clip_list_with_ctrl_or_shift_held(clips, page, modifiers):
+    tools = page(clips(30))
+    tools.call("Emulation.setDeviceMetricsOverride", width=1600, height=900, deviceScaleFactor=1, mobile=False)
+    assert tools.wait_for("list.scrollHeight > list.clientHeight + 200"), "the list doesn't overflow"
+    ratio = tools.js("devicePixelRatio")
+    # DevTools input skips Electron's Ctrl+wheel zoom: what stops it is the page cancelling the wheel.
+    tools.js("window.wheels = []; addEventListener('wheel', (e) => wheels.push(e.defaultPrevented))")
+    box = tools.js("(() => { const r = list.getBoundingClientRect();"
+                   " return [r.left + r.width / 2, r.top + r.height / 2]; })()")
+
+    def wheel(delta_y):
+        tools.call("Input.dispatchMouseEvent", type="mouseWheel", x=box[0], y=box[1],
+                   deltaX=0, deltaY=delta_y, modifiers=modifiers)
+
+    wheel(120)  # a real wheel turn, the keys held down
+    assert tools.wait_for("list.scrollTop > 0"), "the list didn't scroll down"
+    down = tools.js("list.scrollTop")
+    wheel(-120)
+    assert tools.wait_for(f"list.scrollTop < {down}"), "the list didn't scroll back up"
+    assert tools.js("wheels") == [True, True]
+    assert tools.js("devicePixelRatio") == ratio  # Ctrl didn't zoom the page
+    assert tools.js("list.scrollLeft") == 0
+
+
 def test_delete_all_moves_the_picked_clips_to_the_trash(clips, page, monkeypatch):
     folder = clips(3)
     shutil.copy(folder / "c2.mp4", folder / "c2-small.mp4")

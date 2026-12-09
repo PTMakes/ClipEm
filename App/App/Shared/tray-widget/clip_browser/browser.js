@@ -26,6 +26,19 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const list = $("clip-list");
 const EMPTY_TEXT = $("empty").textContent;
+
+// Ctrl and Shift are held to pick clips, so the wheel still scrolls the list
+// with them down: left alone, Ctrl+wheel would zoom the page and Shift+wheel
+// would scroll sideways.
+list.addEventListener("wheel", (e) => {
+  if (!e.ctrlKey && !e.shiftKey) return;
+  e.preventDefault();
+  // Shift may turn the wheel's turn into deltaX.
+  let delta = e.deltaY || e.deltaX;
+  if (e.deltaMode === WheelEvent.DOM_DELTA_LINE) delta *= 40;
+  else if (e.deltaMode === WheelEvent.DOM_DELTA_PAGE) delta *= list.clientHeight;
+  list.scrollTop += delta;
+}, { passive: false });
 const player = $("player");
 const hoverVideo = document.createElement("video");
 hoverVideo.preload = "auto";

@@ -4,7 +4,7 @@
     "date": "2026-12-09",
     "sections": {
       "New Features": [
-        "Clip list: Ctrl-click clips to pick them one by one, Shift-click to pick a range, Ctrl+A for every clip shown. Esc or the X goes back to one.",
+        "Clip list: Ctrl-click clips to pick them one by one, Shift-click to pick a range, Ctrl+A for every clip shown. Esc or the X goes back to one. The mouse wheel still scrolls the list while Ctrl or Shift is held.",
         "Bulk Actions for the picked clips: Delete All, Move All (to a folder you choose, with their copies, exports, saved edits and tags) and Set Tags.",
         "Tags: the Status marks are now tags, and you can add your own. The new tag button on each clip (and Set Tags) shows its tags, a box for a new one, and every tag used before. ClipEm's own tags still update as you edit and export.",
         "The Status filter is now Tags: tick one or more to show the clips with all of them."
