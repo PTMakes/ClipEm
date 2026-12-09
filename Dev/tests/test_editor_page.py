@@ -234,7 +234,7 @@ def test_the_game_filter_lists_clips_without_a_game_as_not_detected(tmp_path, pa
         "Replay-2026-10-25-22-00-00.mp4"]
 
 
-def test_the_status_filter_search_and_marks(tmp_path, page, monkeypatch):
+def test_the_tags_filter_search_and_marks(tmp_path, page, monkeypatch):
     subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:r=30:d=1",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", str(tmp_path / "source.mp4")], check=True)
     now = time.time()
@@ -254,30 +254,40 @@ def test_the_status_filter_search_and_marks(tmp_path, page, monkeypatch):
                                "Replay-2026-10-25-23-00-00-Deadlock.mp4": "Edited And Exported",
                                "Replay-2026-10-25-22-00-00-Sober.mp4": "Edited Not Exported",
                                "Replay-2026-10-25-21-00-00-Deadlock.mp4": None}
-    assert tools.js("[...$('filter-status').options].map((o) => o.text)") == [
-        "All", "Not Exported (2)", "Edited Not Exported (1)", "Edited And Exported (1)", "Exported Video (1)"]
+    # Each tag a clip has, with how many have it - the clips that aren't exported have Not Exported too.
+    options = "[...$('filter-tags-menu').querySelectorAll('label')].map((l) => l.textContent)"
+    assert tools.js(options) == ["Not Exported (2)", "Edited Not Exported (1)", "Edited And Exported (1)",
+                                 "Exported Video (1)"]
 
-    def pick(value):
-        tools.js(f"(() => {{ const c = $('filter-status'); c.value = {json.dumps(value)};"
-                 " c.dispatchEvent(new Event('change')); })()")
+    def pick(*tags):  # ticks just these
+        tools.js("(() => { for (const box of $('filter-tags-menu').querySelectorAll('input')) {"
+                 f" const want = {json.dumps(list(tags))}.includes(box.value);"
+                 " if (box.checked !== want) { box.checked = want; box.dispatchEvent(new Event('change')); } } })()")
 
-    pick("todo")
+    pick("Not Exported")
     assert tools.js(shown) == ["Replay-2026-10-25-22-00-00-Sober.mp4", "Replay-2026-10-25-21-00-00-Deadlock.mp4"]
-    pick("edited")
+    assert tools.js("$('filter-tags').textContent") == "Not Exported"
+    pick("Edited Not Exported")
     assert tools.js(shown) == ["Replay-2026-10-25-22-00-00-Sober.mp4"]
-    pick("exported")
+    pick("Not Exported", "Edited Not Exported")  # every one ticked
+    assert tools.js(shown) == ["Replay-2026-10-25-22-00-00-Sober.mp4"]
+    pick("Edited And Exported")
     assert tools.js(shown) == ["Replay-2026-10-25-23-00-00-Deadlock.mp4"]
-    pick("video")
+    pick("Exported Video")
     assert tools.js(shown) == ["Replay-2026-10-25-23-00-00-Deadlock-discord.mp4"]
-    pick("todo")
+    pick("Edited And Exported", "Exported Video")  # no clip has both
+    assert tools.js(shown) == []
+    pick()
+    assert tools.js("$('filter-tags').textContent") == "All" and len(tools.js(shown)) == 4
+    pick("Not Exported")
     search = ("(() => { const box = $('filter-search'); box.value = %s;"
               " box.dispatchEvent(new Event('input')); })()")
     tools.js(search % json.dumps("  deadLOCK 21-00 "))  # every word, any case
     assert tools.js(shown) == ["Replay-2026-10-25-21-00-00-Deadlock.mp4"]
     assert tools.js("$('clip-count').textContent") == "1 of 4"
-    # The status (not the search) is there again next time.
+    # The tags (not the search) are there again next time.
     reload(tools)
-    assert tools.js("$('filter-status').value") == "todo"
+    assert tools.js("filters.tags") == ["Not Exported"]
     assert tools.js("$('filter-search').value") == ""
     assert tools.js(shown) == ["Replay-2026-10-25-22-00-00-Sober.mp4", "Replay-2026-10-25-21-00-00-Deadlock.mp4"]
     # The filter button tucks them away (still applied), and that's remembered too.
@@ -451,3 +461,313 @@ def test_an_mpeg_ts_clip_plays_from_its_preview_copy(tmp_path, page):
     assert tools.wait_for("player.readyState >= 1 && isFinite(player.duration) || !!player.error", seconds=30)
     assert tools.js("player.error && player.error.message") is None
     assert tools.js("player.duration") == pytest.approx(3, abs=0.2) and tools.js("player.videoWidth") == 160
+
+
+# --- Picking several clips, the bulk bar and tags ------------------------------------
+
+SHOWN = "[...document.querySelectorAll('#clip-list .clip')].map((li) => li.dataset.name)"
+PICKED = "[...document.querySelectorAll('#clip-list .clip.picked')].map((li) => li.dataset.name)"
+
+
+@pytest.fixture
+def clips(tmp_path, monkeypatch):
+    """make(count) -> the folder with that many clips, newest first as
+    c1.mp4, c2.mp4... - its edits, export records and tags kept in tmp_path."""
+    editor_class = clip_browser.Editor
+    monkeypatch.setattr(clip_browser, "Editor", lambda: editor_class(
+        edits_dir=str(tmp_path / "edits"), exports_path=str(tmp_path / "exports.json"),
+        tags_path=str(tmp_path / "tags.json")))
+
+    def make(count):
+        folder = tmp_path / "clips"
+        folder.mkdir()
+        source = tmp_path / "source.mp4"
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:r=30:d=1",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source)], check=True)
+        now = time.time()
+        for index in range(1, count + 1):
+            shutil.copy(source, folder / f"c{index}.mp4")
+            os.utime(folder / f"c{index}.mp4", (now - 3600 * index, now - 3600 * index))
+        return folder
+
+    return make
+
+
+def click(tools, name, ctrl=False, shift=False):
+    tools.js(f"document.querySelector('#clip-list [data-name={json.dumps(name)}]').dispatchEvent("
+             f"new MouseEvent('click', {{bubbles: true, ctrlKey: {json.dumps(ctrl)}, shiftKey: {json.dumps(shift)}}}))")
+
+
+def key(tools, name, ctrl=False, target="document.activeElement"):
+    tools.js(f"{target}.dispatchEvent(new KeyboardEvent('keydown', "
+             f"{{key: {json.dumps(name)}, ctrlKey: {json.dumps(ctrl)}, bubbles: true}}))")
+
+
+def choose(tools, action):
+    tools.js(f"(() => {{ const c = $('bulk-action'); c.value = {json.dumps(action)};"
+             " c.dispatchEvent(new Event('change')); })()")
+
+
+def test_ctrl_and_shift_pick_clips_and_show_the_bulk_bar(clips, page):
+    tools = page(clips(5))
+    assert tools.wait_for("state.selected === 'c1.mp4'")
+    bar = "$('bulk-bar').hidden"
+    assert tools.js(bar) is True and tools.js(PICKED) == []
+    # Ctrl: one by one - the one clicked opens.
+    click(tools, "c3.mp4", ctrl=True)
+    assert tools.js(PICKED) == ["c1.mp4", "c3.mp4"] and tools.js("state.selected") == "c3.mp4"
+    assert tools.js(bar) is False and tools.js("$('bulk-count').textContent") == "2 selected"
+    assert tools.js("$('bulk-ok').disabled") is True  # nothing chosen yet
+    # Shift: from the last one clicked to this one.
+    click(tools, "c5.mp4", shift=True)
+    assert tools.js(PICKED) == ["c3.mp4", "c4.mp4", "c5.mp4"] and tools.js("state.selected") == "c5.mp4"
+    click(tools, "c1.mp4", shift=True)  # the range starts at the same clip
+    assert tools.js(PICKED) == ["c1.mp4", "c2.mp4", "c3.mp4"]
+    # Ctrl on a picked one takes it out, and what's open stays open.
+    click(tools, "c2.mp4", ctrl=True)
+    assert tools.js(PICKED) == ["c1.mp4", "c3.mp4"] and tools.js("state.selected") == "c1.mp4"
+    choose(tools, "delete")
+    assert tools.js("$('bulk-ok').disabled") is False
+    choose(tools, "")
+    assert tools.js("$('bulk-ok').disabled") is True
+    # Escape: back to the open clip.
+    key(tools, "Escape", target="document.body")
+    assert tools.js(bar) is True and tools.js(PICKED) == [] and tools.js("state.selected") == "c1.mp4"
+    # Ctrl+A in the list: every clip shown.
+    tools.js("document.querySelector('#clip-list .clip').focus()")
+    key(tools, "a", ctrl=True)
+    assert tools.js(PICKED) == tools.js(SHOWN) and len(tools.js(PICKED)) == 5
+    # The X clears it.
+    tools.js("$('bulk-clear').click()")
+    assert tools.js(bar) is True and tools.js(PICKED) == []
+    # A plain click: just that clip.
+    key(tools, "a", ctrl=True, target="document.body")
+    click(tools, "c4.mp4")
+    assert tools.js(bar) is True and tools.js(PICKED) == [] and tools.js("state.selected") == "c4.mp4"
+    # A clip a filter hides is no longer picked.
+    key(tools, "a", ctrl=True, target="document.body")
+    tools.js("(() => { const box = $('filter-search'); box.value = 'c2'; box.dispatchEvent(new Event('input')); })()")
+    assert tools.js(SHOWN) == ["c2.mp4"] and tools.js(bar) is True
+    tools.js("(() => { const box = $('filter-search'); box.value = ''; box.dispatchEvent(new Event('input')); })()")
+    assert tools.js(PICKED) == []
+
+
+def test_delete_all_moves_the_picked_clips_to_the_trash(clips, page, monkeypatch):
+    folder = clips(3)
+    shutil.copy(folder / "c2.mp4", folder / "c2-small.mp4")
+    monkeypatch.setattr(clip_browser, "move_to_trash", lambda path, system=None: os.remove(path))
+    tools = page(folder)
+    assert tools.wait_for("state.selected === 'c1.mp4'")
+    click(tools, "c2.mp4", ctrl=True)
+    choose(tools, "delete")
+    tools.js("window.confirm = () => false")  # No: nothing goes
+    tools.js("$('bulk-ok').click()")
+    assert tools.js(SHOWN) == ["c1.mp4", "c2.mp4", "c3.mp4"] and os.path.exists(folder / "c1.mp4")
+    assert tools.js(PICKED) == ["c1.mp4", "c2.mp4"] and tools.js("$('bulk-action').value") == "delete"
+    tools.js("window.asked = null; window.confirm = (text) => { window.asked = text; return true; }")
+    tools.js("$('bulk-ok').click()")
+    assert tools.wait_for("state.clips.length === 1"), tools.js("$('status').textContent")
+    assert "Move these 2 clips" in tools.js("asked") and "c2.mp4 (and c2-small.mp4)" in tools.js("asked")
+    assert sorted(os.listdir(folder)) == ["c3.mp4"]
+    assert tools.js(SHOWN) == ["c3.mp4"] and tools.js("$('bulk-bar').hidden") is True
+    assert "Moved 2 clips" in tools.js("$('status').textContent")
+    assert tools.js("$('bulk-action').value") == ""
+
+
+def test_move_all_asks_for_a_folder_then_moves_the_picked_clips(clips, page, tmp_path):
+    folder = clips(3)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    tools = page(folder)
+    assert tools.wait_for("state.selected === 'c1.mp4'")
+    assert tools.js("$('bulk-action').querySelector('[value=move]').hidden") is False  # ClipEm's window
+    click(tools, "c2.mp4", ctrl=True)
+    # Cancelling the folder dialog: nothing chosen.
+    tools.js("window.chooseFolder = async () => null")
+    choose(tools, "move")
+    assert tools.wait_for("$('bulk-action').value === ''")
+    assert tools.js("$('bulk-ok').disabled") is True
+    tools.js(f"window.asked = null; window.chooseFolder = async (from, title) => {{ asked = title;"
+             f" return {json.dumps(str(dest))}; }}")
+    choose(tools, "move")
+    assert tools.wait_for("!$('bulk-ok').disabled")
+    assert tools.js("asked") == "Move clips to"
+    assert tools.js("$('bulk-action').selectedOptions[0].text") == f"Move All → {dest}"
+    assert tools.js("$('bulk-action').title") == str(dest)
+    tools.js("$('bulk-ok').click()")
+    assert tools.wait_for("state.clips.length === 1"), tools.js("$('status').textContent")
+    assert sorted(os.listdir(dest)) == ["c1.mp4", "c2.mp4"] and sorted(os.listdir(folder)) == ["c3.mp4"]
+    assert tools.wait_for(f"$('status').textContent.startsWith({json.dumps(f'Moved 2 clips to {dest}')})"), \
+        tools.js("$('status').textContent")
+    assert tools.js("$('bulk-action').selectedOptions[0].text") == "Choose..."
+    assert tools.js("$('bulk-action').title") == ""
+
+
+def test_set_tags_on_several_clips_shows_which_have_which(clips, page):
+    folder = clips(3)
+    tools = page(folder)
+    assert tools.wait_for("state.selected === 'c1.mp4'")
+    tools.js("api('api/tags', {names: ['c1.mp4'], add: ['Funny']}).then(() => loadClips())")
+    assert tools.wait_for("state.clips[0].tags.includes('Funny')")
+    click(tools, "c2.mp4", ctrl=True)
+    choose(tools, "tags")
+    assert tools.wait_for("$('tags-dialog').open")
+    assert tools.js("$('tags-for').textContent") == "2 clips"
+    applied = "[...$('tags-applied').querySelectorAll('.tag-chip')].map((c) => c.querySelector('.tag-label').textContent)"
+    assert tools.js(applied) == ["Not Exported", "Funny 1 of 2"]
+    assert tools.js("$('tags-applied').querySelector('[data-tag=Funny]').classList.contains('partial')")
+    # Clicking the partial one puts it on both; a new one typed; Not Exported taken off.
+    tools.js("$('tags-applied').querySelector('[data-tag=Funny] .tag-label').click()")
+    tools.js("$('tags-input').value = '  montage  '")
+    key(tools, "Enter", target="$('tags-input')")
+    tools.js("$('tags-applied').querySelector('[data-tag=\"Not Exported\"] .tag-remove').click()")
+    assert tools.js(applied) == ["Funny", "montage"]
+    known = "[...$('tags-known').querySelectorAll('.tag-chip')].map((c) => c.dataset.tag)"
+    assert tools.js(known) == ["Not Exported", "Edited Not Exported", "Edited And Exported", "Exported Video",
+                               "Funny", "montage"]
+    tools.js("$('tags-save').click()")
+    assert tools.js("$('tags-dialog').open") is False
+    # Staged until OK.
+    assert tools.js("$('bulk-action').selectedOptions[0].text") == "Set Tags (+2 / −1)"
+    assert tools.js("state.clips.find((c) => c.name === 'c2.mp4').tags") == ["Not Exported"]
+    tools.js("$('bulk-ok').click()")
+    assert tools.wait_for("state.clips.find((c) => c.name === 'c2.mp4').tags.includes('montage')")
+    tags = "Object.fromEntries(state.clips.map((c) => [c.name, c.tags]))"
+    assert tools.js(tags) == {"c1.mp4": ["Funny", "montage"], "c2.mp4": ["Funny", "montage"],
+                              "c3.mp4": ["Not Exported"]}
+    badges = "[...document.querySelector('#clip-list [data-name=\"c2.mp4\"]').querySelectorAll('.badge')].map((b) => b.textContent)"
+    assert tools.js(badges) == ["Funny", "montage"]
+    assert tools.js("$('bulk-bar').hidden") is True
+    # Cancelling the dialog chooses nothing.
+    click(tools, "c3.mp4", ctrl=True)
+    choose(tools, "tags")
+    tools.js("$('tags-cancel').click()")
+    assert tools.js("$('bulk-action').value") == "" and tools.js("$('bulk-ok').disabled") is True
+
+
+def test_a_clips_tags_button_edits_its_tags_and_a_tag_can_be_forgotten(clips, page):
+    folder = clips(2)
+    tools = page(folder)
+    assert tools.wait_for("state.selected === 'c1.mp4'")
+    buttons = "[...document.querySelector('#clip-list .clip').querySelectorAll('.clip-action')].map((b) => b.className)"
+    assert tools.js(buttons) == ["clip-action clip-tags", "clip-action clip-reveal", "clip-action clip-delete"]
+    open_tags = "document.querySelector('#clip-list [data-name=\"c2.mp4\"] .clip-tags').click()"
+    tools.js(open_tags)
+    assert tools.js("$('tags-dialog').open") and tools.js("$('tags-for').textContent") == "c2.mp4"
+    assert tools.js("state.selected") == "c1.mp4"  # not opened
+    tools.js("$('tags-input').value = 'Clutch'; $('tags-add').click()")
+    tools.js("$('tags-cancel').click()")  # Cancel: not added
+    assert tools.js("state.clips.find((c) => c.name === 'c2.mp4').tags") == ["Not Exported"]
+    tools.js(open_tags)
+    tools.js("$('tags-input').value = 'Clutch'; $('tags-add').click()")
+    tools.js("$('tags-known').querySelector('[data-tag=\"Exported Video\"] .tag-label').click()")
+    tools.js("$('tags-save').click()")  # one clip: saved straight away
+    assert tools.wait_for("state.clips.find((c) => c.name === 'c2.mp4').tags.length === 3"), \
+        tools.js("JSON.stringify([$('status').textContent, state.clips.map((c) => [c.name, c.tags])])")
+    assert tools.js("state.clips.find((c) => c.name === 'c2.mp4').tags") == ["Not Exported", "Exported Video", "Clutch"]
+    custom = "document.querySelector('#clip-list [data-name=\"c2.mp4\"] .badge.custom')?.textContent || null"
+    assert tools.js(custom) == "Clutch"
+    # In the Tags filter.
+    options = "[...$('filter-tags-menu').querySelectorAll('label')].map((l) => l.textContent)"
+    assert "Clutch (1)" in tools.js(options)
+    # Forgetting it, from Previously Used: gone from every clip (ClipEm's own tags can't be).
+    tools.js("$('filter-tags-menu').querySelector('input[value=Clutch]').click()")
+    assert tools.js(SHOWN) == ["c2.mp4"]
+    tools.js(open_tags)
+    assert tools.js("$('tags-known').querySelector('[data-tag=\"Not Exported\"] .tag-remove')") is None
+    tools.js("window.confirm = (text) => { window.asked = text; return true; }")
+    tools.js("$('tags-known').querySelector('[data-tag=Clutch] .tag-remove').click()")
+    assert tools.wait_for("!state.knownTags.includes('Clutch')")
+    assert tools.js("asked") == "Remove the tag Clutch from 1 clip?"
+    assert tools.js("state.clips.find((c) => c.name === 'c2.mp4').tags") == ["Not Exported", "Exported Video"]
+    assert tools.js("filters.tags") == [] and len(tools.js(SHOWN)) == 2
+    tools.js("$('tags-cancel').click()")
+    assert tools.js("api('api/clips').then((d) => d.clips.find((c) => c.name === 'c2.mp4').tags)") == [
+        "Not Exported", "Exported Video"]
+
+
+def test_a_saved_status_filter_becomes_the_tags_filter(clips, page):
+    tools = page(clips(2))
+    tools.js("localStorage.setItem(FILTERS_KEY, JSON.stringify({game: '', status: 'edited', exports: true}))")
+    reload(tools)
+    assert tools.js("filters.tags") == ["Edited Not Exported"]
+    assert tools.js("$('filter-tags').textContent") == "Edited Not Exported" and tools.js(SHOWN) == []
+    tools.js("localStorage.setItem(FILTERS_KEY, JSON.stringify({status: 'nonsense'}))")
+    reload(tools)
+    assert tools.js("filters.tags") == [] and len(tools.js(SHOWN)) == 2
+
+
+def test_a_clip_list_asked_for_before_a_tag_save_doesnt_undo_it(clips, page):
+    """The list is polled: one that left before tags were saved, and comes
+    back after, has the old tags - it's asked for again, not shown."""
+    tools = page(clips(2))
+    assert tools.wait_for("state.selected === 'c1.mp4'")
+    tags = tools.js("""(async () => {
+      const real = api;
+      const stale = await real('api/clips');
+      let release;
+      const gate = new Promise((done) => { release = done; });
+      let first = true;
+      window.api = (path, body) => {
+        if (path !== 'api/clips' || !first) return real(path, body);
+        first = false;
+        return gate.then(() => stale);
+      };
+      const pending = loadClips();
+      await applyTags(['c2.mp4'], {add: ['Late'], remove: []});
+      release();
+      await pending;
+      window.api = real;
+      return state.clips.find((c) => c.name === 'c2.mp4').tags;
+    })()""")
+    assert tags == ["Not Exported", "Late"]
+    assert tools.js("loadClips().then(() => state.clips.find((c) => c.name === 'c2.mp4').tags)") == [
+        "Not Exported", "Late"]
+
+
+def test_the_tags_dialog_opened_again_straight_after_cancel_stays_open(clips, page):
+    """Cancel's close event arrives a moment later - it mustn't cancel the
+    edit the dialog was opened again for."""
+    tools = page(clips(2))
+    assert tools.wait_for("state.selected === 'c1.mp4'")
+    tools.js("openTagsDialog(['c2.mp4'], () => {}); $('tags-cancel').click();"
+             " window.saved = null; openTagsDialog(['c2.mp4'], (changes) => { window.saved = changes; })")
+    tools.js("new Promise((done) => setTimeout(done, 200))")
+    assert tools.js("$('tags-dialog').open") is True and tools.js("tagEdit !== null")
+    tools.js("$('tags-input').value = 'Clutch'; $('tags-add').click(); $('tags-save').click()")
+    assert tools.js("saved") == {"add": ["Clutch"], "remove": []}
+
+
+@pytest.mark.parametrize("how", ["move", "rename"])
+def test_an_edit_made_just_before_a_move_or_rename_is_kept(clips, page, tmp_path, how):
+    """The edit's saved (a moment after it's made) before the clip goes -
+    a save that came after would find no clip to save it for."""
+    folder = clips(2)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    tools = page(folder)
+    assert tools.wait_for("state.selected === 'c1.mp4' && ed.info")
+    tools.js("change(() => { ed.fade_in = 0.7; })")  # saved after SAVE_DELAY_MS
+    if how == "move":
+        tools.js(f"moveClips(['c1.mp4', 'c2.mp4'], {json.dumps(str(dest))})")
+        assert tools.wait_for("state.clips.length === 0 || !state.clips.some((c) => c.name === 'c1.mp4')")
+        assert tools.wait_for("$('status').textContent.startsWith('Moved 2 clips')"), tools.js("$('status').textContent")
+        tools.js(f"api('api/folder', {{path: {json.dumps(str(dest))}}})")
+        name = "c1.mp4"
+    else:
+        tools.js("renameClip('c1.mp4', 'Renamed')")
+        assert tools.wait_for("state.selected === 'Renamed.mp4' && ed.info"), tools.js("$('status').textContent")
+        name = "Renamed.mp4"
+    saved = tools.js(f"api('api/project?name={name}').then((d) => d.project.fade_in)")
+    assert saved == pytest.approx(0.7)
+
+
+def test_set_tags_chosen_for_some_clips_is_dropped_when_others_are_picked(clips, page):
+    tools = page(clips(3))
+    assert tools.wait_for("state.selected === 'c1.mp4'")
+    click(tools, "c2.mp4", ctrl=True)
+    choose(tools, "tags")
+    tools.js("$('tags-input').value = 'Funny'; $('tags-add').click(); $('tags-save').click()")
+    assert tools.js("$('bulk-ok').disabled") is False
+    click(tools, "c3.mp4", ctrl=True)  # worked out for c1 and c2, not c3
+    assert tools.js("$('bulk-action').value") == "" and tools.js("$('bulk-ok').disabled") is True

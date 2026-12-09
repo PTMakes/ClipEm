@@ -65,12 +65,15 @@ sys.path.insert(0, SCRIPT_DIR)
 sys.path.insert(1, INSTALLER_DIR)
 sys.path.insert(2, os.path.join(SHARED_DIR, "Scripts"))
 import clip_edit  # noqa: E402
+import clip_move  # noqa: E402 - Installer/clip_move.py
 import clip_naming  # noqa: E402 - Scripts/clip_naming.py
+import clip_tags  # noqa: E402
 import editor_install  # noqa: E402
 import editor_window  # noqa: E402
 import encoders  # noqa: E402
 import obs_config  # noqa: E402
 import obs_install  # noqa: E402
+import replace_file  # noqa: E402 - Scripts/replace_file.py
 import ui_colors  # noqa: E402
 from autostart import applications_dir, window_desktop_entry, write_window_desktop_entry  # noqa: E402
 from clipem_common import (  # noqa: E402
@@ -126,6 +129,8 @@ EXPORT_SUFFIX_RE = re.compile(r"-(?:edit|discord|\d{3,4}p\d*)(?:-\d+)?$")
 # clip is there, even after its export is deleted - the clip's still been
 # exported (the list's "Exported" filter).
 EXPORTS_PATH = os.path.join(CACHE_DIR, "exports.json")
+# The clips' tags (clip_tags.py), by path like exports.json.
+TAGS_PATH = os.path.join(CACHE_DIR, "tags.json")
 LOCK_PATH = os.path.join(SCRIPT_DIR, ".clip_browser.lock")
 LAUNCH_PATH = "clipem-editor"
 # Public (no token): the launch page and the logo it and the editor use.
@@ -364,8 +369,10 @@ class Editor:
     per file version), saved projects, and the one export that can run."""
 
     def __init__(self, ffmpeg=None, edits_dir=EDITS_DIR, track_dir=TRACK_AUDIO_DIR, peaks_dir=PEAKS_DIR,
-                 exports_path=EXPORTS_PATH, assets_dir=ASSETS_DIR):
+                 exports_path=EXPORTS_PATH, assets_dir=ASSETS_DIR, tags_path=TAGS_PATH):
         self.assets_dir = assets_dir
+        self.tags = clip_tags.TagStore(tags_path)
+        self.move_job = MoveJob()
         self.ffmpeg = ffmpeg if ffmpeg is not None else find_ffmpeg()
         self.edits_dir, self.track_dir, self.peaks_dir = edits_dir, track_dir, peaks_dir
         self.exports_path = exports_path
@@ -377,7 +384,7 @@ class Editor:
         self._can_channels = None
         self._can_gate = None
         self._lock = threading.Lock()
-        self._edited = {}  # {project path: (its mtime, whether it's edited)} - has_project
+        self._edited = {}  # {project path: (its mtime, whether it's edited, when)} - has_project
 
     def _features(self):
         if self._found is None:
@@ -611,9 +618,18 @@ class Editor:
         came (false after Reset, or undoing every change) - the clip list's
         "Edited" (has_project)."""
         project = clip_edit.normalize_project(project, info, self.assets())
+        path = self.project_path(clip_path)
+        # When it last changed (a save of the same edit, as when the window
+        # closes, isn't a new edit): a new edit lapses hand changes to the
+        # built-in tags (clip_tags.stamp).
+        old = load_json(path, None)
+        old = old if isinstance(old, dict) else {}
+        same = {k: v for k, v in old.items() if k not in ("clip", "edited", "edited_at")} \
+            == json.loads(json.dumps(project))
+        edited_at = old.get("edited_at") if same else (time.time() if edited else None)
         os.makedirs(self.edits_dir, exist_ok=True)
-        write_text_atomic(self.project_path(clip_path),
-                          json.dumps({**project, "clip": os.path.realpath(clip_path), "edited": bool(edited)}))
+        write_text_atomic(path, json.dumps({**project, "clip": os.path.realpath(clip_path), "edited": bool(edited),
+                                            "edited_at": edited_at}))
         return project
 
     def move_project(self, old_project, clip_path):
@@ -713,13 +729,27 @@ class Editor:
             saved_at = os.path.getmtime(path)
         except OSError:
             return False
+        return self._edit_state(path, saved_at)[0]
+
+    def _edit_state(self, path, saved_at):
         cached = self._edited.get(path)
         if cached and cached[0] == saved_at:
-            return cached[1]
+            return cached[1:]
         saved = load_json(path, None)
         edited = not isinstance(saved, dict) or saved.get("edited") is not False
-        self._edited[path] = (saved_at, edited)
-        return edited
+        when = saved.get("edited_at") if isinstance(saved, dict) and edited else None
+        self._edited[path] = (saved_at, edited, when)
+        return edited, when
+
+    def edited_at(self, clip_path, mtime):
+        """When the clip's saved edit last changed, or None (not edited, or
+        saved before that was kept)."""
+        path = os.path.join(self.edits_dir, thumb_key(clip_path, mtime) + ".json")
+        try:
+            saved_at = os.path.getmtime(path)
+        except OSError:
+            return None
+        return self._edit_state(path, saved_at)[1]
 
     def export_origins(self, folder, names):
         """{export's file name: its original clip's name} for the clips in
@@ -1046,7 +1076,20 @@ def delete_clip(folder, name, editor, trash=None, attempts=10):
                 time.sleep(0.2)
         moved.append(os.path.basename(path))
     editor.forget_export(paths[0])
+    editor.tags.drop(paths[0])
     return moved
+
+
+def delete_clips(folder, names, editor, trash=None):
+    """delete_clip for each of names (the list's Delete All). Returns
+    {"files": [every file moved], "failed": [[name, why]]}."""
+    result = {"files": [], "failed": []}
+    for name in names if isinstance(names, list) else []:
+        try:
+            result["files"] += delete_clip(folder, name, editor, trash=trash)
+        except OSError as exc:
+            result["failed"].append([str(name), exc.strerror or str(exc)])
+    return result
 
 
 RENAME_SETTLE_SECONDS = 30  # a clip this new may still be getting its name and copies (tray_tracks, clip_post)
@@ -1132,8 +1175,219 @@ def rename_clip(folder, name, new_stem, editor, attempts=10, now=None):
         raise
     for old, new in renames:
         editor.move_project(projects[old], os.path.join(folder, new))
-    editor.move_export_records({os.path.join(folder, old): os.path.join(folder, new) for old, new in renames})
+    paths = {os.path.join(folder, old): os.path.join(folder, new) for old, new in renames}
+    editor.move_export_records(paths)
+    editor.tags.move(paths)
     return stem + ext
+
+
+class MoveError(Exception):
+    """A move that can't start - the message says why."""
+
+
+def move_group(folder, clips, origins, name):
+    """The files that move with the listed item `name`: it, its copies
+    (-tracks, -small, -extra) and the exports made from it beside it."""
+    clip = next((c for c in clips if c["name"] == name), None)
+    if not clip:
+        return []
+    group = [name] + [clip[key] for key in ("tracks_file", "small_file", "extra_file") if clip[key]]
+    for export in sorted(e for e, origin in origins.items() if origin == name):
+        export_clip = next((c for c in clips if c["name"] == export), None)
+        group += [export] + [export_clip[key] for key in ("tracks_file", "small_file", "extra_file")
+                             if export_clip and export_clip[key]]
+    return group
+
+
+def _same_drive(path, folder):
+    try:
+        return os.stat(path).st_dev == os.stat(folder).st_dev
+    except OSError:
+        return True
+
+
+def _move_file(path, target, copied, attempts=10):
+    """Moves path to target keeping its dates, never over a file there: a
+    rename on one drive, else a copy (under a hidden name until it's whole)
+    and the original removed. Retries for a moment while the file's in use
+    (Windows: the page may still have it open) - the rename, or removing the
+    original; a copy is only ever made once. A move that can't finish leaves
+    the file only where it was, and takes back the bytes it counted."""
+    for attempt in range(attempts):
+        try:
+            replace_file.rename_new(path, target, wait_seconds=0)
+            copied(os.path.getsize(target))
+            return
+        except FileExistsError:
+            raise
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.2)
+        except OSError:
+            if _same_drive(path, os.path.dirname(target)):
+                raise
+            break  # another drive: copied, below
+    counted = {"bytes": 0}
+
+    def counting(count):
+        counted["bytes"] += count
+        copied(count)
+
+    try:
+        clip_move._copy(path, target, counting)
+    except OSError:
+        copied(-counted["bytes"])
+        raise
+    for attempt in range(attempts):
+        try:
+            os.remove(path)
+            return
+        except PermissionError as exc:
+            if attempt == attempts - 1:
+                error = exc
+                break
+            time.sleep(0.2)
+        except OSError as exc:
+            error = exc
+            break
+    copied(-counted["bytes"])
+    try:
+        os.remove(target)  # still open: not moved, or it'd be in both folders
+    except OSError:
+        log.exception(f"Couldn't remove the copy {target} - {os.path.basename(path)} is in both folders")
+    raise error
+
+
+def _size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0  # gone meanwhile
+
+
+def move_problem(folder, dest):
+    """Why clips can't be moved from folder to dest, or None."""
+    if not isinstance(dest, str) or not os.path.isabs(dest) or not os.path.isdir(dest):
+        return "That folder isn't there."
+    if clip_move.same_folder(folder, dest):
+        return "The clips are already in that folder."
+    app, target = (os.path.normcase(os.path.realpath(p)) for p in (APP_DIR, dest))
+    if target == app or target.startswith(app.rstrip(os.sep) + os.sep):
+        # Uninstalling or reinstalling ClipEm deletes everything in there.
+        return "That folder is inside ClipEm's own App folder - pick one outside it."
+    return None
+
+
+def move_clips(folder, names, dest, editor, progress=lambda done, total: None):
+    """Moves the listed items `names` - each with its copies and its exports
+    beside it - into dest (the list's Move All). Their saved edits, export
+    records and tags go with them. Nothing's overwritten: an item with any
+    of its files' names already in dest stays where it is. Returns
+    {"moved": [names], "skipped": [names], "failed": [[name, why]]}."""
+    problem = move_problem(folder, dest)
+    if problem:
+        raise MoveError(problem)
+    clips = list_clips(folder)
+    origins = editor.export_origins(folder, [c["name"] for c in clips])
+    groups = []
+    taken = set()
+    for name in names if isinstance(names, list) else []:
+        group = [n for n in move_group(folder, clips, origins, name) if n not in taken]
+        if group:
+            taken.update(group)
+            groups.append((name, group))
+    sizes = {n: _size(os.path.join(folder, n)) for _name, group in groups for n in group}
+    total = sum(sizes.values())
+    done = {"bytes": 0}
+
+    def copied(count):
+        done["bytes"] += count
+        progress(done["bytes"], total)
+
+    def group_done(before, group):
+        """An item skipped or failed: its bytes count as done, once."""
+        done["bytes"] = before + sum(sizes[n] for n in group)
+        progress(done["bytes"], total)
+
+    result = {"moved": [], "skipped": [], "failed": []}
+    for name, group in groups:
+        before = done["bytes"]
+        if any(os.path.lexists(os.path.join(dest, n)) for n in group):
+            result["skipped"].append(name)
+            group_done(before, group)
+            continue
+        # Saved edits are keyed by path and mtime - read before the move (which keeps the mtime).
+        projects = {n: editor.project_path(os.path.join(folder, n)) for n in group}
+        done_here = []
+        try:
+            for n in group:
+                _move_file(os.path.join(folder, n), os.path.join(dest, n), copied)
+                done_here.append(n)
+        except OSError as exc:
+            for n in reversed(done_here):  # all of it or none
+                try:
+                    _move_file(os.path.join(dest, n), os.path.join(folder, n), lambda count: None)
+                except OSError:
+                    log.exception(f"Couldn't put {n} back")
+            if isinstance(exc, FileExistsError):
+                result["skipped"].append(name)  # one turned up there meanwhile
+            else:
+                result["failed"].append([name, exc.strerror or str(exc)])
+            group_done(before, group)
+            continue
+        # Each item's records as it goes: the editor closing mid-move (its
+        # thread goes with it) leaves what moved with what's known of it.
+        moved = {os.path.join(folder, n): os.path.join(dest, n) for n in group}
+        for n in group:
+            editor.move_project(projects[n], os.path.join(dest, n))
+        editor.move_export_records(moved)
+        editor.tags.move(moved)
+        result["moved"].append(name)
+    return result
+
+
+class MoveJob:
+    """The one Move All that can run, in the background: status is what
+    api/move-status sends - {"running", "done", "total", "result", "error"}."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._status = {"running": False, "done": 0, "total": 0, "result": None, "error": None}
+
+    @property
+    def status(self):
+        with self._lock:
+            return dict(self._status)
+
+    def running(self):
+        return self.status["running"]
+
+    def start(self, work):
+        """Runs work(progress) on a thread; False if a move's running."""
+        with self._lock:
+            if self._status["running"]:
+                return False
+            self._status = {"running": True, "done": 0, "total": 0, "result": None, "error": None}
+
+        def progress(done, total):
+            with self._lock:
+                self._status.update(done=done, total=total)
+
+        def run():
+            result, error = None, None
+            try:
+                result = work(progress)
+            except (OSError, MoveError) as exc:
+                error = str(exc)
+            except Exception as exc:  # noqa: BLE001 - reported to the page, not lost on a thread
+                log.exception("Move All failed")
+                error = str(exc)
+            with self._lock:
+                self._status.update(running=False, result=result, error=error)
+
+        threading.Thread(target=run, daemon=True).start()
+        return True
 
 
 def reveal_in_file_manager(path):
@@ -1316,6 +1570,66 @@ class Handler(BaseHTTPRequestHandler):
         if remaining > 0:
             self.close_connection = True  # short of its Content-Length: nothing more can follow on it
 
+    def _clips(self, folder, with_info=True):
+        """The listed clips with what the page shows of them, each with its
+        "auto" tags and "stamp" (clip_tags) - and the tags data they came from."""
+        editor = self.server.editor
+        clips = list_clips(folder)
+        exports = editor.last_exports(folder)
+        origins = editor.export_origins(folder, [clip["name"] for clip in clips])
+        mtimes = {clip["name"]: clip["mtime"] for clip in clips}
+        naming = clip_naming.load()
+        games = {clip["name"]: clip_naming.app_of(clip["name"], naming) for clip in clips}
+        exported = editor.export_times(folder)
+        # A clip with an export beside it named after it, but no record
+        # (exported before records were kept): exported then.
+        for name, origin in origins.items():
+            exported.setdefault(origin, mtimes[name])
+        data = editor.tags.load()
+        for clip in clips:
+            path = os.path.join(folder, clip["name"])
+            if with_info:
+                clip["duration"] = self.server.thumbnailer.info(path).get("duration")
+            clip["last_export"] = exports.get(clip["name"])
+            origin = origins.get(clip["name"])
+            clip["exported_from"] = {"name": origin, "time": mtimes[origin]} if origin else None
+            clip["exported"] = exported.get(clip["name"])
+            clip["edited"] = editor.has_project(path, clip["mtime"])
+            # An export goes under its clip's game (its own name has its suffix too).
+            clip["game"] = games[origin] if origin else games[clip["name"]]
+            # Its tags: the list's marks and Tags filter.
+            clip["auto"] = clip_tags.auto_tags(clip["exported_from"], clip["exported"], clip["edited"])
+            clip["stamp"] = clip_tags.stamp(clip["exported"], editor.edited_at(path, clip["mtime"]))
+            clip["tags"] = clip_tags.TagStore.tags_for(data, path, clip["auto"], clip["stamp"])
+        return clips, data
+
+    def _set_tags(self, folder, body):
+        names = body.get("names")
+        add, remove = body.get("add") or [], body.get("remove") or []
+        if not (isinstance(names, list) and isinstance(add, list) and isinstance(remove, list)):
+            self._json({"error": "Bad request."}, 400)
+            return
+        clips = {clip["name"]: clip for clip in self._clips(folder, with_info=False)[0]}
+        chosen = [clips[name] for name in names if name in clips]
+        if not chosen:
+            self._json({"error": "Those clips aren't there any more."}, 404)
+            return
+        self.server.editor.tags.change([(os.path.join(folder, c["name"]), c["auto"], c["stamp"]) for c in chosen],
+                                       add, remove)
+        log.info(f"Tags on {len(chosen)} clip(s): +{add} -{remove}")
+        data = self.server.editor.tags.load()
+        self._json({"clips": {c["name"]: clip_tags.TagStore.tags_for(data, os.path.join(folder, c["name"]),
+                                                                      c["auto"], c["stamp"]) for c in chosen},
+                    "known_tags": clip_tags.TagStore.known(data)})
+
+    def _busy(self):
+        """Why files can't be moved, deleted or renamed now, or None."""
+        if self.server.editor.export_job.running():
+            return "An export is running - wait for it to finish first."
+        if self.server.editor.move_job.running():
+            return "Clips are being moved - wait for that to finish first."
+        return None
+
     # -- routes ---------------------------------------------------------------
 
     def do_HEAD(self):
@@ -1350,33 +1664,16 @@ class Handler(BaseHTTPRequestHandler):
         elif route in UI_FILES:
             self._send_file(os.path.join(UI_DIR, UI_FILES[route]))
         elif route == "api/clips":
-            clips = list_clips(folder)
-            exports = self.server.editor.last_exports(folder)
-            origins = self.server.editor.export_origins(folder, [clip["name"] for clip in clips])
-            mtimes = {clip["name"]: clip["mtime"] for clip in clips}
-            naming = clip_naming.load()
-            games = {clip["name"]: clip_naming.app_of(clip["name"], naming) for clip in clips}
-            exported = self.server.editor.export_times(folder)
-            # A clip with an export beside it named after it, but no record
-            # (exported before records were kept): exported then.
-            for name, origin in origins.items():
-                exported.setdefault(origin, mtimes[name])
+            clips, data = self._clips(folder)
             for clip in clips:
-                path = os.path.join(folder, clip["name"])
-                clip["duration"] = self.server.thumbnailer.info(path).get("duration")
-                clip["last_export"] = exports.get(clip["name"])
-                origin = origins.get(clip["name"])
-                clip["exported_from"] = {"name": origin, "time": mtimes[origin]} if origin else None
-                # For the list's status filter and marks.
-                clip["exported"] = exported.get(clip["name"])
-                clip["edited"] = self.server.editor.has_project(path, clip["mtime"])
-                # An export goes under its clip's game (its own name has its suffix too).
-                clip["game"] = games[origin] if origin else games[clip["name"]]
-            self._json({"folder": folder, "clips": clips})
+                clip.pop("stamp")
+            self._json({"folder": folder, "clips": clips, "known_tags": clip_tags.TagStore.known(data)})
         elif route == "api/editors":
             self._json(editors_info())
         elif route == "api/project":
             self._get_project(folder)
+        elif route == "api/move-status":
+            self._json(self.server.editor.move_job.status)
         elif route == "api/export-status":
             self._json(self.server.editor.export_job.status)
         elif route.startswith("gate/"):
@@ -1517,8 +1814,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.editor.export_job.cancel()
                 self._json(self.server.editor.export_job.status)
             elif route == "api/delete":
-                if self.server.editor.export_job.running():
-                    self._json({"error": "An export is running - wait for it to finish first."}, 409)
+                if self._busy():
+                    self._json({"error": self._busy()}, 409)
                     return
                 try:
                     moved = delete_clip(folder, body.get("name"), self.server.editor)
@@ -1527,9 +1824,49 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 log.info(f"Moved to the trash: {', '.join(moved)}")
                 self._json({"files": moved})
+            elif route in ("api/delete-many", "api/move"):
+                if self._busy():
+                    self._json({"error": self._busy()}, 409)
+                    return
+                names = body.get("names")
+                if not isinstance(names, list) or not names:
+                    self._json({"error": "Pick some clips first."}, 400)
+                    return
+                if route == "api/delete-many":
+                    result = delete_clips(folder, names, self.server.editor)
+                    log.info(f"Moved to the trash: {', '.join(result['files'])}; failed: {result['failed']}")
+                    self._json(result)
+                    return
+                dest = body.get("to")
+                editor = self.server.editor
+                problem = move_problem(folder, dest)
+                if problem:
+                    self._json({"error": problem}, 400)
+                    return
+                if not editor.move_job.start(lambda progress: move_clips(folder, names, dest, editor, progress)):
+                    # Another window's move started meanwhile: its result isn't this one's.
+                    self._json({"error": "Clips are being moved - wait for that to finish first."}, 409)
+                    return
+                log.info(f"Moving {len(names)} clip(s) to {dest}")
+                self._json(editor.move_job.status)
+            elif route == "api/tags":
+                if self.server.editor.move_job.running():
+                    # A clip's tags are kept by its path, which the move is changing.
+                    self._json({"error": "Clips are being moved - wait for that to finish first."}, 409)
+                    return
+                self._set_tags(folder, body)
+            elif route == "api/tag-forget":
+                try:
+                    count = self.server.editor.tags.forget(body.get("tag"))
+                except ValueError as exc:
+                    self._json({"error": str(exc)}, 409)
+                    return
+                log.info(f"Forgot the tag {body.get('tag')!r} ({count} clip(s))")
+                data = self.server.editor.tags.load()
+                self._json({"clips": count, "known_tags": clip_tags.TagStore.known(data)})
             elif route == "api/rename":
-                if self.server.editor.export_job.running():
-                    self._json({"error": "An export is running - wait for it to finish first."}, 409)
+                if self._busy():
+                    self._json({"error": self._busy()}, 409)
                     return
                 name = body.get("name")
                 try:
@@ -1653,6 +1990,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if editor.export_job.running():
             self._json({"error": "An export is already running."}, 409)
+            return
+        if editor.move_job.running():
+            self._json({"error": "Clips are being moved - wait for that to finish first."}, 409)
             return
         saved = editor.load_project(clip, editor.info(source))
         if any(t.get("level") for t in saved["tracks"]) and not editor.can_level():

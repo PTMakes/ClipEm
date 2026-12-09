@@ -304,11 +304,39 @@ def test_the_tray_claims_each_clip_as_it_hears_of_it(monkeypatch, tmp_path):
 
 
 def test_a_clip_the_obs_script_already_took_is_left_to_it(monkeypatch):
-    snapshots = []
-    recorder = types.SimpleNamespace(snapshot=lambda: snapshots.append(1))
+    recorder = types.SimpleNamespace(snapshot=lambda: "snapshot")
+    monkeypatch.setattr(tray_tracks.threading, "Thread", lambda **_k: pytest.fail("nothing to finish"))
     finisher = tray_tracks.ClipFinisher(recorder, enabled=lambda: True, claim=lambda path, who: False)
     finisher.on_replay_saved({"savedReplayPath": "/x.mp4"})
-    assert snapshots == []
+
+
+@pytest.mark.parametrize("failing", ["snapshot", "settings"])
+def test_nothing_that_fails_leaves_the_clip_claimed(monkeypatch, failing):
+    """Once the tray claims a clip the OBS script won't finish it - so it's
+    claimed only when everything to finish it is in hand."""
+    def fail(*_args):
+        raise RuntimeError("broken")
+
+    recorder = FakeRecorder()
+    if failing == "snapshot":
+        recorder.snapshot = fail
+    else:
+        monkeypatch.setattr(tray_tracks.clip_naming, "load", fail)
+    claims = []
+    tray_tracks.ClipFinisher(recorder, enabled=lambda: True,
+                             claim=lambda path, who: claims.append(path) or True).on_replay_saved(
+        {"savedReplayPath": "/x.mp4"})
+    assert claims == []
+
+
+@pytest.mark.parametrize("saved", [{"target_mb": None, "crop_seconds": "lots"}, {"target_mb": -5, "crop_seconds": 0},
+                                   None, "garbled"])
+def test_garbled_script_settings_are_the_defaults(monkeypatch, saved):
+    monkeypatch.setattr(obs_config, "load_clip_script_settings", lambda: saved)
+    options = tray_tracks.finish_options()
+    assert options["target_mb"] == tray_tracks.clip_tracks.DEFAULT_TARGET_MB
+    assert options["crop_seconds"] == tray_tracks.clip_tracks.DEFAULT_CROP_SECONDS
+    assert options["reexport"] in (True, False)
 
 
 def test_the_bundled_ffmpeg_comes_first(monkeypatch, tmp_path):

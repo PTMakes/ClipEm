@@ -1,5 +1,21 @@
 [
   {
+    "version": "1.5.3",
+    "date": "2026-12-09",
+    "sections": {
+      "New Features": [
+        "Clip list: Ctrl-click clips to pick them one by one, Shift-click to pick a range, Ctrl+A for every clip shown. Esc or the X goes back to one.",
+        "Bulk Actions for the picked clips: Delete All, Move All (to a folder you choose, with their copies, exports, saved edits and tags) and Set Tags.",
+        "Tags: the Status marks are now tags, and you can add your own. The new tag button on each clip (and Set Tags) shows its tags, a box for a new one, and every tag used before. ClipEm's own tags still update as you edit and export.",
+        "The Status filter is now Tags: tick one or more to show the clips with all of them."
+      ],
+      "Fixes": [
+        "Post-clip saves take the clip sound out of the extra seconds more completely: it was measured quieter than it was in the recorded audio, so some of it stayed.",
+        "And some minor edge case bugs, like renaming files while changing folders, etc."
+      ]
+    }
+  },
+  {
     "version": "1.5.2",
     "date": "2026-11-20",
     "sections": {

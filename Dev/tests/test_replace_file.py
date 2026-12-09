@@ -56,3 +56,42 @@ def test_a_clip_being_read_is_replaced_once_its_let_go(tmp_path):
     threading.Timer(1.0, reader.close).start()
     replace_file.replace(str(partial), str(clip))
     assert clip.read_bytes() == b"new" and not os.path.exists(partial)
+
+
+def test_rename_new_never_replaces_a_file(tmp_path):
+    a, b = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    a.write_bytes(b"a")
+    b.write_bytes(b"b")
+    with pytest.raises(FileExistsError):
+        replace_file.rename_new(str(a), str(b))
+    assert a.read_bytes() == b"a" and b.read_bytes() == b"b"
+    replace_file.rename_new(str(a), str(tmp_path / "c.mp4"))
+    assert not a.exists() and (tmp_path / "c.mp4").read_bytes() == b"a"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows' own rename never replaces")
+def test_rename_new_on_a_drive_without_hard_links(tmp_path, monkeypatch):
+    def no_links(src, dst):
+        raise PermissionError(1, "Operation not permitted")  # what FAT / exFAT answer
+
+    monkeypatch.setattr(replace_file.os, "link", no_links)
+    a, b = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    a.write_bytes(b"a")
+    b.write_bytes(b"b")
+    with pytest.raises(FileExistsError):
+        replace_file.rename_new(str(a), str(b))
+    replace_file.rename_new(str(a), str(tmp_path / "c.mp4"))
+    assert (tmp_path / "c.mp4").read_bytes() == b"a" and b.read_bytes() == b"b"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a hard link and its original")
+def test_rename_new_across_drives_says_so(tmp_path, monkeypatch):
+    import errno
+
+    monkeypatch.setattr(replace_file.os, "link", lambda src, dst: (_ for _ in ()).throw(
+        OSError(errno.EXDEV, "Invalid cross-device link")))
+    a = tmp_path / "a.mp4"
+    a.write_bytes(b"a")
+    with pytest.raises(OSError) as raised:
+        replace_file.rename_new(str(a), str(tmp_path / "b.mp4"))
+    assert raised.value.errno == errno.EXDEV and a.exists()

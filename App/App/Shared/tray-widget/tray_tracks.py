@@ -201,6 +201,31 @@ def split_tracks(clip_path, snapshot, starts, duration, ffmpeg, log, suffix=clip
     return out_path
 
 
+def _number(value, default, kind):
+    try:
+        number = kind(value)
+    except (TypeError, ValueError):
+        return default
+    return number if number > 0 else default
+
+
+def finish_options():
+    """The OBS script's settings for finishing clips - its defaults for any
+    that are missing or garbled (a clip is never left unfinished over one)."""
+    try:
+        settings = obs_config.load_clip_script_settings()
+    except Exception:
+        log.exception("Couldn't read the clip script's settings - using the defaults")
+        settings = {}
+    settings = settings if isinstance(settings, dict) else {}
+    return {
+        "reexport": bool(settings.get("reexport_enabled")),
+        "target_mb": _number(settings.get("target_mb"), clip_tracks.DEFAULT_TARGET_MB, float),
+        "crop_seconds": _number(settings.get("crop_seconds"), clip_tracks.DEFAULT_CROP_SECONDS, int),
+        "naming": clip_naming.load(),
+    }
+
+
 class ClipFinisher:
     """Hooks the tray up to OBS's ReplayBufferSaved event."""
 
@@ -219,21 +244,16 @@ class ClipFinisher:
             clip_path = (event or {}).get("savedReplayPath")
             if not clip_path:
                 return
+            # Everything that could fail first: once claimed, the OBS script won't finish it.
+            options = finish_options()
+            snapshot = self._recorder.snapshot()
+            post_state = clip_post.read_state(clip_path=clip_path)  # now: the next press replaces it
             if not self._claim(clip_path, "tray"):
                 log.warning(f"{clip_path} was already taken by ClipEm's OBS script - leaving it to it.")
                 return
-            snapshot = self._recorder.snapshot()
-            post_state = clip_post.read_state(clip_path=clip_path)  # now: the next press replaces it
-            settings = obs_config.load_clip_script_settings()
         except Exception:
-            log.exception("Couldn't start finishing the saved clip")
+            log.exception("Couldn't start finishing the saved clip - leaving it to ClipEm's OBS script")
             return
-        options = {
-            "reexport": bool(settings.get("reexport_enabled")),
-            "target_mb": float(settings.get("target_mb", clip_tracks.DEFAULT_TARGET_MB)),
-            "crop_seconds": int(settings.get("crop_seconds", clip_tracks.DEFAULT_CROP_SECONDS)),
-            "naming": clip_naming.load(),
-        }
         threading.Thread(target=self._finish, args=(clip_path, snapshot, options, post_state), daemon=True).start()
 
     @staticmethod

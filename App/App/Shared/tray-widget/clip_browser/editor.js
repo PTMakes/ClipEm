@@ -295,6 +295,8 @@ function flushSave() {
       const clip = state.clips.find((c) => c.name === name);
       if (clip && clip.edited !== body.edited) {
         clip.edited = body.edited;
+        // Its built-in tags follow (the server's say so at the next poll too).
+        if (Array.isArray(clip.tags)) clip.tags = [...autoTags(clip), ...clip.tags.filter((t) => !BUILT_IN_TAGS.includes(t))];
         renderList();
       }
       if (ed.name === name) {

@@ -2213,7 +2213,8 @@ def open_dialog(start_tab=None, highlight=()):
                 shared.update(bytes=count, total=total)
 
             return clip_move.transfer(old, new, action == "move", os.path.join(APP_DIR, "cache", "edits"),
-                                      os.path.join(APP_DIR, "cache", "exports.json"), progress)
+                                      os.path.join(APP_DIR, "cache", "exports.json"), progress,
+                                      tags_path=os.path.join(APP_DIR, "cache", "tags.json"))
 
         def finished(result, exc):
             shared["running"] = False

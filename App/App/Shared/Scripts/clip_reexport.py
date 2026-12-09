@@ -142,7 +142,8 @@ def finish_unclaimed(clip_path, post_state, naming, wait_seconds=None):
         finish_post_save(ffmpeg, clip_path, post_state, {"naming": naming, "reexport": reexport_enabled,
                                                         "target_mb": target_mb, "crop_seconds": crop_seconds})
         return
-    clip_path = clip_naming.rename_clip(clip_path, naming, log=_log)
+    with _naming_lock:
+        clip_path = clip_naming.rename_clip(clip_path, naming, log=_log)
     if not ffmpeg:
         _log("no ffmpeg found (re-run ClipEm Setup to install it) - skipping")
         return
@@ -237,13 +238,6 @@ def on_event(event):
                    "crop_seconds": crop_seconds}
         threading.Thread(target=finish_post_save, args=(ffmpeg, clip_path, post_state, options), daemon=True).start()
         return
-    clip_path = clip_naming.rename_clip(clip_path, naming, log=_log)
-    if not (split_tracks_enabled or reexport_enabled):
-        return
-    ffmpeg = find_ffmpeg(SCRIPTS_DIR)
-    if not ffmpeg:
-        _log("no ffmpeg found (re-run ClipEm Setup to install it) - skipping")
-        return
     options = {
         "split_tracks": split_tracks_enabled,
         "app_labels": [],
@@ -252,4 +246,23 @@ def on_event(event):
         "crop_seconds": crop_seconds,
         "naming": naming,
     }
-    threading.Thread(target=process_clip, args=(ffmpeg, clip_path, options, _log), daemon=True).start()
+    # Not on this thread (OBS's own): on Windows the rename waits for the
+    # clip editor to let go of the new clip - up to replace_file.WAIT_SECONDS.
+    threading.Thread(target=finish_saved, args=(clip_path, options), daemon=True).start()
+
+
+# One clip named at a time: the next number counts the names already there.
+_naming_lock = threading.Lock()
+
+
+def finish_saved(clip_path, options):
+    """Names a saved clip, then makes its copies. Runs on a background thread."""
+    with _naming_lock:
+        clip_path = clip_naming.rename_clip(clip_path, options["naming"], log=_log)
+    if not (options["split_tracks"] or options["reexport"]):
+        return
+    ffmpeg = find_ffmpeg(SCRIPTS_DIR)
+    if not ffmpeg:
+        _log("no ffmpeg found (re-run ClipEm Setup to install it) - skipping")
+        return
+    process_clip(ffmpeg, clip_path, options, _log)

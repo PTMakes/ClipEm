@@ -34,7 +34,7 @@ import sys
 import tempfile
 import wave
 from itertools import accumulate
-from math import sqrt
+from math import cos, pi, sin, sqrt
 from operator import mul
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -68,6 +68,15 @@ FINE_SAMPLES = 72  # 1.5 ms either side of the envelope's match
 # fits a gain near 0, adding next to nothing - so this only rules out noise.
 MIN_CANCEL_SCORE = 0.1
 MIN_GAIN, MAX_GAIN = 0.01, 8.0
+# The gains are measured in this band: the track's AAC (OBS's, ffmpeg's) cuts
+# the highs - how much depends on the encoder and bitrate - and fitting the
+# whole sound to what's left of it would find it quieter than it is, leaving
+# some of it in. Below 1 kHz is mostly the game's, which would throw it off.
+GAIN_BAND_HZ = (1000, 14000)
+BAND_TAPS = 63
+# ...unless the sound has next to nothing there (a low thump): the game's
+# own highs would be most of what's measured, so the whole sound is.
+MIN_BAND_SHARE = 0.05
 
 
 # ---------------------------------------------------------------------------
@@ -451,6 +460,44 @@ def _fit(ref, sig, start):
     return dot / ref_energy, dot / sqrt(ref_energy * sig_energy)
 
 
+def _band_taps(band=None, taps=BAND_TAPS):
+    """A windowed-sinc (Hamming) band-pass filter: the difference of two
+    low-passes, each unity gain at DC."""
+    def lowpass(cutoff):
+        fc, mid = cutoff / RATE, taps // 2
+        h = [(2 * fc if i == mid else sin(2 * pi * fc * (i - mid)) / (pi * (i - mid)))
+             * (0.54 - 0.46 * cos(2 * pi * i / (taps - 1))) for i in range(taps)]
+        total = sum(h)
+        return [v / total for v in h]
+
+    low, high = band or GAIN_BAND_HZ
+    return [b - a for a, b in zip(lowpass(low), lowpass(high), strict=True)]
+
+
+def _filtered(samples, taps):
+    """samples (with len(taps) // 2 extra on each side, or zeros) filtered -
+    as many values as samples has, less the extra."""
+    return [sum(map(mul, taps, samples[i:i + len(taps)])) for i in range(len(samples) - len(taps) + 1)]
+
+
+def _band_gain(ref, sig, start):
+    """_fit's gain, of ref and sig in GAIN_BAND_HZ - what the track's
+    encoding keeps of the sound, with less of the game's low end in it. The
+    whole sound's, if it has little in that band."""
+    taps = _band_taps()
+    mid = len(taps) // 2
+    pad = [0.0] * mid
+    band_ref = _filtered(pad + list(ref) + pad, taps)
+    ref_energy = sum(map(mul, ref, ref))
+    if ref_energy <= 0 or sum(map(mul, band_ref, band_ref)) < MIN_BAND_SHARE * ref_energy:
+        return _fit(ref, sig, start)[0]
+    piece = sig[max(0, start - mid):start + len(ref) + mid]
+    piece = [0.0] * (mid - (start - max(0, start - mid))) + list(piece)
+    piece += [0.0] * (len(ref) + 2 * mid - len(piece))
+    gain, _score = _fit(band_ref, _filtered(piece, taps), 0)
+    return gain
+
+
 def find_sound(track_pcm, sound, around):
     """Where the sound starts in a track and how loud it is there:
     (start sample, left gain, right gain, score), or None if it isn't
@@ -482,8 +529,8 @@ def find_sound(track_pcm, sound, around):
     if best is None or best_score < MIN_CANCEL_SCORE:
         return None
     start = lo + best
-    gain_left, _ = _fit(list(sound[0]), left, start)
-    gain_right, _ = _fit(list(sound[1]), right, start)
+    gain_left = _band_gain(list(sound[0]), left, start)
+    gain_right = _band_gain(list(sound[1]), right, start)
     if not all(MIN_GAIN <= g <= MAX_GAIN for g in (gain_left, gain_right)):
         return None
     return start, gain_left, gain_right, best_score

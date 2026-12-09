@@ -17,6 +17,10 @@ const state = {
   editors: null,
   soundAllowed: true, // false after the browser refused to play with sound
   hovering: null, // {name, thumb, fraction}
+  picked: new Set(), // the clips Ctrl/Shift-clicked together (2+: the bulk bar)
+  anchor: null, // where a Shift-click's range starts
+  knownTags: [], // every tag to offer: ClipEm's own, then the user's (api/clips)
+  tagChanges: 0, // counts tag saves, so a list asked for before one isn't shown after it (loadClips)
 };
 
 const $ = (id) => document.getElementById(id);
@@ -170,6 +174,17 @@ function clipItem(clip) {
   });
   reveal.addEventListener("keydown", (e) => e.stopPropagation());
 
+  const tagButton = document.createElement("button");
+  tagButton.className = "clip-action clip-tags";
+  tagButton.title = "Tags";
+  tagButton.setAttribute("aria-label", "Tags");
+  tagButton.innerHTML = TAG_ICON;
+  tagButton.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openTagsDialog([clip.name], (changes) => applyTags([clip.name], changes));
+  });
+  tagButton.addEventListener("keydown", (e) => e.stopPropagation());
+
   const remove = document.createElement("button");
   remove.className = "clip-action clip-delete";
   remove.title = `Move to the ${TRASH_NAME}`;
@@ -184,14 +199,15 @@ function clipItem(clip) {
   const exportRow = document.createElement("div");
   exportRow.className = "clip-export-row";
   exportRow.append(exported, origin);
-  li.append(thumb, text, exportRow, reveal, remove);
+  li.append(thumb, text, exportRow, tagButton, reveal, remove);
   li.draggable = true;
   li.addEventListener("dragstart", (e) => {
     if (state.hovering) stopHover(state.hovering.thumb);
     e.dataTransfer.setData(CLIP_DRAG_TYPE, clip.name);
     e.dataTransfer.effectAllowed = "copy";
   });
-  li.addEventListener("click", () => select(clip.name));
+  li.addEventListener("mousedown", (e) => { if (e.shiftKey) e.preventDefault(); }); // no text selected
+  li.addEventListener("click", (e) => clickClip(clip.name, e));
   li.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(clip.name); }
   });
@@ -250,17 +266,15 @@ function updateItem(li, clip) {
   li.querySelector(".length").hidden = clip.duration == null;
   const badges = li.querySelector(".badges");
   badges.replaceChildren();
-  // Its status: an export is the finished video; a clip, edited and/or exported.
-  const status = from ? "video" : clip.exported != null ? "exported" : clip.edited ? "edited" : null;
-  if (status) {
+  // Its tags: ClipEm's own (colored as the status they were), then the user's.
+  const tags = clipTags(clip);
+  badges.title = tags.length ? `Tags: ${tags.join(", ")}` : "";
+  for (const tag of tags) {
     const badge = document.createElement("span");
-    badge.className = `badge status-${status}`;
-    const when = clip.exported ? ` ${shortWhen(clip.exported)}` : "";
-    [badge.textContent, badge.title] = {
-      video: ["Exported Video", "A video exported from the editor"],
-      edited: ["Edited Not Exported", "Edited, not exported yet"],
-      exported: ["Edited And Exported", `Exported${when}`],
-    }[status];
+    const status = TAG_STATUS[tag];
+    badge.className = status ? `badge status-${status}` : `badge tag${BUILT_IN_TAGS.includes(tag) ? "" : " custom"}`;
+    badge.textContent = tag;
+    badge.title = tag === "Edited And Exported" && clip.exported ? `Exported ${shortWhen(clip.exported)}` : tag;
     badges.append(badge);
   }
   for (const [key, label] of [["tracks_file", "+tracks"], ["small_file", "+small"]]) {
@@ -293,12 +307,41 @@ function updateItem(li, clip) {
     origin.querySelector("span").textContent = `Exported From ${formatWhen(from.time)}`;
   }
   li.classList.toggle("selected", clip.name === state.selected);
+  li.classList.toggle("picked", state.picked.size > 1 && state.picked.has(clip.name));
+  li.setAttribute("aria-selected", String(clip.name === state.selected || state.picked.has(clip.name)));
+}
+
+// ClipEm's own tags (clip_tags.py), in their order; the badge colors of the
+// statuses they were.
+const BUILT_IN_TAGS = ["Not Exported", "Edited Not Exported", "Edited And Exported", "Exported Video"];
+const TAG_STATUS = { "Edited Not Exported": "edited", "Edited And Exported": "exported", "Exported Video": "video" };
+const TAG_MAX = 32;
+
+// The tags ClipEm gives a clip (clip_tags.auto_tags).
+function autoTags(clip) {
+  if (clip.exported_from) return ["Exported Video"];
+  if (clip.exported != null) return ["Edited And Exported"];
+  return clip.edited ? ["Not Exported", "Edited Not Exported"] : ["Not Exported"];
+}
+
+function clipTags(clip) {
+  return Array.isArray(clip.tags) ? clip.tags : autoTags(clip);
+}
+
+// A tag as typed (clip_tags.clean), or "".
+function cleanTag(text) {
+  return String(text || "").replace(/\s+/g, " ").trim().slice(0, TAG_MAX).trim();
+}
+
+function sameTag(a, b) {
+  return a.toLowerCase() === b.toLowerCase();
 }
 
 const LINK_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2.3-2.3a2.6 2.6 0 0 0-3.7-3.7l-1 1M9.2 6.8a2.6 2.6 0 0 0-3.7 0L3.2 9.1a2.6 2.6 0 0 0 3.7 3.7l1-1"/></svg>';
 
 const TRASH_NAME = /Windows/.test(navigator.userAgent) ? "Recycle Bin" : "Trash";
 const FOLDER_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25v8a1 1 0 0 0 1 1h10.5a1 1 0 0 0 1-1v-6.5a1 1 0 0 0-1-1H8L6.5 3.25H2.75a1 1 0 0 0-1 1z"/></svg>';
+const TAG_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.25 2.25h5.2l6.3 6.3-5.2 5.2-6.3-6.3z"/><circle cx="5.25" cy="5.25" r="1.1"/></svg>';
 const TRASH_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.6 6.5v4.5M9.4 6.5v4.5"/></svg>';
 
 async function deleteClip(name) {
@@ -330,15 +373,8 @@ async function renameClip(name, typed) {
     if (state.selected === name) $("out-name").value = stem;
     return;
   }
-  if (state.hovering) stopHover(state.hovering.thumb);
-  hoverVideo.removeAttribute("src");
-  hoverVideo.load();
   const wasOpen = state.selected === name;
-  if (wasOpen) {
-    closeClip();
-    player.removeAttribute("src");
-    player.load();
-  }
+  await releaseFiles([name]);
   let renamed = null;
   let error = null;
   try {
@@ -353,30 +389,31 @@ async function renameClip(name, typed) {
 
 // ---------------------------------------------------------------------------
 // Filters (the rows under the title): words in the name or game, game, day
-// or hour, status, and whether exports are listed
+// or hour, tags, and whether exports are listed
 // ---------------------------------------------------------------------------
 
 const DAY_MS = 24 * 3600 * 1000;
-const filters = { search: "", game: "", date: "", status: "", exports: true };
+const filters = { search: "", game: "", date: "", tags: [], exports: true };
 const NO_GAME = "none:"; // the Game filter's "Not Detected" - no game name has the colon
 const filterControls = {
-  game: $("filter-game"), date: $("filter-date"), status: $("filter-status"), exports: $("filter-exports"),
+  game: $("filter-game"), date: $("filter-date"), exports: $("filter-exports"),
 };
-// The same names as the list's status tags (updateItem).
-const STATUSES = [["todo", "Not Exported"], ["edited", "Edited Not Exported"], ["exported", "Edited And Exported"],
-  ["video", "Exported Video"]];
+// The Status filter's saved choices, as the tags they became.
+const STATUS_TAGS = { todo: "Not Exported", edited: "Edited Not Exported", exported: "Edited And Exported",
+  video: "Exported Video" };
 // Remembered for next time: not the search or date (an hour or day that's
 // gone by would hide everything new).
-const SAVED_FILTERS = ["game", "status", "exports"];
+const SAVED_FILTERS = ["game", "tags", "exports"];
 
 function loadSavedFilters() {
   try {
     const saved = JSON.parse(localStorage.getItem(FILTERS_KEY) || "{}");
-    for (const key of SAVED_FILTERS) {
+    for (const key of ["game", "exports"]) {
       if (typeof saved[key] === typeof filters[key]) filters[key] = saved[key];
     }
+    if (Array.isArray(saved.tags)) filters.tags = saved.tags.filter((t) => typeof t === "string" && t);
+    else if (STATUS_TAGS[saved.status]) filters.tags = [STATUS_TAGS[saved.status]]; // before tags
   } catch (err) { /* storage unavailable or garbled - the defaults */ }
-  if (!STATUSES.some(([value]) => value === filters.status)) filters.status = "";
   filterControls.exports.checked = filters.exports;
 }
 
@@ -386,18 +423,10 @@ function saveFilters() {
   } catch (err) { /* storage unavailable - just not remembered */ }
 }
 
-// "video" for an export (the finished video), "exported" for a clip exported
-// (even if that export's since deleted), "edited" for a clip with a saved
-// edit, else "todo".
-function clipStatus(clip) {
-  if (clip.exported_from) return "video";
-  if (clip.exported != null) return "exported";
-  return clip.edited ? "edited" : "todo";
-}
-
-function inStatus(clip, value) {
-  const status = clipStatus(clip);
-  return value === "todo" ? status === "todo" || status === "edited" : status === value;
+// Whether the clip has every one of the tags.
+function hasTags(clip, tags) {
+  const own = clipTags(clip);
+  return tags.every((tag) => own.some((t) => sameTag(t, tag)));
 }
 
 function searchTerms() {
@@ -444,7 +473,7 @@ function matchesFilters(clip, terms = searchTerms()) {
     const text = `${clip.name} ${clip.game || ""}`.toLowerCase();
     if (!terms.every((term) => text.includes(term))) return false;
   }
-  if (filters.status && !inStatus(clip, filters.status)) return false;
+  if (filters.tags.length && !hasTags(clip, filters.tags)) return false;
   if (filters.game && (clip.game || NO_GAME) !== filters.game) return false;
   if (filters.date && !inDate(clip, filters.date)) return false;
   // Exports ticked (the default) lists the editor's exports with the clips.
@@ -452,7 +481,7 @@ function matchesFilters(clip, terms = searchTerms()) {
 }
 
 function filtering() {
-  return !!(searchTerms().length || filters.game || filters.date || filters.status || !filters.exports);
+  return !!(searchTerms().length || filters.game || filters.date || filters.tags.length || !filters.exports);
 }
 
 function visibleClips() {
@@ -522,14 +551,10 @@ function renderFilterOptions() {
   const dateItems = [];
   if (hourOptions.length) dateItems.push({ group: "Last 24 hours", options: hourOptions });
   if (days.size) dateItems.push({ group: "Days", options: options(days).sort(newest) });
-  // Of the clips Show Exports lists ("Not Exported" is never an export).
-  const listed = filters.exports ? state.clips : state.clips.filter((clip) => !clip.exported_from);
-  const statusOptions = STATUSES.map(([value, label]) =>
-    ({ value, label: `${label} (${listed.filter((clip) => inStatus(clip, value)).length})` }));
   setOptions(filterControls.game, gameOptions);
   setOptions(filterControls.date, dateItems);
-  setOptions(filterControls.status, statusOptions);
-  for (const key of ["game", "date", "status"]) {
+  renderTagFilter();
+  for (const key of ["game", "date"]) {
     filterControls[key].value = filters[key];
     filterControls[key].classList.toggle("active", !!filters[key]);
   }
@@ -542,6 +567,61 @@ for (const [key, control] of Object.entries(filterControls)) {
     renderList();
   });
 }
+
+// The Tags filter: a checkbox for each tag a clip has (and any ticked),
+// with how many of the clips Show Exports lists have it - ClipEm's own
+// first, then the user's A-Z. Shows the clips with every one ticked.
+function renderTagFilter() {
+  const listed = filters.exports ? state.clips : state.clips.filter((clip) => !clip.exported_from);
+  const counts = new Map();
+  for (const clip of state.clips) for (const tag of clipTags(clip)) if (!counts.has(tag)) counts.set(tag, 0);
+  for (const tag of filters.tags) if (![...counts.keys()].some((t) => sameTag(t, tag))) counts.set(tag, 0);
+  for (const clip of listed) for (const tag of clipTags(clip)) counts.set(tag, counts.get(tag) + 1);
+  const rank = (tag) => (BUILT_IN_TAGS.includes(tag) ? BUILT_IN_TAGS.indexOf(tag) : BUILT_IN_TAGS.length);
+  const tags = [...counts.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, undefined, { sensitivity: "base" }));
+  const menu = $("filter-tags-menu");
+  const signature = JSON.stringify([tags.map((t) => [t, counts.get(t)]), filters.tags]);
+  if (menu.dataset.signature !== signature) {
+    menu.dataset.signature = signature;
+    menu.replaceChildren(...tags.map((tag) => {
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = tag;
+      box.checked = filters.tags.some((t) => sameTag(t, tag));
+      box.addEventListener("change", () => {
+        filters.tags = box.checked ? [...filters.tags, tag] : filters.tags.filter((t) => !sameTag(t, tag));
+        saveFilters();
+        renderList();
+      });
+      label.append(box, `${tag} (${counts.get(tag)})`);
+      return label;
+    }));
+    if (!tags.length) menu.append(Object.assign(document.createElement("span"), { className: "muted", textContent: "No tags yet" }));
+  }
+  const button = $("filter-tags");
+  button.textContent = filters.tags.length ? filters.tags.join(", ") : "All";
+  button.title = filters.tags.length ? `Clips with every one of: ${filters.tags.join(", ")}` : "Every clip";
+  button.classList.toggle("active", filters.tags.length > 0);
+  $("filter-tags-wrap").classList.toggle("active", filters.tags.length > 0);
+}
+
+function setTagMenuOpen(open) {
+  $("filter-tags-menu").hidden = !open;
+  $("filter-tags").setAttribute("aria-expanded", String(open));
+}
+
+$("filter-tags").addEventListener("click", () => setTagMenuOpen($("filter-tags-menu").hidden));
+document.addEventListener("mousedown", (e) => {
+  if (!$("filter-tags-menu").hidden && !$("filter-tags-wrap").contains(e.target)) setTagMenuOpen(false);
+});
+$("filter-tags-wrap").addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("filter-tags-menu").hidden) {
+    e.stopPropagation();
+    setTagMenuOpen(false);
+    $("filter-tags").focus();
+  }
+});
 
 function searchChanged(e) {
   if (filters.search === e.target.value) return;
@@ -590,11 +670,420 @@ function renderList() {
   wanted.forEach((li, index) => {
     if (list.children[index] !== li) list.insertBefore(li, list.children[index] || null);
   });
+  // A clip a filter hides isn't one a bulk action should touch.
+  const names = new Set(shown.map((clip) => clip.name));
+  for (const name of [...state.picked]) if (!names.has(name)) state.picked.delete(name);
+  renderBulkBar();
   const total = state.clips.length;
   $("clip-count").textContent = !total ? "" : filtering() ? `${shown.length} of ${total}` : `${total}`;
   $("empty").textContent = total ? "No clips match these filters." : EMPTY_TEXT;
   $("empty").hidden = shown.length > 0;
 }
+
+// ---------------------------------------------------------------------------
+// Picking several clips (Ctrl/Cmd-click one by one, Shift-click a range,
+// Ctrl+A all shown) and the bulk bar: Delete All, Move All, Set Tags
+// ---------------------------------------------------------------------------
+
+function shownNames() {
+  return [...list.children].map((li) => li.dataset.name);
+}
+
+// A click on a clip: a plain one opens it alone; Ctrl/Cmd adds it to the
+// picked clips (or takes it out); Shift picks every clip shown from the last
+// one clicked to it. The one clicked opens either way (taking one out keeps
+// what's open).
+function clickClip(name, event) {
+  const toggle = event.ctrlKey || event.metaKey;
+  if (event.shiftKey) {
+    const names = shownNames();
+    const anchor = names.includes(state.anchor) ? state.anchor : names.includes(state.selected) ? state.selected : name;
+    const [from, to] = [names.indexOf(anchor), names.indexOf(name)].sort((a, b) => a - b);
+    const range = names.slice(from, to + 1);
+    state.picked = new Set(toggle ? [...state.picked, ...range] : range);
+    state.anchor = anchor;
+    renderBulkBar();
+    select(name);
+    return;
+  }
+  state.anchor = name;
+  if (toggle) {
+    if (!state.picked.size && state.selected && shownNames().includes(state.selected)) state.picked.add(state.selected);
+    if (state.picked.has(name)) {
+      state.picked.delete(name);
+      renderBulkBar();
+      return;
+    }
+    state.picked.add(name);
+    renderBulkBar();
+    select(name);
+    return;
+  }
+  state.picked = new Set([name]);
+  renderBulkBar();
+  select(name);
+}
+
+function pickAll() {
+  state.picked = new Set(shownNames());
+  renderBulkBar();
+}
+
+// Back to just the open clip.
+function clearPicked() {
+  state.picked = new Set(state.selected ? [state.selected] : []);
+  state.anchor = state.selected;
+  renderBulkBar();
+}
+
+// The picked clips, in the list's order - a bulk action's (2 or more).
+function pickedNames() {
+  return state.picked.size > 1 ? shownNames().filter((name) => state.picked.has(name)) : [];
+}
+
+// ClipEm's window's folder dialog (editor-window/main.js) - null if cancelled.
+function chooseFolder(defaultPath, title) {
+  return window.clipem.chooseFolder(defaultPath, title);
+}
+
+const bulk = { moveTo: null, tags: null }; // what Move All and Set Tags were given
+const bulkAction = $("bulk-action");
+const BULK_LABELS = Object.fromEntries([...bulkAction.options].map((o) => [o.value, o.text]));
+
+function resetBulk() {
+  bulk.moveTo = null;
+  bulk.tags = null;
+  bulkAction.value = "";
+  bulkAction.title = "";
+  for (const option of bulkAction.options) option.text = BULK_LABELS[option.value];
+  renderBulkBar();
+}
+
+function bulkReady() {
+  const action = bulkAction.value;
+  return action === "delete" || (action === "move" && !!bulk.moveTo) || (action === "tags" && !!bulk.tags);
+}
+
+function renderBulkBar() {
+  const names = pickedNames();
+  // Set Tags was worked out for other clips: choose it again for these.
+  if (bulk.tags && bulk.tagsFor !== JSON.stringify(names)) resetBulk();
+  $("bulk-bar").hidden = names.length < 2;
+  $("bulk-count").textContent = `${names.length} selected`;
+  $("bulk-ok").disabled = !bulkReady();
+  // Move All needs ClipEm's own window (its folder dialog).
+  bulkAction.querySelector('option[value="move"]').hidden = !(window.clipem && window.clipem.chooseFolder);
+  for (const li of list.children) {
+    const name = li.dataset.name;
+    li.classList.toggle("picked", names.length > 1 && state.picked.has(name));
+    li.setAttribute("aria-selected", String(name === state.selected || (names.length > 1 && state.picked.has(name))));
+  }
+}
+
+function setOptionText(value, text) {
+  bulkAction.querySelector(`option[value="${value}"]`).text = text;
+}
+
+bulkAction.addEventListener("change", async () => {
+  const action = bulkAction.value;
+  bulk.moveTo = null;
+  bulk.tags = null;
+  bulkAction.title = "";
+  for (const option of bulkAction.options) option.text = BULK_LABELS[option.value];
+  renderBulkBar();
+  if (action === "move") {
+    let path = null;
+    try {
+      path = await chooseFolder(state.folder, "Move clips to");
+    } catch (err) {
+      setStatus(err.message, true);
+    }
+    if (bulkAction.value !== "move") return; // changed again meanwhile
+    if (!path) {
+      resetBulk();
+      return;
+    }
+    bulk.moveTo = path;
+    setOptionText("move", `Move All → ${path}`);
+    bulkAction.title = path;
+  } else if (action === "tags") {
+    openTagsDialog(pickedNames(), (changes) => {
+      if (bulkAction.value !== "tags") return;
+      if (!changes.add.length && !changes.remove.length) {
+        resetBulk();
+        return;
+      }
+      bulk.tags = changes;
+      bulk.tagsFor = JSON.stringify(pickedNames());
+      setOptionText("tags", `Set Tags (+${changes.add.length} / −${changes.remove.length})`);
+      renderBulkBar();
+    }, () => { if (bulkAction.value === "tags" && !bulk.tags) resetBulk(); });
+  }
+  renderBulkBar();
+});
+
+$("bulk-ok").addEventListener("click", async () => {
+  const names = pickedNames();
+  if (!bulkReady() || names.length < 2) return;
+  const action = bulkAction.value;
+  if (action === "delete") {
+    if (!(await deleteClips(names))) return; // not confirmed: still picked
+  } else if (action === "move") await moveClips(names, bulk.moveTo);
+  else if (action === "tags") await applyTags(names, bulk.tags);
+  resetBulk();
+  clearPicked();
+});
+
+$("bulk-clear").addEventListener("click", () => clearPicked());
+
+// Lets go of the clips' files (the hover preview, and the editor if one's
+// open) before they're deleted, moved or renamed - its last edit saved
+// first, while the clip's still where the save looks for it.
+async function releaseFiles(names) {
+  if (state.hovering) stopHover(state.hovering.thumb);
+  hoverVideo.removeAttribute("src");
+  hoverVideo.load();
+  if (state.selected && names.includes(state.selected)) {
+    closeClip();
+    player.removeAttribute("src");
+    player.load();
+  }
+  await ed.saving;
+}
+
+async function deleteClips(names) {
+  const lines = names.map((name) => {
+    const clip = state.clips.find((c) => c.name === name);
+    const copies = clip ? [clip.tracks_file, clip.small_file].filter(Boolean) : [];
+    return copies.length ? `${name} (and ${copies.join(", ")})` : name;
+  });
+  if (!window.confirm(`Move these ${names.length} clips to the ${TRASH_NAME}?\n\n${lines.join("\n")}`)) return false;
+  await releaseFiles(names);
+  try {
+    const result = await api("api/delete-many", { names });
+    await loadClips();
+    if (result.failed.length) {
+      setStatus(`Couldn't delete ${result.failed.map(([name, why]) => `${name} (${why})`).join(", ")}`, true);
+    } else {
+      setStatus(`Moved ${names.length} clips to the ${TRASH_NAME}.`);
+    }
+  } catch (err) {
+    await loadClips();
+    setStatus(`Couldn't delete the clips: ${err.message}`, true);
+  }
+  return true;
+}
+
+const MOVE_POLL_MS = 300;
+
+async function moveClips(names, to) {
+  await releaseFiles(names);
+  let status;
+  try {
+    status = await api("api/move", { names, to });
+    while (status.running) {
+      if (status.total) setStatus(`Moving clips... ${Math.floor((status.done * 100) / status.total)}%`);
+      else setStatus("Moving clips...");
+      await new Promise((done) => setTimeout(done, MOVE_POLL_MS));
+      status = await api("api/move-status");
+    }
+  } catch (err) {
+    await loadClips();
+    setStatus(`Couldn't move the clips: ${err.message}`, true);
+    return;
+  }
+  await loadClips();
+  if (status.error) {
+    setStatus(`Couldn't move the clips: ${status.error}`, true);
+    return;
+  }
+  const { moved, skipped, failed } = status.result;
+  const parts = [`Moved ${moved.length} ${moved.length === 1 ? "clip" : "clips"} to ${to}.`];
+  if (skipped.length) parts.push(`Already there, so left here: ${skipped.join(", ")}.`);
+  if (failed.length) parts.push(`Couldn't move ${failed.map(([name, why]) => `${name} (${why})`).join(", ")}.`);
+  setStatus(parts.join(" "), skipped.length > 0 || failed.length > 0);
+}
+
+async function applyTags(names, changes) {
+  if (!changes || (!changes.add.length && !changes.remove.length)) return;
+  state.tagChanges++;
+  try {
+    const result = await api("api/tags", { names, add: changes.add, remove: changes.remove });
+    state.knownTags = result.known_tags;
+    for (const clip of state.clips) if (result.clips[clip.name]) clip.tags = result.clips[clip.name];
+    renderList();
+    setStatus(names.length === 1 ? `Tags saved for ${names[0]}.` : `Tags saved for ${names.length} clips.`);
+  } catch (err) {
+    setStatus(`Couldn't save the tags: ${err.message}`, true);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The tags dialog: the tags on the clips (one on only some of them shows
+// "2 of 3" - clicking it puts it on all), a box for a new one, and every tag
+// used before. Nothing changes until Save, which hands onSave({add, remove}).
+// ---------------------------------------------------------------------------
+
+const tagsDialog = $("tags-dialog");
+let tagEdit = null; // {names, counts, add: Set, remove: Set, extra: [], onSave, onCancel}
+
+function openTagsDialog(names, onSave, onCancel = () => {}) {
+  const clips = names.map((name) => state.clips.find((c) => c.name === name)).filter(Boolean);
+  if (!clips.length) return;
+  const counts = new Map();
+  for (const clip of clips) for (const tag of clipTags(clip)) counts.set(tag, (counts.get(tag) || 0) + 1);
+  tagEdit = { names: clips.map((c) => c.name), counts, add: new Set(), remove: new Set(), extra: [], onSave, onCancel };
+  $("tags-for").textContent = clips.length === 1 ? clips[0].name : `${clips.length} clips`;
+  $("tags-input").value = "";
+  renderTagsDialog();
+  tagsDialog.showModal();
+  $("tags-input").focus();
+}
+
+function knownTags() {
+  const tags = [...BUILT_IN_TAGS];
+  for (const tag of [...state.knownTags, ...(tagEdit ? tagEdit.extra : [])]) {
+    if (!tags.some((t) => sameTag(t, tag))) tags.push(tag);
+  }
+  return tags;
+}
+
+// How many of the clips will have the tag after Save.
+function tagCount(tag) {
+  if (tagEdit.remove.has(tag)) return 0;
+  if (tagEdit.add.has(tag)) return tagEdit.names.length;
+  return tagEdit.counts.get(tag) || 0;
+}
+
+function stageAdd(text) {
+  const typed = cleanTag(text);
+  if (!typed) return;
+  const tag = knownTags().find((t) => sameTag(t, typed))
+    || [...tagEdit.counts.keys()].find((t) => sameTag(t, typed)) || typed;
+  if (!knownTags().includes(tag)) tagEdit.extra.push(tag);
+  tagEdit.remove.delete(tag);
+  if ((tagEdit.counts.get(tag) || 0) < tagEdit.names.length) tagEdit.add.add(tag);
+  renderTagsDialog();
+}
+
+function stageRemove(tag) {
+  tagEdit.add.delete(tag);
+  if (tagEdit.counts.get(tag)) tagEdit.remove.add(tag);
+  renderTagsDialog();
+}
+
+function tagChip(tag, { count, onClick, onRemove, removeTitle }) {
+  const chip = document.createElement("span");
+  chip.className = "tag-chip";
+  chip.dataset.tag = tag;
+  const status = TAG_STATUS[tag];
+  if (status) chip.classList.add(`status-${status}`);
+  const total = tagEdit.names.length;
+  const label = document.createElement("button");
+  label.type = "button";
+  label.className = "tag-label";
+  label.textContent = tag;
+  if (count != null && count > 0 && count < total) {
+    chip.classList.add("partial");
+    label.append(Object.assign(document.createElement("small"), { textContent: ` ${count} of ${total}` }));
+    label.title = `On ${count} of ${total} clips - click to put it on all of them`;
+  } else if (count === total) {
+    chip.classList.add("on");
+    label.title = total === 1 ? "On this clip" : "On every one of these clips";
+  } else {
+    label.title = "Click to add";
+  }
+  label.addEventListener("click", onClick);
+  chip.append(label);
+  if (onRemove) {
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "tag-remove";
+    x.title = removeTitle;
+    x.setAttribute("aria-label", removeTitle);
+    x.textContent = "×";
+    x.addEventListener("click", onRemove);
+    chip.append(x);
+  }
+  return chip;
+}
+
+function renderTagsDialog() {
+  const all = knownTags();
+  for (const tag of tagEdit.counts.keys()) if (!all.includes(tag)) all.push(tag);
+  const applied = all.filter((tag) => tagCount(tag) > 0);
+  $("tags-applied").replaceChildren(...applied.map((tag) => tagChip(tag, {
+    count: tagCount(tag),
+    onClick: () => stageAdd(tag),
+    onRemove: () => stageRemove(tag),
+    removeTitle: `Take ${tag} off`,
+  })));
+  $("tags-none").hidden = applied.length > 0;
+  $("tags-known").replaceChildren(...knownTags().map((tag) => tagChip(tag, {
+    count: tagCount(tag),
+    onClick: () => stageAdd(tag),
+    onRemove: BUILT_IN_TAGS.includes(tag) || tagEdit.extra.includes(tag) ? null : () => forgetTag(tag),
+    removeTitle: `Remove the tag ${tag} from every clip`,
+  })));
+}
+
+async function forgetTag(tag) {
+  const count = state.clips.filter((clip) => clipTags(clip).some((t) => sameTag(t, tag))).length;
+  if (!window.confirm(`Remove the tag ${tag} from ${count} ${count === 1 ? "clip" : "clips"}?`)) return;
+  state.tagChanges++;
+  try {
+    const result = await api("api/tag-forget", { tag });
+    state.knownTags = result.known_tags;
+    for (const clip of state.clips) if (Array.isArray(clip.tags)) clip.tags = clip.tags.filter((t) => !sameTag(t, tag));
+    if (tagEdit) {
+      tagEdit.counts.delete(tag);
+      tagEdit.add.delete(tag);
+      tagEdit.remove.delete(tag);
+      renderTagsDialog();
+    }
+    // Neither in the filter any more.
+    filters.tags = filters.tags.filter((t) => !sameTag(t, tag));
+    saveFilters();
+    renderList();
+    setStatus(`Removed the tag ${tag}.`);
+  } catch (err) {
+    setStatus(`Couldn't remove the tag ${tag}: ${err.message}`, true);
+  }
+}
+
+function closeTagsDialog(saved) {
+  const edit = tagEdit;
+  tagEdit = null;
+  if (tagsDialog.open) tagsDialog.close();
+  if (!edit) return;
+  if (saved) edit.onSave({ add: [...edit.add], remove: [...edit.remove] });
+  else edit.onCancel();
+}
+
+$("tags-add").addEventListener("click", () => {
+  stageAdd($("tags-input").value);
+  $("tags-input").value = "";
+  $("tags-input").focus();
+});
+$("tags-input").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault(); // not the form's Save
+  if (!cleanTag(e.target.value)) return;
+  stageAdd(e.target.value);
+  e.target.value = "";
+});
+$("tags-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  closeTagsDialog(true);
+});
+$("tags-cancel").addEventListener("click", () => closeTagsDialog(false));
+tagsDialog.addEventListener("cancel", (e) => { // Escape
+  e.preventDefault();
+  closeTagsDialog(false);
+});
+// Closed some other way. (The event comes a moment after close(): by then
+// the dialog may have been opened again, for another edit.)
+tagsDialog.addEventListener("close", () => { if (tagEdit && !tagsDialog.open) closeTagsDialog(false); });
 
 // ---------------------------------------------------------------------------
 // Hover to play (with sound), move to scrub
@@ -746,6 +1235,18 @@ function typingIn(target) {
 }
 
 document.addEventListener("keydown", (e) => {
+  if (tagsDialog.open) return;
+  // Ctrl+A picks every clip shown; Escape goes back to the open one.
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a" && !typingIn(e.target)
+      && (e.target === document.body || $("sidebar").contains(e.target))) {
+    e.preventDefault();
+    pickAll();
+    return;
+  }
+  if (e.key === "Escape" && state.picked.size > 1 && !typingIn(e.target)) {
+    clearPicked();
+    return;
+  }
   if (typingIn(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
   // Tab only toggles when nothing has focus, so keyboard focus moves as usual.
   if (e.key === "Tab" && !e.shiftKey && e.target === document.body) {
@@ -759,6 +1260,9 @@ document.addEventListener("keydown", (e) => {
   const next = shown[index + (e.key === "ArrowDown" ? 1 : -1)];
   if (next) {
     e.preventDefault();
+    state.picked = new Set([next.name]);
+    state.anchor = next.name;
+    renderBulkBar();
     select(next.name);
     list.querySelector(`[data-name="${CSS.escape(next.name)}"]`)?.scrollIntoView({ block: "nearest" });
   }
@@ -778,6 +1282,7 @@ if (window.clipem && window.clipem.chooseFolder) {
       await api("api/folder", { path });
       state.clips = [];
       state.selected = null;
+      state.picked = new Set();
       await loadClips();
       setStatus(`Viewing clips in ${path}`);
     } catch (err) {
@@ -826,12 +1331,20 @@ function editSource(clips, name) {
 // open: the clip to open if none is (one just renamed), else the newest.
 async function loadClips(open = null) {
   try {
-    const data = await api("api/clips");
+    // Tags saved while the list was on its way may not be in it: ask again
+    // (not just skip it - a rename's, delete's or move's list has to be shown).
+    let data;
+    for (let tries = 0; ; tries++) {
+      const tagChanges = state.tagChanges;
+      data = await api("api/clips");
+      if (tagChanges === state.tagChanges || tries >= 3) break;
+    }
     const newest = data.clips[0] && data.clips[0].name;
     const hadNewest = state.clips[0] && state.clips[0].name;
     const first = state.clips.length === 0 && state.selected === null;
     const loaded = state.selected && editSource(state.clips, state.selected);
     state.clips = data.clips;
+    state.knownTags = data.known_tags || [];
     state.folder = data.folder;
     const folderBox = $("folder-path");
     folderBox.value = data.folder;

@@ -7,6 +7,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("clipem", {
   copyFile: (filePath) => ipcRenderer.invoke("clipem:copy-file", String(filePath || "")),
-  chooseFolder: (defaultPath) => ipcRenderer.invoke("clipem:choose-folder", { defaultPath: String(defaultPath || "") }),
+  chooseFolder: (defaultPath, title) => ipcRenderer.invoke("clipem:choose-folder",
+    { defaultPath: String(defaultPath || ""), title: String(title || "") }),
   saveAs: (defaultPath) => ipcRenderer.invoke("clipem:save-as", { defaultPath: String(defaultPath || "") }),
 });

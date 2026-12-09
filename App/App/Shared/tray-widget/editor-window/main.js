@@ -108,13 +108,14 @@ function start() {
     return result.canceled || !result.filePath ? null : result.filePath;
   });
 
-  // The clip list's folder button: pick another folder to view clips from.
+  // The clip list's folder button: pick another folder to view clips from
+  // (or, titled by the page, one to move clips to).
   ipcMain.handle("clipem:choose-folder", async (event, options) => {
     if (!win || new URL(event.senderFrame.url).origin !== origin) return null;
     const result = await dialog.showOpenDialog(win, {
-      title: "Choose a clips folder",
+      title: (options && typeof options.title === "string" && options.title.slice(0, 80)) || "Choose a clips folder",
       defaultPath: (options && options.defaultPath) || undefined,
-      properties: ["openDirectory"],
+      properties: ["openDirectory", "createDirectory"],
     });
     return result.canceled || !result.filePaths.length ? null : result.filePaths[0];
   });

@@ -1,7 +1,7 @@
 """Moves or copies the clips of the old clip folder when Settings changes it -
 files only, from the folder itself, keeping their dates. What the editor knows
 of a clip goes with it: saved edits are found by path and date (clip_browser's
-thumb_key), and exports.json by path.
+thumb_key), and exports.json and tags.json by path.
 
 Nothing's ever overwritten: a name already in the new folder stays where it is
 and is reported. Every copy is written under a hidden name first, so a failed
@@ -12,6 +12,8 @@ import hashlib
 import json
 import os
 import shutil
+
+from clipem_common import load_json, write_json_atomic
 
 VIDEO_EXTENSIONS = (".mp4", ".mkv", ".mov", ".flv", ".ts")
 CHUNK_BYTES = 1024 * 1024
@@ -90,27 +92,44 @@ def _carry_edit(edits_dir, key, target, move):
         pass  # no edit, or one that can't be read: the clip itself is what matters
 
 
-def _carry_exports(exports_path, moved):
-    """exports.json's paths, for the clips and exports that moved."""
-    if not exports_path or not moved:
+def _carry_exports(exports_path, carried, move):
+    """exports.json's paths, for the clips and exports that moved - or, for
+    a copy, the same records under the copies' paths too, so a copied clip
+    is still one that was exported."""
+    if not exports_path or not carried:
         return
-    try:
-        with open(exports_path, encoding="utf-8") as f:
-            exports = json.load(f)
-    except (OSError, ValueError):
-        return
+    exports = load_json(exports_path, None)
     if not isinstance(exports, dict):
         return
-    updated = {}
+    updated = {} if move else dict(exports)
     for clip, entry in exports.items():
-        if isinstance(entry, dict) and entry.get("file") in moved:
-            entry = {**entry, "file": moved[entry["file"]]}
-        updated[moved.get(clip, clip)] = entry
-    with open(exports_path, "w", encoding="utf-8") as f:
-        json.dump(updated, f)
+        if isinstance(entry, dict) and entry.get("file") in carried:
+            entry = {**entry, "file": carried[entry["file"]]}
+        if move:
+            updated[carried.get(clip, clip)] = entry
+        elif clip in carried and carried[clip] not in exports:
+            updated[carried[clip]] = entry
+    if updated != exports:
+        write_json_atomic(exports_path, updated)
 
 
-def transfer(old, new, move, edits_dir=None, exports_path=None, progress=lambda done, total: None):
+def _carry_tags(tags_path, carried, move):
+    """tags.json's clips (clip_tags.py), under the paths they moved or were
+    copied to - a copy keeps its tags in both folders."""
+    if not tags_path or not carried:
+        return
+    tags = load_json(tags_path, None)
+    clips = tags.get("clips") if isinstance(tags, dict) else None
+    if not isinstance(clips, dict) or not any(old in clips for old in carried):
+        return
+    for old, target in carried.items():
+        if old in clips:
+            clips[target] = clips.pop(old) if move else clips[old]
+    write_json_atomic(tags_path, tags)
+
+
+def transfer(old, new, move, edits_dir=None, exports_path=None, progress=lambda done, total: None,
+             tags_path=None):
     """Moves (or copies) every clip of old into new. progress(bytes done,
     bytes in all) is called along the way. Returns {"done": number of files,
     "skipped": [names already in new], "failed": [(name, why)]}."""
@@ -124,7 +143,7 @@ def transfer(old, new, move, edits_dir=None, exports_path=None, progress=lambda 
         progress(state["bytes"], total)
 
     result = {"done": 0, "skipped": [], "failed": []}
-    moved = {}
+    carried = {}  # moved or copied: their records go with them
     for path in paths:
         name = os.path.basename(path)
         target = os.path.join(new, name)
@@ -149,12 +168,13 @@ def transfer(old, new, move, edits_dir=None, exports_path=None, progress=lambda 
                         # again would skip it as already there.
                         os.remove(target)
                         raise
-                moved[os.path.realpath(path)] = os.path.realpath(target)
             else:
                 _copy(path, target, copied)
             _carry_edit(edits_dir, key, target, move)
+            carried[os.path.realpath(path)] = os.path.realpath(target)
             result["done"] += 1
         except OSError as exc:
             result["failed"].append((name, str(exc)))
-    _carry_exports(exports_path, moved)
+    _carry_exports(exports_path, carried, move)
+    _carry_tags(tags_path, carried, move)
     return result

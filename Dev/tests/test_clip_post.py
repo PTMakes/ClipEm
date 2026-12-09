@@ -121,6 +121,42 @@ def test_the_sound_is_found_to_the_sample_under_game_audio():
     assert abs(gain_left - 0.4) < 0.02 and abs(gain_right - 0.2) < 0.02
 
 
+def test_the_gain_is_right_when_the_tracks_encoding_cut_the_highs():
+    """AAC drops the top of the band: the sound is fitted where the track
+    still has all of it, or it'd be found quieter than it is and partly left in."""
+    sound = _sound()
+    n = 3 * RATE
+    random.seed(9)
+    game = [4000 * math.sin(2 * math.pi * 180 * i / RATE) + random.gauss(0, 600) for i in range(n)]
+    start = int(1.537 * RATE)
+    track = list(game)
+    for k in range(len(sound[0])):
+        track[start + k] += 0.5 * sound[0][k]
+    # As an encoder cutting everything over 16 kHz would leave it.
+    taps = clip_post._band_taps((1, 16000), taps=255)
+    pad = [0.0] * (len(taps) // 2)
+    track = clip_post._filtered(pad + track + pad, taps)
+    full_band_gain, _score = clip_post._fit(sound[0], track, start)
+    assert full_band_gain < 0.45  # what fitting the whole sound finds
+    found = clip_post.find_sound(_pcm(track, track), sound, around=1.45)
+    assert found is not None and found[0] == start
+    assert abs(found[1] - 0.5) < 0.02 and abs(found[2] - 0.5) < 0.02
+
+
+def test_a_low_sound_is_fitted_whole():
+    """Next to nothing of it above 1 kHz: the game's highs there would be
+    most of what's measured."""
+    n = 3 * RATE
+    thump = [9000 * math.sin(2 * math.pi * 120 * i / RATE) * math.exp(-i / (RATE * 0.08)) for i in range(int(0.3 * RATE))]
+    random.seed(9)
+    game = [random.gauss(0, 1500) for _ in range(n)]
+    start = int(1.537 * RATE)
+    track = list(game)
+    for k in range(len(thump)):
+        track[start + k] += 0.5 * thump[k]
+    assert abs(clip_post._band_gain(thump, track, start) - 0.5) < 0.05
+
+
 def test_no_sound_means_nothing_is_cancelled():
     random.seed(2)
     noise = [random.gauss(0, 3000) for _ in range(2 * RATE)]
@@ -133,6 +169,32 @@ def _write_wav(path, sound):
         f.setsampwidth(2)
         f.setframerate(RATE)
         f.writeframes(_pcm(*sound))
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+@pytest.mark.parametrize("wav", ["replay_buffer_save_sound.wav", "replay_buffer_save_sound-scissors.wav",
+                                 "replay_buffer_save_sound-flash.wav"])
+@pytest.mark.parametrize("kbps", [clip_post.TRACK_AUDIO_KBPS, 320])
+def test_each_shipped_clip_sound_is_found_at_its_level_in_an_aac_track(tmp_path, wav, kbps):
+    """At the bitrate OBS records tracks at (and above) - lower, some AAC
+    encoders blur the click enough that it's found a little quieter."""
+    sound = clip_post.read_wav(os.path.join(SCRIPTS_DIR, wav))
+    n = 4 * RATE
+    random.seed(3)
+    game = [3000 * math.sin(2 * math.pi * 220 * i / RATE) + random.gauss(0, 500) for i in range(n)]
+    at = int(1.2 * RATE)
+    left, right = list(game), list(game)
+    for k in range(min(len(sound[0]), n - at)):
+        left[at + k] += 0.5 * sound[0][k]
+        right[at + k] += 0.5 * sound[1][k]
+    clip_tracks.write_pcm_mov(str(tmp_path / "track.mov"), _pcm(left, right))
+    save = tmp_path / "save.mkv"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(tmp_path / "track.mov"), "-c:a", "aac", "-b:a", f"{kbps}k",
+                    str(save)], check=True)
+    out = subprocess.run(clip_post.track_pcm_command("ffmpeg", str(save), 0), stdout=subprocess.PIPE, check=True).stdout
+    found = clip_post.find_sound(out, sound, around=1.1)
+    assert found is not None and abs(found[0] - at) <= 1
+    assert abs(found[1] - 0.5) < 0.03 and abs(found[2] - 0.5) < 0.03, found
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")

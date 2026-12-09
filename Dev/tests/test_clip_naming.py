@@ -201,6 +201,7 @@ def test_a_clip_that_cant_be_renamed_keeps_its_name(tmp_path, monkeypatch):
 
     path = saved_clip(tmp_path)
     monkeypatch.setattr(clip_naming.os, "rename", refuse)
+    monkeypatch.setattr(clip_naming.os, "link", refuse)
     monkeypatch.setattr(clip_naming.replace_file, "WAIT_SECONDS", 0)  # Windows: no waiting for it to be let go
     logs = []
     assert clip_naming.rename_clip(path, naming(), now=WHEN, log=logs.append) == path
@@ -535,3 +536,29 @@ def test_reset_all_puts_back_everything_order_too(form):
 ])
 def test_the_game_or_app_is_read_back_from_a_clips_name(settings, name, app):
     assert clip_naming.app_of(name, settings) == app
+
+
+def test_a_name_taken_just_before_the_rename_isnt_overwritten(tmp_path, monkeypatch):
+    """Another clip finishing at the same moment got there first."""
+    path = saved_clip(tmp_path)
+    real = clip_naming.replace_file.rename_new
+    taken = tmp_path / "Replay-2026-10-25-21-50-07.mp4"
+
+    def other_first(src, dst, **kwargs):
+        if not taken.exists():
+            taken.write_bytes(b"other")
+        return real(src, dst, **kwargs)
+
+    monkeypatch.setattr(clip_naming.replace_file, "rename_new", other_first)
+    renamed = clip_naming.rename_clip(path, naming(app=False), now=WHEN)
+    assert os.path.basename(renamed) == "Replay-2026-10-25-21-50-07-2.mp4"
+    assert taken.read_bytes() == b"other"
+
+
+def test_a_clip_name_never_starts_with_a_dot():
+    """A hidden file: the clip list and folder moves skip those."""
+    assert clip_naming.validate(naming(prefix=".Clip"))
+    assert clip_naming.validate(naming(prefix=" .Clip"))
+    assert clip_naming.validate(naming(prefix=".Clip", prefix_on=False)) is None
+    settings = naming(order=["app", "prefix", "id", "date"])
+    assert clip_naming.stem(settings, WHEN, app=".hack").startswith("hack-Replay")

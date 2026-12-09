@@ -16,6 +16,7 @@ import json
 import math
 import os
 import sys
+import threading
 import types
 
 import pytest
@@ -319,6 +320,10 @@ def test_script_runs_its_whole_lifecycle_against_the_real_api(path, tmp_path, mo
         assert state["clip_seconds"] == 60  # the buffer (70 s) less the post-clip seconds
         assert 0 <= state["requested_at"] - state["pressed_at"] < 5
     if name == "clip_reexport.py":
+        # Named and finished on a thread of its own, never OBS's.
+        for thread in threading.enumerate():
+            if thread is not threading.current_thread() and thread.daemon:
+                thread.join(5)
         assert len(started) == 1 and os.path.basename(started[0][1]).startswith("Replay-") and not clip.exists()
         assert started[0][2]["split_tracks"] and started[0][2]["reexport"]
         assert started[0][2]["app_labels"] == []  # OBS records Mix, Mic and Desktop only
@@ -593,6 +598,20 @@ def test_each_setting_alone_starts_its_step(tmp_path, monkeypatch, settings, spl
     assert kind == "process" and ffmpeg == "ffmpeg" and os.path.isfile(path) and path != str(obs.clip)
     assert options["split_tracks"] is split and options["reexport"] is reexport
     assert options["target_mb"] == 10.0 and options["crop_seconds"] == 30
+
+
+def test_a_clip_is_named_off_obss_own_thread(tmp_path, monkeypatch):
+    """On Windows the rename waits for the clip editor to let go of it -
+    OBS mustn't freeze meanwhile."""
+    obs = ReexportScript(tmp_path, monkeypatch, split_tracks_enabled=True)
+    threads = []
+    monkeypatch.setattr(obs.script.threading, "Thread", lambda target, args, daemon: types.SimpleNamespace(
+        start=lambda: threads.append((target, args))))
+    obs.saved()
+    assert obs.clip.exists() and obs.runs == []  # nothing yet: all on the thread
+    (target, args), = threads
+    target(*args)
+    assert not obs.clip.exists() and obs.runs[0][0] == "process"
 
 
 def test_no_ffmpeg_still_leaves_the_clip_named(tmp_path, monkeypatch):

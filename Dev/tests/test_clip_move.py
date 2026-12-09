@@ -167,6 +167,61 @@ def test_exports_follow_a_move(tmp_path):
         "/other/x.mp4": {"file": "/other/y.mp4", "time": 1}}
 
 
+def test_a_copy_is_still_exported(tmp_path):
+    old, new = folders(tmp_path)
+    source, export = clip(old, "a.mp4"), clip(old, "a-edit.mp4")
+    record = tmp_path / "exports.json"
+    source_path, export_path = os.path.realpath(source), os.path.realpath(export)
+    record.write_text(json.dumps({source_path: {"file": export_path, "time": 5}}))
+    clip_move.transfer(old, new, move=False, exports_path=str(record))
+    assert json.loads(record.read_text()) == {
+        source_path: {"file": export_path, "time": 5},
+        os.path.realpath(new / "a.mp4"): {"file": os.path.realpath(new / "a-edit.mp4"), "time": 5}}
+
+
+def test_the_records_are_never_left_half_written(tmp_path, monkeypatch):
+    """Written whole beside them, then swapped in - a crash keeps the old ones."""
+    old, new = folders(tmp_path)
+    source = clip(old, "a.mp4")
+    tags = tmp_path / "tags.json"
+    tags.write_text(json.dumps({"clips": {os.path.realpath(source): {"tags": ["Funny"]}}}))
+
+    def crash(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(clip_move, "write_json_atomic", crash)
+    with pytest.raises(OSError):
+        clip_move.transfer(old, new, move=True, tags_path=str(tags))
+    assert json.loads(tags.read_text())["clips"] == {os.path.realpath(source): {"tags": ["Funny"]}}
+
+
+@pytest.mark.parametrize("move", [True, False])
+def test_tags_follow_a_move_and_a_copy_keeps_them_in_both(tmp_path, move):
+    old, new = folders(tmp_path)
+    source, untagged = clip(old, "a.mp4"), clip(old, "b.mp4")
+    tags = tmp_path / "tags.json"
+    entry = {"tags": ["Funny"], "added": {}, "hidden": {}}
+    tags.write_text(json.dumps({"clips": {os.path.realpath(source): entry, "/other/x.mp4": entry},
+                                "known": ["Funny"]}))
+    clip_move.transfer(old, new, move=move, tags_path=str(tags))
+    clips = json.loads(tags.read_text())["clips"]
+    expected = {os.path.realpath(new / "a.mp4"): entry, "/other/x.mp4": entry}
+    if not move:
+        expected[os.path.realpath(source)] = entry
+    assert clips == expected and os.path.realpath(untagged) not in clips
+
+
+def test_no_tags_file_is_left_alone(tmp_path):
+    old, new = folders(tmp_path)
+    clip(old, "a.mp4")
+    clip_move.transfer(old, new, move=True, tags_path=str(tmp_path / "tags.json"))
+    assert not (tmp_path / "tags.json").exists()
+    (tmp_path / "tags.json").write_text("garbled")
+    clip(old, "b.mp4")
+    clip_move.transfer(old, new, move=True, tags_path=str(tmp_path / "tags.json"))
+    assert (tmp_path / "tags.json").read_text() == "garbled"
+
+
 def test_too_little_room_is_said_before_starting(tmp_path, monkeypatch):
     old, new = folders(tmp_path)
     new.mkdir()
@@ -273,3 +328,11 @@ def test_a_move_to_another_drive_needs_room(tmp_path, monkeypatch):
 def test_no_clips_or_no_folder_is_no_problem(tmp_path):
     assert clip_move.room_problem([], tmp_path, move=True) is None
     assert clip_move.room_problem([str(tmp_path / "a.mp4")], tmp_path / "gone", move=False) is None
+
+
+def test_settings_carries_the_clip_editors_tags_file():
+    """Settings' folder move hands transfer() the tags file the editor keeps."""
+    with open(os.path.join(TRAY_WIDGET_DIR, "settings_dialog.py"), encoding="utf-8") as f:
+        source = f.read()
+    assert 'tags_path=os.path.join(APP_DIR, "cache", "tags.json")' in source
+    assert clip_browser.TAGS_PATH == os.path.join(clip_browser.APP_DIR, "cache", "tags.json")

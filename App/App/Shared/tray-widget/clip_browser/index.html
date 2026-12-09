@@ -24,12 +24,30 @@
       <label title="Only clips from this day, or this hour of the last 24 hours">Date
         <select id="filter-date"><option value="">All</option></select></label>
       <div class="filter-row">
-        <label title="Only clips not exported yet, edited but not exported yet, or exported - or only the exported videos">Status
-          <select id="filter-status"><option value="">All</option></select></label>
+        <div id="filter-tags-wrap" class="multi-select" title="Only clips with every tag ticked">
+          <span class="multi-label">Tags</span>
+          <button id="filter-tags" type="button" aria-haspopup="true" aria-expanded="false">All</button>
+          <div id="filter-tags-menu" class="multi-menu" role="group" aria-label="Tags to show" hidden></div>
+        </div>
         <span class="filter-checks">
           <label title="Show videos exported from the editor in the list"><input type="checkbox" id="filter-exports" checked>Show Exports</label>
         </span>
       </div>
+    </div>
+    <div id="bulk-bar" role="toolbar" aria-label="Bulk actions" hidden>
+      <div class="bulk-head">
+        <span id="bulk-count"></span>
+        <button id="bulk-clear" class="icon-btn" title="Clear the selection (Esc)" aria-label="Clear the selection"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+      </div>
+      <label class="bulk-row">Bulk Actions:
+        <select id="bulk-action">
+          <option value="">Choose...</option>
+          <option value="delete">Delete All</option>
+          <option value="move">Move All</option>
+          <option value="tags">Set Tags</option>
+        </select>
+        <button id="bulk-ok" class="primary" disabled>OK</button>
+      </label>
     </div>
     <div id="sound-banner" class="banner" hidden>Click anywhere to turn on hover sound</div>
     <ul id="clip-list" aria-label="Clips, newest first"></ul>
@@ -165,6 +183,32 @@
       </div>
     </section>
   </main>
+  <dialog id="tags-dialog" aria-labelledby="tags-title">
+    <form method="dialog" id="tags-form">
+      <header class="tags-head">
+        <h2 id="tags-title">Tags</h2>
+        <span id="tags-for" class="muted small"></span>
+      </header>
+      <section>
+        <h3 class="muted small">Applied</h3>
+        <div id="tags-applied" class="tag-chips"></div>
+        <p id="tags-none" class="muted small" hidden>No tags yet - add one below.</p>
+      </section>
+      <section class="tags-add">
+        <input id="tags-input" type="text" maxlength="32" placeholder="Add a tag" spellcheck="false" autocomplete="off"
+               aria-label="New tag">
+        <button id="tags-add" type="button">Add</button>
+      </section>
+      <section>
+        <h3 class="muted small">Previously Used</h3>
+        <div id="tags-known" class="tag-chips"></div>
+      </section>
+      <footer class="tags-foot">
+        <button id="tags-cancel" type="button">Cancel</button>
+        <button id="tags-save" type="submit" class="primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
   <script src="browser.js"></script>
   <script src="layers.js"></script>
   <script src="editor.js"></script>

@@ -162,6 +162,9 @@ def validate(settings):
             return 'Suffixes can\'t contain < > : " / \\ | ? *'
         if not ((settings["prefix_on"] and settings["prefix"].strip()) or settings["date"] or settings["id"] != ID_NONE):
             return "Clip names need at least a prefix, a date or a number."
+        # A name starting with a dot is a hidden file - the clip list and folder moves skip those.
+        if settings["prefix_on"] and str(settings["prefix"]).strip().startswith("."):
+            return "The prefix can't start with a dot (that hides the clips)."
     except (KeyError, TypeError, ValueError) as exc:
         return f"Invalid setting ({exc})."
     return None
@@ -200,7 +203,8 @@ def stem(settings, when, number=None, guid=None, app=None):
     if settings["app"] and app:
         values["app"] = re.sub(r"\.exe$", "", app.strip(), flags=re.I)[:MAX_APP_LENGTH].strip(" .")
     parts = (_no_spaces(values[key], separator) for key in settings["order"])
-    return separator.join(part for part in parts if part)
+    # Never a hidden file (a game's name first that starts with a dot, say).
+    return separator.join(part for part in parts if part).lstrip(".") or "Clip"
 
 
 def _date_pattern(settings):
@@ -318,14 +322,18 @@ def rename_clip(clip_path, settings=None, now=None, log=print):
         return clip_path
     target = os.path.join(folder, target_stem + ext)
     copy = 2
-    while os.path.exists(target):  # two clips in the same second, or a name already used
-        target = os.path.join(folder, f"{target_stem}{settings['separator']}{copy}{ext}")
-        copy += 1
-    try:
-        replace_file.rename(clip_path, target)  # the editor may be reading it
-    except OSError as exc:
-        log(f"couldn't rename {clip_path} to {os.path.basename(target)} ({exc}) - keeping OBS's name")
-        return clip_path
+    while True:
+        try:
+            # Never over another clip: two clips in the same second, a name already used,
+            # or another clip finishing at this moment. The editor may be reading it.
+            replace_file.rename_new(clip_path, target)
+            break
+        except FileExistsError:
+            target = os.path.join(folder, f"{target_stem}{settings['separator']}{copy}{ext}")
+            copy += 1
+        except OSError as exc:
+            log(f"couldn't rename {clip_path} to {os.path.basename(target)} ({exc}) - keeping OBS's name")
+            return clip_path
     log(f"renamed {name} to {os.path.basename(target)}")
     return target
 
