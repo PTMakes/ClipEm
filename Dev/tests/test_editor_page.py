@@ -646,10 +646,17 @@ def test_opening_a_clip_and_bulk_actions_go_before_the_thumbnails(clips, page, m
     tools.js(COUNT_THUMB_FETCHES)
     tools.call("Emulation.setDeviceMetricsOverride", width=1600, height=900, deviceScaleFactor=1, mobile=False)
     assert tools.wait_for("thumbs.loading.size === 2"), "no thumbnails loading"
-    # A clip clicked: those loading are stopped, and none starts until it's open.
+    # A clip clicked: those loading are stopped, and none starts until it's
+    # open (its editor's loading held here until let go: a tiny clip opens
+    # faster than the test can look).
+    tools.js("window.realLoadEditor = loadEditor; window.loadEditor = (name) =>"
+             " new Promise((r) => { window.letOpenFinish = () => r(realLoadEditor(name)); })")
     click(tools, "c4.mp4")
     assert tools.js("thumbs.loading.size") == 0 and tools.js("thumbs.userJobs") >= 1
     started = tools.js("thumbFetches.all.length")
+    time.sleep(1)
+    assert tools.js("thumbFetches.all.length") == started  # none while it opens
+    tools.js("letOpenFinish(); window.loadEditor = realLoadEditor")
     assert tools.wait_for("ed.info && ed.name === 'c4.mp4'"), "the clip didn't open"
     assert tools.wait_for("thumbs.userJobs === 0")
     assert tools.wait_for(f"thumbFetches.all.length > {started}"), "the thumbnails didn't go on after"
