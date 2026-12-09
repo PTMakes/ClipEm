@@ -11,6 +11,7 @@
       ],
       "Fixes": [
         "Post-clip saves take the clip sound out of the extra seconds more completely: it was measured quieter than it was in the recorded audio, so some of it stayed.",
+        "Clip Editor on a cloud drive (pCloud etc.) or with huge recordings: thumbnails no longer hold up the clip you open, Move All, Delete All and the rest. They load only for the clips in view, wait while you do something, and one that takes over 20 seconds is skipped.",
         "And some minor edge case bugs, like renaming files while changing folders, etc."
       ]
     }

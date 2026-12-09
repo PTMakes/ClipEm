@@ -329,8 +329,32 @@ function select(name) {
   const clip = state.clips.find((c) => c.name === name);
   player.src = mediaUrl((clip && clip.extra_file) || name);
   player.muted = true;
-  loadEditor(name);
+  // The clip opened goes before the thumbnails: until it can play and its
+  // editor's loaded (or OPEN_FIRST_MS, if they take long - a clip on a cloud
+  // drive), or another's opened.
+  if (openedFirst) openedFirst(); // the one opened before: this one now
+  userJob(Promise.race([
+    Promise.all([playerReady(), loadEditor(name)]),
+    new Promise((resolve) => setTimeout(resolve, OPEN_FIRST_MS)),
+    new Promise((resolve) => { openedFirst = resolve; }),
+  ]).catch(() => {}));
   renderDetails();
+}
+
+const OPEN_FIRST_MS = 10000;
+let openedFirst = null; // ends the clip opened last's turn before the thumbnails
+
+// Settles when the player can show its clip, or can't.
+function playerReady() {
+  return new Promise((resolve) => {
+    const done = () => {
+      player.removeEventListener("loadeddata", done);
+      player.removeEventListener("error", done);
+      resolve();
+    };
+    player.addEventListener("loadeddata", done);
+    player.addEventListener("error", done);
+  });
 }
 
 // Stops showing the selected clip and lets go of its files (before it's deleted).

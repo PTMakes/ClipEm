@@ -577,6 +577,99 @@ def test_the_wheel_scrolls_the_clip_list_with_ctrl_or_shift_held(clips, page, mo
     assert tools.js("list.scrollLeft") == 0
 
 
+# Counts the page's thumbnail requests: how many at once at most, and in all.
+COUNT_THUMB_FETCHES = """(() => {
+  window.thumbFetches = { now: 0, most: 0, all: [] };
+  const real = window.fetch;
+  window.fetch = (url, options) => {
+    if (!String(url).startsWith('thumb/')) return real(url, options);
+    thumbFetches.all.push(String(url).split('?')[0]);
+    thumbFetches.most = Math.max(thumbFetches.most, ++thumbFetches.now);
+    const p = real(url, options);
+    p.finally(() => thumbFetches.now--).catch(() => {});
+    return p;
+  };
+})()"""
+LOADED_THUMBS = "[...document.querySelectorAll('#clip-list .thumb img')].filter((i) => i.src.startsWith('blob:')).length"
+
+
+def slow_thumbnails(monkeypatch, seconds):
+    real = clip_browser.Thumbnailer.thumbnail
+
+    def thumbnail(self, path):
+        time.sleep(seconds)
+        return real(self, path)
+
+    monkeypatch.setattr(clip_browser.Thumbnailer, "thumbnail", thumbnail)
+
+
+def test_only_the_thumbnails_in_view_load_two_at_a_time(clips, page, monkeypatch):
+    slow_thumbnails(monkeypatch, 0.2)
+    folder = clips(30)
+    for index in range(1, 31):  # each its own thumbnail
+        with open(folder / f"c{index}.mp4", "ab") as f:
+            f.write(bytes(index))
+    tools = page(folder)
+    tools.js(COUNT_THUMB_FETCHES)
+    tools.call("Emulation.setDeviceMetricsOverride", width=1600, height=900, deviceScaleFactor=1, mobile=False)
+    in_view = tools.js("[...document.querySelectorAll('#clip-list .clip')].filter((li) =>"
+                       " li.getBoundingClientRect().top < list.getBoundingClientRect().bottom + 300).length")
+    assert 0 < in_view < 30
+    assert tools.wait_for(f"{LOADED_THUMBS} >= {in_view}", 30), "the thumbnails in view didn't load"
+    time.sleep(0.5)
+    assert tools.js(LOADED_THUMBS) < 30  # not those far below
+    assert tools.js("thumbFetches.most") <= clip_browser.MAX_THUMBNAIL_JOBS
+    tools.js("list.scrollTop = list.scrollHeight")
+    last = "document.querySelector('#clip-list [data-name=\"c30.mp4\"] .thumb img')"
+    assert tools.wait_for(f"{last}.src.startsWith('blob:')", 30), "scrolled into view, it didn't load"
+    assert tools.js("thumbFetches.most") <= clip_browser.MAX_THUMBNAIL_JOBS
+
+
+def test_a_thumbnail_the_server_is_busy_for_is_asked_for_again(clips, page, monkeypatch):
+    real = clip_browser.Thumbnailer.thumbnail
+    asked = {}
+
+    def thumbnail(self, path):
+        asked[path] = asked.get(path, 0) + 1
+        return clip_browser.BUSY if asked[path] < 3 else real(self, path)
+
+    monkeypatch.setattr(clip_browser.Thumbnailer, "thumbnail", thumbnail)
+    tools = page(clips(2))
+    tools.call("Emulation.setDeviceMetricsOverride", width=1600, height=900, deviceScaleFactor=1, mobile=False)
+    assert tools.wait_for(f"{LOADED_THUMBS} === 2", 20), "the thumbnails never loaded"
+    assert len(asked) == 2 and min(asked.values()) >= 3  # (more if opening the first clip stopped one)
+
+
+def test_opening_a_clip_and_bulk_actions_go_before_the_thumbnails(clips, page, monkeypatch):
+    slow_thumbnails(monkeypatch, 3)
+    tools = page(clips(6))
+    tools.js(COUNT_THUMB_FETCHES)
+    tools.call("Emulation.setDeviceMetricsOverride", width=1600, height=900, deviceScaleFactor=1, mobile=False)
+    assert tools.wait_for("thumbs.loading.size === 2"), "no thumbnails loading"
+    # A clip clicked: those loading are stopped, and none starts until it's open.
+    click(tools, "c4.mp4")
+    assert tools.js("thumbs.loading.size") == 0 and tools.js("thumbs.userJobs") >= 1
+    started = tools.js("thumbFetches.all.length")
+    assert tools.wait_for("ed.info && ed.name === 'c4.mp4'"), "the clip didn't open"
+    assert tools.wait_for("thumbs.userJobs === 0")
+    assert tools.wait_for(f"thumbFetches.all.length > {started}"), "the thumbnails didn't go on after"
+    # A bulk action: the same, for all of it (its move held here until let go).
+    tools.js("window.chooseFolder = async () => '/x';"
+             " window.moveClips = () => new Promise((r) => { window.letMoveFinish = r; })")
+    click(tools, "c1.mp4", ctrl=True)
+    assert tools.wait_for("ed.name === 'c1.mp4' && thumbs.userJobs === 0 && thumbs.loading.size > 0")
+    choose(tools, "move")
+    assert tools.wait_for("!$('bulk-ok').disabled"), "Move All wasn't ready"
+    tools.js("$('bulk-ok').click()")
+    assert tools.wait_for("typeof letMoveFinish === 'function'"), "the move didn't start"
+    assert tools.js("thumbs.loading.size") == 0
+    started = tools.js("thumbFetches.all.length")
+    time.sleep(1)
+    assert tools.js("thumbFetches.all.length") == started  # none while it runs
+    tools.js("letMoveFinish()")
+    assert tools.wait_for(f"thumbFetches.all.length > {started}"), "the thumbnails didn't go on after the move"
+
+
 def test_delete_all_moves_the_picked_clips_to_the_trash(clips, page, monkeypatch):
     folder = clips(3)
     shutil.copy(folder / "c2.mp4", folder / "c2-small.mp4")

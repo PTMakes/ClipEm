@@ -26,6 +26,7 @@ URL_PATH, which cancels any export and closes the window (see quit_editor()).
 SIGTERM does the same.
 """
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -153,6 +154,17 @@ VIDEO_EXTENSIONS = (".mp4", ".mkv", ".mov", ".flv", ".ts")  # every format OBS r
 # clips: clip_naming.copy_suffixes(), read each time (Settings changes them).
 THUMB_WIDTH = 320
 MAX_THUMBNAIL_JOBS = 2
+# A thumbnail ffmpeg still hasn't made by then is given up on (until the
+# editor opens again): a clip on a cloud drive (pCloud...) is downloaded as
+# it's read, and a huge one could hold a job for many minutes.
+THUMB_TIMEOUT = 20
+# Thumbnails are background work: none starts while the user's own requests
+# run (Thumbnailer.foreground) nor for this long after.
+FOREGROUND_QUIET = 1.0
+# The page's thumbnail requests answered "busy, ask again" (503): no
+# thumbnail job free, or the user's requests come first.
+BUSY = "busy"
+MEDIA_QUIET = 3.0  # how long a clip being opened keeps thumbnails waiting
 CHUNK_BYTES = 1024 * 1024
 
 _SYSTEM = platform.system()
@@ -259,13 +271,39 @@ def parse_duration(ffmpeg_stderr):
 
 class Thumbnailer:
     """Makes each clip's thumbnail once (cached under THUMB_DIR by path and
-    mtime) with ffmpeg, at most MAX_THUMBNAIL_JOBS at a time."""
+    mtime) with ffmpeg, at most MAX_THUMBNAIL_JOBS at a time - and never
+    waits for one: a request that would is told BUSY, so the page's few
+    connections to the server aren't held by thumbnails while the user
+    waits for what they asked for."""
 
-    def __init__(self, ffmpeg=None, cache_dir=THUMB_DIR, run=subprocess.run):
+    def __init__(self, ffmpeg=None, cache_dir=THUMB_DIR, run=subprocess.run, clock=time.monotonic):
         self._ffmpeg = ffmpeg if ffmpeg is not None else find_ffmpeg()
         self._cache_dir = cache_dir
         self._run = run
-        self._slots = threading.Semaphore(MAX_THUMBNAIL_JOBS)
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._making = set()  # the keys of the thumbnails being made
+        self._failed = set()  # and of those ffmpeg couldn't make: not tried again
+        self._foreground = 0
+        self._quiet_until = 0.0
+
+    @contextlib.contextmanager
+    def foreground(self, quiet=FOREGROUND_QUIET):
+        """While the user's own request runs, and for quiet seconds after,
+        no thumbnail starts."""
+        with self._lock:
+            self._foreground += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._foreground -= 1
+            self.hold_off(quiet)
+
+    def hold_off(self, seconds):
+        """No thumbnail starts for that long."""
+        with self._lock:
+            self._quiet_until = max(self._quiet_until, self._clock() + seconds)
 
     def paths(self, clip_path):
         key = thumb_key(clip_path, os.path.getmtime(clip_path))
@@ -293,33 +331,62 @@ class Thumbnailer:
         return True
 
     def thumbnail(self, clip_path):
-        """The thumbnail's path, making it if needed; None if ffmpeg can't."""
+        """The thumbnail's path, making it if needed; None if ffmpeg can't;
+        BUSY if it can't start now (every job taken, this one already being
+        made, or the user's requests first): ask again later."""
         jpg, meta = self.paths(clip_path)
         if self._used(jpg, meta):
             return jpg
         if not self._ffmpeg:
             return None
-        with self._slots:
-            if self._used(jpg, meta):
-                return jpg
-            os.makedirs(self._cache_dir, exist_ok=True)
-            partial = jpg + ".partial.jpg"
-            duration = None
+        key = os.path.basename(jpg)
+        with self._lock:
+            if key in self._failed:
+                return None
+            if key in self._making or len(self._making) >= MAX_THUMBNAIL_JOBS \
+                    or self._foreground > 0 or self._clock() < self._quiet_until:
+                return BUSY
+            self._making.add(key)
+        made = None
+        try:
+            made = self._make(clip_path, jpg, meta)
+        finally:
+            with self._lock:
+                self._making.discard(key)
+                if not made:
+                    self._failed.add(key)
+        return made
+
+    def _make(self, clip_path, jpg, meta):
+        if self._used(jpg, meta):
+            return jpg
+        os.makedirs(self._cache_dir, exist_ok=True)
+        partial = jpg + ".partial.jpg"
+        duration = None
+        try:
             for seek in ("1", "0"):  # a clip under a second long has no frame at 1s
                 result = self._run(
                     [self._ffmpeg, "-hide_banner", "-nostdin", "-y", "-ss", seek, "-i", clip_path,
                      "-frames:v", "1", "-vf", f"scale={THUMB_WIDTH}:-2", partial],
-                    capture_output=True, text=True, errors="replace", **_no_window_kwargs(),
+                    capture_output=True, text=True, errors="replace", timeout=THUMB_TIMEOUT,
+                    **_no_window_kwargs(),
                 )
                 duration = duration or parse_duration(result.stderr)
                 if result.returncode == 0 and os.path.isfile(partial) and os.path.getsize(partial):
                     os.replace(partial, jpg)
                     write_text_atomic(meta, json.dumps({"duration": duration}))
                     return jpg
+            reason = result.stderr.strip()[-300:]
+        except subprocess.TimeoutExpired:  # ffmpeg is stopped
+            reason = f"ffmpeg took over {THUMB_TIMEOUT} s"
+        finally:
             if os.path.exists(partial):
-                os.remove(partial)
-            log.info(f"No thumbnail for {clip_path}: {result.stderr.strip()[-300:]}")
-            return None
+                try:
+                    os.remove(partial)
+                except OSError:
+                    pass
+        log.info(f"No thumbnail for {clip_path}: {reason}")
+        return None
 
 
     def prune(self, folder=None, now=None):
@@ -1635,7 +1702,28 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    def _user_request(self):
+        """Whether this request is the user's own - what's done, the clip
+        opened (its audio tracks, waveforms, the gate's), the Full Editor's
+        assets - not background work (thumbnails, the clip list's refresh,
+        progress checks): no thumbnail starts while it runs."""
+        if self.command == "POST":
+            return True
+        route = urllib.parse.urlparse(self.path).path.split("/", 2)[-1]
+        return route.startswith(("track/", "peaks/", "gate/", "asset-peaks/", "asset/")) or route == "api/project"
+
     def do_GET(self):
+        if self._user_request():
+            with self.server.thumbnailer.foreground():
+                self._do_get()
+        else:
+            if urllib.parse.urlparse(self.path).path.split("/", 2)[-1].startswith("media/"):
+                # The clip being opened (or hovered): its start comes first, but
+                # thumbnails needn't wait for all of it - a player holds it open.
+                self.server.thumbnailer.hold_off(MEDIA_QUIET)
+            self._do_get()
+
+    def _do_get(self):
         path = urllib.parse.urlparse(self.path).path
         if path.startswith(f"/{LAUNCH_PATH}/"):
             name = path[len(LAUNCH_PATH) + 2:]
@@ -1744,8 +1832,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send_file(path)
         elif route.startswith("thumb/"):
             path = resolve_clip(folder, route[len("thumb/"):])
-            thumb = self.server.thumbnailer.thumbnail(path) if path else None
-            if thumb:
+            # Not while clips are being moved: that's the user's, and reads the same drive.
+            moving = self.server.editor.move_job.running()
+            thumb = BUSY if moving and path else self.server.thumbnailer.thumbnail(path) if path else None
+            if thumb == BUSY:
+                self._send(503, b"Busy", "text/plain", {"Retry-After": "1"})
+            elif thumb:
                 self._send_file(thumb, cache=True)
             else:
                 self._send(404, b"No thumbnail", "text/plain")
@@ -1753,6 +1845,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"Not found", "text/plain")
 
     def do_POST(self):
+        with self.server.thumbnailer.foreground():
+            self._do_post()
+
+    def _do_post(self):
         route = self._route()
         if route is None:
             return

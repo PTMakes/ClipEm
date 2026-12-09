@@ -73,10 +73,107 @@ async function api(path, body) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   };
-  const res = await fetch(path, options);
+  // A POST is something the user did: it goes before the thumbnails.
+  const res = await (body === undefined ? fetch(path, options) : userJob(fetch(path, options)));
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
+}
+
+// ---------------------------------------------------------------------------
+// Thumbnails: background work, behind what the user asks for
+// ---------------------------------------------------------------------------
+// The window has only 6 connections to the server, and a thumbnail can take
+// a while (a clip on a cloud drive is downloaded as it's read). So only the
+// thumbnails in view load, THUMB_LOADS at a time, and none while one of the
+// user's requests runs (userJob) - those under way are stopped to free their
+// connections, and asked for again after. The server answers 503 when it
+// can't start one now (clip_browser.Thumbnailer): asked again a bit later.
+const THUMB_LOADS = 2;
+const THUMB_RETRY_MS = 1000;
+const thumbs = {
+  inView: new Set(), // the not yet loaded thumbnails in view (or nearly)
+  loading: new Map(), // img -> its fetch's AbortController
+  notBefore: new WeakMap(), // img -> when it's asked for again (after a 503)
+  userJobs: 0,
+  timer: null,
+};
+const thumbObserver = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (entry.isIntersecting) thumbs.inView.add(entry.target);
+    else thumbs.inView.delete(entry.target);
+  }
+  pumpThumbs();
+}, { root: $("clip-list"), rootMargin: "300px 0px" });
+
+function watchThumb(img, url) {
+  img.dataset.src = url;
+  thumbObserver.observe(img);
+}
+
+function pumpThumbs() {
+  clearTimeout(thumbs.timer);
+  thumbs.timer = null;
+  if (thumbs.userJobs > 0) return;
+  const now = Date.now();
+  let next = Infinity;
+  for (const img of thumbs.inView) {
+    if (thumbs.loading.size >= THUMB_LOADS) break;
+    if (!img.isConnected) {
+      thumbs.inView.delete(img);
+      thumbObserver.unobserve(img);
+      continue;
+    }
+    if (thumbs.loading.has(img)) continue;
+    const at = thumbs.notBefore.get(img) || 0;
+    if (at > now) next = Math.min(next, at);
+    else loadThumb(img);
+  }
+  if (next < Infinity && thumbs.loading.size < THUMB_LOADS) thumbs.timer = setTimeout(pumpThumbs, next - now);
+}
+
+async function loadThumb(img) {
+  const stop = new AbortController();
+  thumbs.loading.set(img, stop);
+  let done = false;
+  try {
+    const res = await fetch(img.dataset.src, { signal: stop.signal });
+    if (res.status === 503) {
+      thumbs.notBefore.set(img, Date.now() + THUMB_RETRY_MS);
+    } else if (!res.ok) {
+      done = true;
+      img.remove(); // none for this clip
+    } else {
+      const url = URL.createObjectURL(await res.blob());
+      img.addEventListener("load", () => URL.revokeObjectURL(url), { once: true });
+      img.src = url;
+      done = true;
+    }
+  } catch (err) {
+    // Stopped for the user's request (asked again after it), or the server's
+    // connection lost: a bit later.
+    if (!stop.signal.aborted) thumbs.notBefore.set(img, Date.now() + THUMB_RETRY_MS);
+  } finally {
+    thumbs.loading.delete(img);
+  }
+  if (done) {
+    thumbs.inView.delete(img);
+    thumbObserver.unobserve(img);
+  }
+  pumpThumbs();
+}
+
+// Runs the user's own request (a promise) before any thumbnail: none starts
+// until it's settled, and those loading are stopped. Returns the promise.
+function userJob(promise) {
+  thumbs.userJobs++;
+  for (const stop of thumbs.loading.values()) stop.abort();
+  const done = () => {
+    thumbs.userJobs--;
+    pumpThumbs();
+  };
+  promise.then(done, done);
+  return promise;
 }
 
 // The error the status line shows, for its Copy and Send Bug Report.
@@ -139,9 +236,8 @@ function clipItem(clip) {
   const thumb = document.createElement("div");
   thumb.className = "thumb";
   const img = document.createElement("img");
-  img.loading = "lazy";
   img.alt = "";
-  img.src = "thumb/" + encodeURIComponent(clip.name) + "?m=" + clip.mtime;
+  watchThumb(img, "thumb/" + encodeURIComponent(clip.name) + "?m=" + clip.mtime);
   img.onerror = () => { img.remove(); };
   img.draggable = false; // the clip is what's dragged (into the Full Editor - layers.js)
   const scrub = document.createElement("div");
@@ -835,17 +931,22 @@ bulkAction.addEventListener("change", async () => {
   renderBulkBar();
 });
 
-$("bulk-ok").addEventListener("click", async () => {
+$("bulk-ok").addEventListener("click", () => {
   const names = pickedNames();
   if (!bulkReady() || names.length < 2) return;
-  const action = bulkAction.value;
+  // All of it - a move's progress checks and the list's refresh after it
+  // too - goes before the thumbnails.
+  return userJob(runBulk(names, bulkAction.value));
+});
+
+async function runBulk(names, action) {
   if (action === "delete") {
     if (!(await deleteClips(names))) return; // not confirmed: still picked
   } else if (action === "move") await moveClips(names, bulk.moveTo);
   else if (action === "tags") await applyTags(names, bulk.tags);
   resetBulk();
   clearPicked();
-});
+}
 
 $("bulk-clear").addEventListener("click", () => clearPicked());
 

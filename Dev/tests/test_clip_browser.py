@@ -126,7 +126,10 @@ def test_thumbnail_cache_key_changes_with_the_file(tmp_path):
 # The server
 # ---------------------------------------------------------------------------
 
-class FakeThumbnailer:
+class FakeThumbnailer(clip_browser.Thumbnailer):
+    def __init__(self):
+        super().__init__(ffmpeg="")
+
     def info(self, path):
         return {"duration": 12.0}
 
@@ -1387,6 +1390,163 @@ def test_a_thumbnail_served_counts_as_used_and_a_half_pruned_one_is_made_again(t
     os.remove(meta)  # e.g. Windows refused to delete the .jpg alongside it
     assert thumbs.thumbnail(str(clip)) == jpg and len(made) == 2  # made again, its length with it
     assert thumbs.info(str(clip)) == {"duration": 5.0}
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _making_thumbnails(tmp_path, run=None, clock=None):
+    """A Thumbnailer whose ffmpeg writes a jpg, and a clip for it."""
+    clip = tmp_path / "a.mp4"
+    clip.write_bytes(b"v")
+    made = []
+
+    def make(cmd, **kwargs):
+        made.append(kwargs)
+        with open(cmd[-1], "wb") as f:
+            f.write(b"jpg")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    thumbs = clip_browser.Thumbnailer(ffmpeg="ffmpeg", cache_dir=str(tmp_path / "thumbs"), run=run or make,
+                                      clock=clock or time.monotonic)
+    return thumbs, str(clip), made
+
+
+def test_no_thumbnail_starts_while_the_users_requests_run_or_just_after(tmp_path):
+    clock = _Clock()
+    thumbs, clip, made = _making_thumbnails(tmp_path, clock=clock)
+    with thumbs.foreground():
+        assert thumbs.thumbnail(clip) == clip_browser.BUSY
+    assert thumbs.thumbnail(clip) == clip_browser.BUSY  # and a moment after
+    clock.now += clip_browser.FOREGROUND_QUIET + 0.01
+    assert thumbs.thumbnail(clip).endswith(".jpg") and len(made) == 1
+    thumbs.hold_off(clip_browser.MEDIA_QUIET)  # a clip being opened
+    other = tmp_path / "b.mp4"
+    other.write_bytes(b"v")
+    assert thumbs.thumbnail(str(other)) == clip_browser.BUSY
+    assert thumbs.thumbnail(clip).endswith(".jpg")  # one made already is served still
+    clock.now += clip_browser.MEDIA_QUIET + 0.01
+    assert thumbs.thumbnail(str(other)).endswith(".jpg")
+
+
+def test_a_thumbnail_never_waits_for_a_job_its_busy(tmp_path):
+    started, finish = threading.Event(), threading.Event()
+
+    def slow(cmd, **_kwargs):
+        started.set()
+        finish.wait(5)
+        with open(cmd[-1], "wb") as f:
+            f.write(b"jpg")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    thumbs, clip, _made = _making_thumbnails(tmp_path, run=slow)
+    others = []
+    for index in range(clip_browser.MAX_THUMBNAIL_JOBS):
+        path = tmp_path / f"o{index}.mp4"
+        path.write_bytes(b"v")
+        others.append(str(path))
+    jobs = [threading.Thread(target=thumbs.thumbnail, args=(path,)) for path in others[:-1]]
+    jobs.append(threading.Thread(target=thumbs.thumbnail, args=(clip,)))
+    for job in jobs:
+        job.start()
+    assert started.wait(5)
+    deadline = time.monotonic() + 5
+    while len(thumbs._making) < clip_browser.MAX_THUMBNAIL_JOBS and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert thumbs.thumbnail(clip) == clip_browser.BUSY  # already being made
+    assert thumbs.thumbnail(others[-1]) == clip_browser.BUSY  # every job taken
+    finish.set()
+    for job in jobs:
+        job.join(5)
+    assert thumbs.thumbnail(clip).endswith(".jpg") and thumbs.thumbnail(others[-1]).endswith(".jpg")
+
+
+def test_a_thumbnail_ffmpeg_takes_too_long_on_is_stopped_and_not_tried_again(tmp_path):
+    ran = []
+
+    def stuck(cmd, **kwargs):
+        ran.append(kwargs)
+        with open(cmd[-1], "wb") as f:
+            f.write(b"half")
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    thumbs, clip, _made = _making_thumbnails(tmp_path, run=stuck)
+    assert thumbs.thumbnail(clip) is None
+    assert ran == [ran[0]] and ran[0]["timeout"] == clip_browser.THUMB_TIMEOUT
+    assert os.listdir(tmp_path / "thumbs") == []  # its half-made file gone
+    assert thumbs.thumbnail(clip) is None and len(ran) == 1  # given up on
+
+
+def test_a_clip_ffmpeg_cant_make_a_thumbnail_of_is_not_tried_again_until_it_changes(tmp_path):
+    ran = []
+
+    def fails(cmd, **kwargs):
+        ran.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, "", "Invalid data")
+
+    thumbs, clip, _made = _making_thumbnails(tmp_path, run=fails)
+    assert thumbs.thumbnail(clip) is None and len(ran) == 2  # at 1s, then 0s
+    assert thumbs.thumbnail(clip) is None and len(ran) == 2
+    os.utime(clip, (5000, 5000))  # a new recording in its place
+    assert thumbs.thumbnail(clip) is None and len(ran) == 4
+
+
+@pytest.fixture
+def thumb_server(tmp_path):
+    clips = tmp_path / "clips"
+    clips.mkdir()
+    _touch(clips, "a.mp4", b"v" * 64, mtime=100)
+    thumbs, _clip, made = _making_thumbnails(tmp_path)
+    editor = clip_browser.Editor(edits_dir=str(tmp_path / "edits"), exports_path=str(tmp_path / "exports.json"),
+                                 tags_path=str(tmp_path / "tags.json"))
+    srv = clip_browser.ClipBrowserServer(lambda: str(clips), token="tok", thumbnailer=thumbs, editor=editor)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv, made
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_the_page_is_told_to_ask_for_a_thumbnail_again_while_the_user_comes_first(thumb_server, monkeypatch):
+    server, made = thumb_server
+    # Background requests don't hold thumbnails back.
+    assert _get(server, "api/clips")[0] == 200
+    assert _get(server, "api/move-status")[0] == 200
+    status, _h, body = _get(server, "thumb/a.mp4")
+    assert status == 200 and body == b"jpg" and len(made) == 1
+    shutil.rmtree(server.thumbnailer._cache_dir)
+    # Something the user did (any POST): for a moment after, "busy".
+    _post(server, "api/tags", {"names": ["a.mp4"], "add": ["Funny"], "remove": []})
+    status, headers, _body = _get(server, "thumb/a.mp4")
+    assert status == 503 and headers["Retry-After"] == "1" and len(made) == 1
+    # Opening a clip too - its start, not all of it.
+    server.thumbnailer._quiet_until = 0
+    assert _get(server, "media/a.mp4")[0] == 200
+    assert _get(server, "thumb/a.mp4")[0] == 503
+    server.thumbnailer._quiet_until = 0
+    # And while clips are being moved.
+    monkeypatch.setattr(server.editor.move_job, "running", lambda: True)
+    assert _get(server, "thumb/a.mp4")[0] == 503 and len(made) == 1
+    monkeypatch.setattr(server.editor.move_job, "running", lambda: False)
+    assert _get(server, "thumb/a.mp4")[0] == 200 and len(made) == 2
+
+
+@pytest.mark.parametrize("route, user", [
+    ("api/project?name=a.mp4", True), ("peaks/0/a.mp4", True), ("track/0/a.mp4", True),
+    ("gate/a.mp4", True), ("asset/x", True), ("asset-peaks/x", True),
+    ("api/clips", False), ("api/move-status", False), ("api/export-status", False), ("thumb/a.mp4", False),
+    ("media/a.mp4", False), ("index.html", False),
+])
+def test_which_requests_are_the_users_own(route, user):
+    handler = clip_browser.Handler.__new__(clip_browser.Handler)
+    handler.command, handler.path = "GET", "/tok/" + route
+    assert handler._user_request() is user
+    handler.command = "POST"
+    assert handler._user_request() is True
 
 
 def test_the_window_folder_dialog_takes_the_pages_title():
