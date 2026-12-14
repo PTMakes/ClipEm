@@ -99,7 +99,7 @@ def show_window(root, size=None):
     assert root.winfo_viewable(), "the window manager never showed the window"
     # It can refuse a size (a smaller screen, say), so this one isn't a failure.
     deadline = time.monotonic() + 2
-    while size and root.winfo_width() != size[0] and time.monotonic() < deadline:
+    while size and (root.winfo_width(), root.winfo_height()) != tuple(size) and time.monotonic() < deadline:
         root.update()
         time.sleep(0.01)
     root.update()

@@ -453,12 +453,15 @@ def _tab_overflow(monkeypatch):
         canvas, page = layout["canvas"], layout["page"]
         width, height = layout["size"]
         show_window(root, (width, height))
+        # The window manager can give it less than it asked for (kept to the
+        # monitor's free space, or busy): that's the screen's, not a tab's.
+        shortfall = max(0, height - root.winfo_height())
         for tab in layout["tabs"]:
             if tab == "All":
                 continue
             layout["show_tab"](tab)
             root.update()
-            over = {"down": page.winfo_reqheight() - canvas.winfo_height(),
+            over = {"down": page.winfo_reqheight() - (canvas.winfo_height() + shortfall),
                     "across": page.winfo_reqwidth() - canvas.winfo_width()}
             over = {side: f"{pixels}px" for side, pixels in over.items() if pixels > 0}
             if over:
