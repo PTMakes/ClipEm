@@ -722,3 +722,24 @@ def test_session_locked_is_false_without_loginctl(monkeypatch):
     monkeypatch.setattr(stuck_screen.subprocess, "run", missing)
     assert stuck_screen.session_locked() is False
 
+
+
+def test_no_picker_when_obs_has_no_pipewire_capture(tmp_path):
+    """The desktop's portal came up without its ScreenCast backend: OBS never
+    made the source, so there's no Select Monitor button to press."""
+    (tmp_path / "obs.txt").write_text(LOG_START + LOG_DIED)
+    client, notifications, tick = pipewire_monitor(tmp_path)
+    real_call = client.call
+
+    def call(request_type, request_data=None, timeout=10):
+        if request_type == "GetInputKindList":
+            client.calls.append((request_type, request_data))
+            return {"inputKinds": ["pulse_input_capture", "xshm_input"]}
+        return real_call(request_type, request_data, timeout)
+
+    client.call = call
+    for _ in range(10):
+        tick()
+    assert reload_requests(client) == []
+    assert len(notifications) == 1 and "screen-sharing service" in notifications[0]
+    assert len(client.requests("GetInputKindList")) == 1  # asked once per connection

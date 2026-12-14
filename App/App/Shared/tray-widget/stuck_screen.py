@@ -396,6 +396,7 @@ class StuckScreenMonitor:
         self._last_digest = None
         self._duplicates = 0
         self._black_frames = 0
+        self._input_kinds = None  # OBS's source types, once asked - see _kind_available
 
     def _set_state(self, state, message):
         if state != self._state:
@@ -454,6 +455,16 @@ class StuckScreenMonitor:
             f"every {self._interval:.0f}s, checking for {' and '.join(checks)}; capture: {watched}.",
         )
 
+        if capture is not None and capture.kind in PIPEWIRE_INPUT_KINDS and not self._kind_available(client, capture):
+            # OBS found no ScreenCast portal when it started (the desktop's
+            # xdg-desktop-portal came up without its KDE/GNOME backend), so the
+            # source doesn't exist and there's no picker to open.
+            self._notify_limited(
+                "ClipEm can't record your screen: your desktop's screen-sharing service wasn't running when OBS "
+                "started. Log out and back in (or restart xdg-desktop-portal), then restart ClipEm."
+            )
+            return
+
         if capture is not None and capture.kind in PIPEWIRE_INPUT_KINDS:
             dead = self._pipewire_watch.dead_stream()
             settle = PIPEWIRE_PAUSED_SETTLE_SECONDS if dead == "paused" else PIPEWIRE_SETTLE_SECONDS
@@ -489,6 +500,18 @@ class StuckScreenMonitor:
             return
         if black_on and scene_name and self._check_black(client, scene_name):
             self._recover(client, capture, "black")
+
+    def _kind_available(self, client, capture):
+        """Whether OBS has the capture's source type at all - asked again only
+        after forget() (a reconnect: OBS only loads its plugins at startup).
+        True if unknown."""
+        if self._input_kinds is None:
+            kinds = client.call("GetInputKindList", {"unversioned": True}).get("inputKinds")
+            self._input_kinds = frozenset(kinds) if kinds else frozenset()
+            if self._input_kinds and capture.kind not in self._input_kinds:
+                log.warning(f"'{capture.name}' can't run: OBS has no PipeWire screen capture (the desktop's "
+                            "screen-sharing portal wasn't there when OBS started).")
+        return not self._input_kinds or capture.kind in self._input_kinds
 
     @staticmethod
     def _has_no_picture(client, capture):
