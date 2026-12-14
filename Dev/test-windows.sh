@@ -98,7 +98,7 @@ remote "mkdir $REMOTE\\repo $REMOTE\\results" >/dev/null
 scp -q "${SSH_OPTIONS[@]}" "$SCRIPT_DIR/test_windows_helper.py" "$HOST:ClipEmTest/test_windows_helper.py" 2> >(quiet >&2)
 
 echo " - Installing the test packages..."
-remote "\"$PYTHON\" -m pip install --quiet --disable-pip-version-check --no-warn-script-location --upgrade --target $REMOTE\\deps pytest==9.1.* -r $REMOTE\\repo\\App\\App\\Shared\\tray-widget\\requirements.txt -r $REMOTE\\repo\\App\\App\\Shared\\Installer\\mic-filter\\requirements.txt"
+remote "\"$PYTHON\" -m pip install --quiet --disable-pip-version-check --no-warn-script-location --upgrade --target $REMOTE\\deps pytest==9.1.* pytest-xdist==3.* -r $REMOTE\\repo\\App\\App\\Shared\\tray-widget\\requirements.txt -r $REMOTE\\repo\\App\\App\\Shared\\Installer\\mic-filter\\requirements.txt"
 
 # --- The tests ---------------------------------------------------------------
 restart() {

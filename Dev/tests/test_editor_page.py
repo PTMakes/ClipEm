@@ -66,7 +66,7 @@ def reload(tools):
     """Loads the page again and waits for its clips (its old self gone)."""
     tools.js("window.oldPage = true")
     tools.call("Page.reload")
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 15 * devtools.SLOWNESS
     while True:
         try:
             if tools.js("typeof oldPage === 'undefined' && typeof state !== 'undefined' && state.clips.length > 0"):
@@ -349,12 +349,13 @@ def test_the_sidebar_resizes_and_its_clips_fit(tmp_path, page, monkeypatch):
         tools.call("Input.dispatchMouseEvent", type="mouseMoved", x=x + by, y=y, button="left", buttons=1)
         tools.call("Input.dispatchMouseEvent", type="mouseReleased", x=x + by, y=y, button="left", clickCount=1)
 
+    # Pointer moves reach the page with its next frame: wait for it.
     drag(100)
-    assert tools.js(width) == 490
+    assert tools.wait_for(f"{width} === 490"), tools.js(width)
     reload(tools)
     assert tools.js(width) == 490  # remembered
     drag(-400)
-    assert tools.js(width) == 360  # no narrower than a date fits
+    assert tools.wait_for(f"{width} === 360"), tools.js(width)  # no narrower than a date fits
     clip_row = f"document.querySelector('[data-name=\"{clip.name}\"]')"
     when = tools.js(f"(() => {{ const w = {clip_row}.querySelector('.when');"
                     " return [w.scrollWidth <= w.clientWidth, w.getClientRects().length && w.offsetHeight]; })()")
@@ -363,7 +364,7 @@ def test_the_sidebar_resizes_and_its_clips_fit(tmp_path, page, monkeypatch):
     assert len(badges) == 3 and len(set(badges)) <= 2  # Exported +tracks +small, on two lines at most
     assert tools.js(f"{clip_row}.querySelector('.thumb .size').textContent").endswith("MB")
     tools.js("$('sidebar-resizer').dispatchEvent(new MouseEvent('dblclick'))")
-    assert tools.js(width) == 390
+    assert tools.wait_for(f"{width} === 390"), tools.js(width)
 
 
 def test_another_clip_dragged_in_gets_a_video_and_an_audio_track(tmp_path, page, monkeypatch):
@@ -443,7 +444,7 @@ def test_an_error_on_the_status_line_can_be_copied_and_reported(tmp_path, page, 
     assert tools.wait_for("$('status-copy').textContent !== 'Copy'"), "Copy did nothing"
     assert tools.js("$('status-copy').textContent") == "Copied"
     tools.js("$('status-report').click()")
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 5 * devtools.SLOWNESS
     while not started and time.monotonic() < deadline:
         time.sleep(0.05)
     assert started == [("ClipEm Editor", "Export failed: ffmpeg failed (analysing)")]

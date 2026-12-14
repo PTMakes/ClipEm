@@ -81,8 +81,14 @@ def run_pytest():
     os.chdir(os.path.join(TEST_DIR, "repo", "Dev"))
     import pytest
 
+    try:  # in parallel, one worker per CPU (see SERIAL_GROUPS in tests/conftest.py)
+        import xdist  # noqa: F401
+
+        parallel = ["-n", str(max(1, os.cpu_count() or 1)), "--dist", "loadgroup"]
+    except ImportError:
+        parallel = []
     return int(pytest.main(["-q", "-rfEsxX", "-p", "no:cacheprovider", f"--basetemp={os.path.join(TEST_DIR, 'tmp')}",
-                            f"--junitxml={os.path.join(RESULTS_DIR, 'junit.xml')}", "tests"]))
+                            f"--junitxml={os.path.join(RESULTS_DIR, 'junit.xml')}", *parallel, "tests"]))
 
 
 def main(command):

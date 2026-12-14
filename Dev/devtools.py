@@ -32,7 +32,18 @@ if TRAY_WIDGET_DIR not in sys.path:
 
 import clip_browser  # noqa: E402 - and through it, Installer/editor_window.py
 
-START_SECONDS = 20
+# How much longer than on a dev machine everything may take: the Windows VM
+# has a couple of CPUs, shared with Windows Update and Defender scanning every
+# file the tests write. CLIPEM_TEST_SLOWNESS overrides it.
+SLOWNESS = float(os.environ.get("CLIPEM_TEST_SLOWNESS") or (3 if sys.platform == "win32" else 1))
+START_SECONDS = 20 * SLOWNESS
+# A single DevTools call: input events wait for the page to take them.
+CALL_SECONDS = 10 * SLOWNESS
+# Chromium slows down a window it thinks nobody's looking at (timers,
+# animation frames - and with them the input DevTools sends, which waits for
+# a frame). The VM's desktop window can be behind another, or the screen off.
+NO_THROTTLING = ("--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                 "--disable-backgrounding-occluded-windows")
 
 
 class DevTools:
@@ -41,7 +52,7 @@ class DevTools:
 
     def __init__(self, ws_url):
         url = urllib.parse.urlparse(ws_url)
-        self.sock = socket.create_connection((url.hostname, url.port), timeout=10)
+        self.sock = socket.create_connection((url.hostname, url.port), timeout=CALL_SECONDS)
         key = base64.b64encode(os.urandom(16)).decode()
         self.sock.sendall((f"GET {url.path} HTTP/1.1\r\nHost: {url.netloc}\r\nUpgrade: websocket\r\n"
                            f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
@@ -107,7 +118,9 @@ class DevTools:
         return result["result"].get("value")
 
     def wait_for(self, expression, seconds=15):
-        deadline = time.monotonic() + seconds
+        """expression's value once it's truthy, or its last value after
+        seconds (times SLOWNESS)."""
+        deadline = time.monotonic() + seconds * SLOWNESS
         while True:
             value = self.js(expression)
             if value or time.monotonic() > deadline:
@@ -144,7 +157,7 @@ def start_editor_window(url, profile_dir, exe=None, extra_args=()):
     port = _free_port()
     cmd = [arg if not arg.startswith("--clipem-profile=") else f"--clipem-profile={profile_dir}"
            for arg in clip_browser.window_command(exe, url)]
-    cmd += [f"--remote-debugging-port={port}", "--mute-audio", *extra_args]
+    cmd += [f"--remote-debugging-port={port}", "--mute-audio", *NO_THROTTLING, *extra_args]
     if sys.platform.startswith("linux"):
         # No display, and no GPU then: without --disable-gpu, video frames and
         # some canvases never reach a screenshot.

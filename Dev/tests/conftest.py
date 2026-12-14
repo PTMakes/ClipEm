@@ -178,3 +178,27 @@ def float_wav_bytes(tag, typecode, bits, samples, channels=1):
     data = array.array(typecode, samples).tobytes()
     body = b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"data" + struct.pack("<I", len(data)) + data
     return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+# Run in parallel (pytest-xdist, --dist loadgroup - Dev/test-windows.sh), each
+# file stays on one worker. These share the desktop - windows taking the
+# focus, the clipboard, the speakers - or the install, the registry and
+# ClipEm's single-instance lock, so they take turns on one worker. The editor
+# page's own browser window gets a worker of its own: it's the slowest file.
+SERIAL_GROUPS = {
+    "test_editor_page.py": "editor",
+    **dict.fromkeys((
+        "test_app_window.py", "test_bug_report.py", "test_clip_naming.py", "test_clip_notice.py",
+        "test_file_clipboard.py", "test_input_overlay_editor.py", "test_input_privacy.py", "test_notice_player.py",
+        "test_obs_scripts.py", "test_obs_settings_sync.py", "test_popups.py", "test_settings_dialog.py",
+        "test_clip_sound_windows.py", "test_autostart.py", "test_instance_lock.py", "test_run.py",
+        "test_reinstall.py", "test_apply_update.py", "test_updater.py",
+    ), "desktop"),
+}
+
+
+def pytest_collection_modifyitems(config, items):
+    if not config.pluginmanager.hasplugin("xdist"):
+        return
+    for item in items:
+        item.add_marker(pytest.mark.xdist_group(SERIAL_GROUPS.get(item.path.name, item.path.name)))
