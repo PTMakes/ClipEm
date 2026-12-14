@@ -960,8 +960,12 @@ def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch)
         assert tools.js("document.querySelectorAll('.inputs-row').length") == 1, mode
         assert tools.js("document.querySelectorAll('.inputs-row .input-press').length") == 2, mode
         assert tools.js("document.querySelector('.inputs-row').nextElementSibling.classList.contains('video-row')")
-    toggle = "document.querySelector('.overlay-toggle')"
+    # Its On/Off sits on the track's head, by its title; the lane has no button.
+    toggle = "document.querySelector('.inputs-row .row-head .overlay-toggle')"
     assert tools.js(f"{toggle}.getAttribute('aria-pressed')") == "true"
+    assert tools.js(f"{toggle}.textContent") == "On"
+    assert tools.js("document.querySelector('.inputs-row strong').textContent") == "Inputs Overlay"
+    assert tools.js("document.querySelectorAll('.inputs-lane button').length") == 0
 
     # Over the video while W is down, the key in the pressed colour.
     tools.js("seek(2); drawInputs(2)")
@@ -982,6 +986,7 @@ def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch)
     # The toggle hides it, as one undo step.
     tools.js(f"{toggle}.click()")
     assert tools.js(f"{toggle}.getAttribute('aria-pressed')") == "false"
+    assert tools.js(f"{toggle}.textContent") == "Off"
     tools.js("drawInputs(2)")
     assert tools.js("$('inputs-overlay').hidden")
     tools.js("undo()")

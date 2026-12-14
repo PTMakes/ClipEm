@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import sys
+import time
 
 import pytest
 from conftest import SCRIPTS_DIR, TRAY_WIDGET_DIR
@@ -22,10 +23,13 @@ class FakeUser32:
     def __init__(self):
         self.asked = set()
         self.down = set()
+        self.tapped = set()  # pressed and let go since it was last asked: its "since" bit, once
 
     def GetAsyncKeyState(self, code):  # noqa: N802 - Win32's name
         self.asked.add(code)
-        return 0x8000 if code in self.down else 0
+        since = 0x0001 if code in self.tapped else 0
+        self.tapped.discard(code)
+        return (0x8000 if code in self.down else 0) | since
 
 
 def test_windows_only_ever_asks_about_the_allowed_keys():
@@ -72,7 +76,12 @@ def test_linux_takes_only_the_allowed_keys_from_the_helper(tmp_path):
     while len(keys._queue) < len(lines) and time.monotonic() < deadline:
         time.sleep(0.01)
     # 30 (A) isn't allowed; both Shifts are one key, up when both are.
-    assert keys.poll() == [("key", "W", True), ("key", "Shift", True), ("key", "Shift", False), ("key", "W", False)]
+    changes = keys.poll()
+    assert [c[:3] for c in changes] == [("key", "W", True), ("key", "Shift", True), ("key", "Shift", False),
+                                        ("key", "W", False)]
+    # Each says how long before the poll its line came in, oldest first.
+    ages = [c[3] for c in changes]
+    assert all(0 <= age < 5 for age in ages) and ages == sorted(ages, reverse=True)
 
 
 def test_the_allow_file_lists_both_sides_of_a_modifier():
@@ -128,6 +137,49 @@ def test_only_the_replay_buffers_worth_is_kept():
     keep = 30 + input_capture.MARGIN_SECONDS
     assert data["keys"] == {"W": [[-keep, -10.0]], "S": [[-5.0, 0.0]]}
     recorder.stop()
+
+
+def test_a_windows_tap_between_two_polls_is_kept_one_poll_long():
+    user32 = FakeUser32()
+    keys = input_capture.WindowsKeys(["W"], user32=user32)
+    user32.tapped = {0x57}  # down and up again since the last poll
+    assert keys.poll() == [("key", "W", True, 1.0 / input_capture.POLL_HZ), ("key", "W", False, 0.0)]
+    assert keys.poll() == []
+    user32.down = {0x57}  # a press seen held sets the bit too: it's a press, not a tap
+    user32.tapped = {0x57}
+    assert keys.poll() == [("key", "W", True)]
+
+
+def test_changes_that_say_when_they_happened_are_put_then_in_time_order():
+    recorder, _made = _recorder({"record": True, "keys": ["W", "S"]})
+    recorder.update(True)
+    recorder.record([("key", "W", True)], 1.0)
+    # A poll started at 2.0 and returned at 2.01: one came 5 ms before it returned,
+    # one says it came before what's already kept (kept after it), one says nothing.
+    recorder.record([("key", "S", True, 0.005), ("key", "S", False, 5.0), ("key", "W", False)], 2.0, 2.01)
+    assert [(round(t, 3), name, value) for t, _k, name, value in recorder._events] == [
+        (1.0, "W", True), (2.005, "S", True), (2.005, "S", False), (2.005, "W", False)]
+    recorder.stop()
+
+
+def test_the_recorder_clock_is_exact_on_every_system():
+    # time.monotonic on Windows moves in 15.6 ms steps.
+    assert input_capture.CLOCK is time.perf_counter
+    recorder = input_capture.InputRecorder(lambda: 30)
+    assert recorder._clock is time.perf_counter
+
+
+def test_an_input_file_is_lined_up_with_its_clip_by_a_shift(tmp_path):
+    path = tmp_path / "Replay-inputs.json"
+    input_capture._write_json(str(path), {"version": input_capture.SIDECAR_VERSION, "latency": 0.4, "keys": {},
+                                          "pad": {"buttons": {}, "axes": {}}})
+    assert input_capture.correct_latency(str(path), 0.04)  # the clip is 40 ms later than the clock guessed
+    assert input_capture.load_sidecar(str(path))["latency"] == pytest.approx(0.36)
+    assert input_capture.correct_latency(str(path), -0.1)  # from the guess, not from the last correction
+    assert input_capture.load_sidecar(str(path))["latency"] == pytest.approx(0.5)
+    path.write_text("not json")
+    assert not input_capture.correct_latency(str(path), 0.04)
+    assert not input_capture.correct_latency(str(tmp_path / "missing.json"), 0.04)
 
 
 def test_nothing_about_keys_is_logged(caplog):

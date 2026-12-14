@@ -160,7 +160,7 @@ def test_linux_keys_start_the_helper_again_after_a_device_is_plugged_in(tmp_path
     import time
 
     time.sleep(0.05)
-    assert keys.poll() == [("key", "W", True)]
+    assert [c[:3] for c in keys.poll()] == [("key", "W", True)]
     procs[0].code = input_capture.HELPER_REPLUG_EXIT
     assert keys.poll() == [("key", "W", False)]  # let go: the new one doesn't know it's held
     assert len(started) == 2 and keys.available
@@ -248,7 +248,7 @@ def test_a_new_allow_list_restarts_the_helper(tmp_path):
     import time
 
     time.sleep(0.05)
-    assert keys.poll() == [("key", "W", True)] and len(started) == 1
+    assert [c[:3] for c in keys.poll()] == [("key", "W", True)] and len(started) == 1
     allow.write_text("17\n30\n")  # Settings allowed A: the running helper doesn't know
     assert keys.poll() == [("key", "W", False)]
     assert len(started) == 2 and procs[0].code == -15 and keys.available

@@ -28,6 +28,7 @@ import tempfile
 import threading
 
 import clip_edit
+import input_capture
 import obs_config
 import track_align
 from app_recorder import RATE
@@ -74,10 +75,11 @@ def desktop_pcm_command(ffmpeg, clip_path, rate=ANALYSIS_RATE):
             "-map", f"0:a:{DESKTOP_TRACK}", "-ac", "1", "-ar", str(rate), "-f", "s16le", "pipe:1"]
 
 
-def align_tracks(snapshot, track_ids, clip_env, duration, log=log.info):
+def align_tracks(snapshot, track_ids, clip_env, duration, log=log.info, on_shift=None):
     """Where each app's sound for the clip starts, from the snapshot of
     what the tray recorded: {app key: (start frame, silent)}. clip_env: the
-    clip's Desktop envelope (track_align)."""
+    clip's Desktop envelope (track_align). on_shift(seconds): called with how
+    much later than the clock says the clip really is, when its sound says so."""
     count = round(duration * RATE)
     nominal_start = snapshot.end_frame - round(EVENT_LATENCY_SECONDS * RATE) - count
     margin = round(WINDOW_MARGIN_SECONDS * RATE)
@@ -97,6 +99,8 @@ def align_tracks(snapshot, track_ids, clip_env, duration, log=log.info):
     if score >= MIN_SCORE:
         log(f"app tracks line up with the clip {lag - nominal:+d} ms from where the clock puts them "
             f"(match {score:.2f})")
+        if on_shift is not None:
+            on_shift((lag - nominal) / track_align.ENV_RATE)
     else:
         log("app tracks couldn't be matched to the clip's sound (quiet clip?) - using the clock")
 
@@ -124,14 +128,24 @@ def finish_clip(clip_path, snapshot, ffmpeg, options, log=log.info, run=subproce
             f"{len(clip_tracks.FIXED_TRACK_TITLES)} - Split audio tracks wasn't on when it was recorded; "
             "leaving it alone")
     else:
-        starts = app_track_starts(clip_path, snapshot, duration, ffmpeg, log, run)
+        starts = app_track_starts(clip_path, snapshot, duration, ffmpeg, log, run,
+                                  on_shift=lambda shift: line_up_inputs(clip_path, naming, shift, log))
         split_tracks(clip_path, snapshot, starts, duration, ffmpeg, log, clip_naming.suffix(naming, "tracks"))
     if options.get("reexport"):
         clip_tracks.reexport(ffmpeg, clip_path, options["target_mb"], options["crop_seconds"], log,
                              clip_naming.suffix(naming, "small"))
 
 
-def app_track_starts(clip_path, snapshot, duration, ffmpeg, log=log.info, run=subprocess.run):
+def line_up_inputs(clip_path, naming, shift, log=log.info):
+    """The clip's input file (input_capture), lined up by its sound too: it
+    was saved with the same clock guess (both snapshots are taken as OBS's
+    save event comes in)."""
+    path = clip_naming.find_inputs(clip_path, naming)
+    if path and input_capture.correct_latency(path, shift):
+        log(f"lined {os.path.basename(path)} up with the clip ({shift * 1000:+.0f} ms)")
+
+
+def app_track_starts(clip_path, snapshot, duration, ffmpeg, log=log.info, run=subprocess.run, on_shift=None):
     """align_tracks() for a saved clip, from its Desktop track."""
     clip_env = None
     try:
@@ -141,7 +155,7 @@ def app_track_starts(clip_path, snapshot, duration, ffmpeg, log=log.info, run=su
             clip_env = track_align.mono_envelope(result.stdout, ANALYSIS_RATE)
     except Exception as exc:
         log(f"couldn't read the clip's Desktop track ({exc}) - lining the app tracks up by the clock")
-    return align_tracks(snapshot, list(snapshot.tracks), clip_env, duration, log)
+    return align_tracks(snapshot, list(snapshot.tracks), clip_env, duration, log, on_shift)
 
 
 def finish_post_save(save_path, snapshot, state, ffmpeg, options, log=log.info, run=subprocess.run):

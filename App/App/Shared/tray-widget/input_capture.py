@@ -49,6 +49,9 @@ MAX_KEYS = 64  # the Linux helper's own limit too
 # The clip ends this long before OBS says it was saved (tray_tracks.EVENT_LATENCY_SECONDS).
 EVENT_LATENCY_SECONDS = 0.4
 SIDECAR_VERSION = 1
+# The recorder's clock. time.monotonic on Windows is GetTickCount64, which
+# moves in 15.6 ms steps; perf_counter is exact on both.
+CLOCK = time.perf_counter
 
 # Every key the overlay can show: ID -> (label, Windows virtual-key codes,
 # Linux evdev codes). Generic Shift/Ctrl/Alt cover both sides.
@@ -164,12 +167,19 @@ def load_settings():
 
 # ---------------------------------------------------------------------------
 # Backends: each poll() returns what changed since the last one, as
-# ("key", id, down), ("button", id, down) or ("axis", id, value).
+# ("key", id, down), ("button", id, down) or ("axis", id, value) - with a
+# fourth item, how many seconds before the poll it happened, when the
+# backend knows (else it's put at the poll's start).
 # ---------------------------------------------------------------------------
 
 
 class WindowsKeys:
-    """GetAsyncKeyState, asked about the allowed keys' virtual-key codes only."""
+    """GetAsyncKeyState, asked about the allowed keys' virtual-key codes only.
+
+    A tap shorter than a poll is caught by its "pressed since the last call"
+    bit: it's kept as a press one poll long, ending at the poll. (Another
+    program asking GetAsyncKeyState can clear that bit first - then the tap
+    is missed, as it would be without it.)"""
 
     def __init__(self, keys, user32=None):
         if user32 is None:
@@ -183,10 +193,13 @@ class WindowsKeys:
     def poll(self):
         changes = []
         for key, codes in self._codes.items():
-            down = any(self._user32.GetAsyncKeyState(code) & 0x8000 for code in codes)
+            states = [self._user32.GetAsyncKeyState(code) for code in codes]
+            down = any(state & 0x8000 for state in states)
             if down != self._down[key]:
                 self._down[key] = down
                 changes.append(("key", key, down))
+            elif not down and any(state & 0x0001 for state in states):
+                changes += [("key", key, True, 1.0 / POLL_HZ), ("key", key, False, 0.0)]
         return changes
 
     def close(self):
@@ -476,7 +489,7 @@ class LinuxKeys:
             for code in KEYS[key][2]:
                 self._by_code[code] = key
         self._held = {key: set() for key in self._by_code.values()}
-        self._queue = collections.deque()
+        self._queue = collections.deque()  # (when it came, line)
         self._proc = None
         self._helper, self._popen, self._allow_path, self._clock = helper, popen, allow_path, clock
         self._restarts = []
@@ -508,7 +521,7 @@ class LinuxKeys:
     def _read(self, proc):
         try:
             for line in proc.stdout:
-                self._queue.append(line)
+                self._queue.append((CLOCK(), line))
         except (OSError, ValueError):
             pass
 
@@ -550,8 +563,10 @@ class LinuxKeys:
 
     def poll(self):
         changes = []
+        now = CLOCK()
         while self._queue:
-            parts = self._queue.popleft().split()
+            came, line = self._queue.popleft()
+            parts = line.split()
             if len(parts) < 2 or parts[0] not in ("d", "u") or not parts[1].isdigit():
                 continue
             key = self._by_code.get(int(parts[1]))
@@ -561,7 +576,7 @@ class LinuxKeys:
             was = bool(held)
             held.add(int(parts[1])) if parts[0] == "d" else held.discard(int(parts[1]))
             if bool(held) != was:
-                changes.append(("key", key, bool(held)))
+                changes.append(("key", key, bool(held), max(0.0, now - came)))
         return changes + self._keep_running()
 
     def close(self):
@@ -595,12 +610,12 @@ class InputRecorder:
     """update(replay_active) from the tray's poll loop starts and stops it;
     snapshot() is the replay buffer's worth of presses."""
 
-    def __init__(self, seconds, settings=load_settings, backends=default_backends, clock=time.monotonic,
+    def __init__(self, seconds, settings=load_settings, backends=default_backends, clock=None,
                  supported=lambda: sys.platform == "win32" or sys.platform.startswith("linux")):
         self._seconds = seconds
         self._settings = settings
         self._backends_for = backends
-        self._clock = clock
+        self._clock = clock or CLOCK
         self._supported = supported
         self._lock = threading.Lock()
         self._events = collections.deque()  # (t, kind, id, value)
@@ -679,14 +694,26 @@ class InputRecorder:
                 except Exception:
                     changes = []
                 if changes:
-                    self.record(changes, started)
+                    self.record(changes, started, self._clock())
             self._trim(started)
-            stop.wait(max(0.0, period - (self._clock() - started)))
+            # time.sleep, not stop.wait: on Windows a wait's timeout is rounded
+            # up to the 15.6 ms timer tick - polling at 64 Hz, not POLL_HZ.
+            time.sleep(max(0.0, period - (self._clock() - started)))
 
-    def record(self, changes, now):
+    def record(self, changes, now, polled=None):
+        """changes from a poll that started at `now` and returned at `polled`:
+        one that says how long before the poll it happened is put there."""
         with self._lock:
-            for kind, name, value in changes:
-                self._events.append((now, kind, name, value))
+            last = self._events[-1][0] if self._events else None
+            for change in changes:
+                kind, name, value = change[:3]
+                t = now
+                if len(change) > 3 and polled is not None:
+                    t = polled - change[3]
+                if last is not None and t < last:
+                    t = last  # in time order
+                self._events.append((t, kind, name, value))
+                last = t
 
     def _trim(self, now):
         """Drops what's older than the replay buffer - remembering what was
@@ -762,6 +789,26 @@ class InputSaver:
         except Exception as exc:
             log.warning(f"Input overlay: couldn't save the clip's input file: {exc!r}")
             return None
+
+
+def correct_latency(path, shift, write=None):
+    """When the tray found where a clip really is by its sound (tray_tracks),
+    `shift` seconds later than EVENT_LATENCY_SECONDS puts it: its input file
+    is lined up the same way. Returns whether it was changed."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("version") != SIDECAR_VERSION:
+        return False
+    data["latency"] = round(EVENT_LATENCY_SECONDS - shift, 3)
+    try:
+        (write or _write_json)(path, data)
+    except OSError as exc:
+        log.warning(f"Input overlay: couldn't line {os.path.basename(path)} up with its clip ({exc})")
+        return False
+    return True
 
 
 def _write_json(path, data):

@@ -387,7 +387,13 @@ function inputsRows() {
   if (!overlayShown()) row.classList.add("muted-track");
   const head = el("div", "row-head");
   const title = el("div", "title-line");
-  title.append(el("strong", null, "Inputs"));
+  title.append(el("strong", null, "Inputs Overlay"));
+  const shown = overlayShown();
+  const toggle = el("button", "toggle overlay-toggle", shown ? "On" : "Off");
+  toggle.setAttribute("aria-pressed", String(shown));
+  toggle.title = shown ? "Turn the input overlay off (it isn't exported)" : "Show the keys pressed over the video, and export them";
+  toggle.addEventListener("click", () => change(() => setOverlay({ shown: !shown })));
+  title.append(toggle);
   const options = el("button", "toggle", "Edit");
   options.title = "Where the overlay goes, its size and opacity";
   options.classList.toggle("open", !!ed.inputsPanel);
@@ -421,13 +427,6 @@ function inputsRows() {
   addRemoved(lane, false);
   lane.append(el("div", "playhead"));
   lane.addEventListener("pointerdown", dragPlayhead);
-  const toggle = el("button", "toggle overlay-toggle", "Overlay");
-  const shown = overlayShown();
-  toggle.setAttribute("aria-pressed", String(shown));
-  toggle.title = shown ? "Hide the input overlay (it isn't exported)" : "Show the keys pressed over the video, and export them";
-  toggle.addEventListener("pointerdown", (e) => e.stopPropagation());
-  toggle.addEventListener("click", () => change(() => setOverlay({ shown: !shown })));
-  lane.append(toggle);
   row.append(head, lane);
   return [row];
 }

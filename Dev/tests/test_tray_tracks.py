@@ -1,6 +1,7 @@
 """Finishing a saved clip when the tray recorded its app tracks
 (tray-widget/track_align.py, tray_tracks.py, Scripts/clip_tracks.py)."""
 
+import json
 import os
 import random
 import shutil
@@ -19,6 +20,7 @@ sys.path.insert(0, SCRIPTS_DIR)
 
 import clip_edit  # noqa: E402
 import clip_tracks  # noqa: E402
+import input_capture  # noqa: E402
 import obs_config  # noqa: E402
 import track_align  # noqa: E402
 import tray_tracks  # noqa: E402
@@ -106,7 +108,10 @@ def test_envelope_locate_finds_a_known_shift():
 @pytest.mark.parametrize("shift_ms", [0, 37, -120, 300, -1000])  # the clip ends before the save event, never after
 def test_align_tracks_finds_where_the_clip_starts(shift_ms):
     rec = Recording(shift_ms=shift_ms)
-    starts = tray_tracks.align_tracks(rec.snapshot, ["a", "b"], rec.clip_env, rec.seconds, lambda m: None)
+    shifts = []
+    starts = tray_tracks.align_tracks(rec.snapshot, ["a", "b"], rec.clip_env, rec.seconds, lambda m: None,
+                                      shifts.append)
+    assert len(shifts) == 1 and abs(shifts[0] - shift_ms / 1000) <= 0.002  # for the input file
     for name in ("a", "b"):
         start, quiet = starts[name]
         assert abs(start - rec.true_start) <= RATE // 1000 + 1, (name, start - rec.true_start)
@@ -131,7 +136,10 @@ def test_a_silent_track_is_marked_and_does_not_throw_the_match_off():
 def test_without_a_match_the_clock_decides():
     rec = Recording(shift_ms=60)
     logs = []
-    starts = tray_tracks.align_tracks(rec.snapshot, ["a"], None, rec.seconds, logs.append)  # clip unreadable
+    shifts = []
+    starts = tray_tracks.align_tracks(rec.snapshot, ["a"], None, rec.seconds, logs.append,
+                                      shifts.append)  # clip unreadable
+    assert shifts == []  # the input file keeps the clock's guess too
     nominal = rec.snapshot.end_frame - round(tray_tracks.EVENT_LATENCY_SECONDS * RATE) - rec.count
     assert starts["a"][0] == nominal and "clock" in logs[0]
     noise = array("h", [0] * 8000 * rec.seconds).tobytes()  # a silent clip
@@ -187,10 +195,16 @@ def test_finish_clip_gives_every_app_heard_its_own_track_named_after_it(tmp_path
     rec.snapshot.tracks["quiet"] = bytes(len(rec.snapshot.tracks["a"]))
     rec.snapshot.labels["quiet"] = "Quiet"
     clip = clip_with_three_tracks(tmp_path, rec)
+    inputs = tmp_path / "Replay 2026-inputs.json"
+    inputs.write_text(json.dumps({"version": input_capture.SIDECAR_VERSION, "latency": 0.4, "keys": {"W": [[-3, -2]]},
+                                  "pad": {"buttons": {}, "axes": {}}}))
     logs = []
     tray_tracks.finish_clip(str(clip), rec.snapshot, SYSTEM_FFMPEG, {"reexport": False}, logs.append)
     tracks_file = tmp_path / "Replay 2026-tracks.mkv"
     assert tracks_file.exists(), logs
+    # Its input file is lined up by the same match: the clip is 40 ms later than the clock said.
+    data = input_capture.load_sidecar(str(inputs))
+    assert abs(data["latency"] - (0.4 - 0.04)) <= 0.003 and data["keys"] == {"W": [[-3.0, -2.0]]}
     info = clip_edit.probe(SYSTEM_FFMPEG, str(tracks_file))
     assert [t["title"] for t in info["audio"]] == ["Mix", "Mic", "Desktop", "Spotify", "Discord"]
     assert abs(info["duration"] - rec.seconds) < 0.2
