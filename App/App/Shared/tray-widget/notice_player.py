@@ -59,8 +59,10 @@ def preview_size(width, height, box_width, max_height):
 
 
 def video_command(ffmpeg, path, start, width, height, fps=FPS):
+    # The frame rate is the output's -r, not the fps filter: ClipEm's ffmpeg
+    # has only the filters its editor needs (Dev/build/build-ffmpeg.sh).
     return [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-ss", f"{start:.3f}", "-i", path,
-            "-an", "-sn", "-dn", "-vf", f"fps={fps},scale={width}:{height}:flags=bilinear,format=rgb24",
+            "-an", "-sn", "-dn", "-vf", f"scale={width}:{height}:flags=bilinear,format=rgb24", "-r", str(fps),
             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
 
 

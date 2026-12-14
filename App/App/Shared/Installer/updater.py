@@ -102,6 +102,8 @@ CLIPEM_SETTINGS_PATHS = {
     "Scripts/replay_buffer_save_sound.wav",
     # The sounds added to the clip sound list (obs_config.CLIP_SOUND_LIBRARY_DIR).
     "Scripts/clip-sounds",
+    # The input overlays made in Settings > Input Overlay (tray-widget/input_overlays.py's USER_DIR).
+    "input-overlays",
 }
 ALWAYS_PRESERVED_PATHS = {
     # Single-instance locks of the (possibly still running) tray widget and

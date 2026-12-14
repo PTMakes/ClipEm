@@ -24,7 +24,7 @@ EXCLUDE_NAMES = {"__pycache__", ".DS_Store"}
 # preserve per install (same set as updater.PRESERVED_RELATIVE_PATHS) -
 # hashing them would make setup.py's verify_checksums() fail on every
 # configured install.
-EXCLUDE_TOP_LEVEL = {"OBS-Config", "run_config.json", "update_config.json"}
+EXCLUDE_TOP_LEVEL = {"OBS-Config", "run_config.json", "update_config.json", "input-overlays"}
 
 
 def git_listed_files(root_dir):

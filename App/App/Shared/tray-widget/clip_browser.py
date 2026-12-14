@@ -74,6 +74,7 @@ import editor_install  # noqa: E402
 import editor_window  # noqa: E402
 import encoders  # noqa: E402
 import input_capture  # noqa: E402
+import input_overlays  # noqa: E402
 import key_overlay  # noqa: E402
 import obs_apply  # noqa: E402 - Installer/obs_apply.py
 import obs_config  # noqa: E402
@@ -453,26 +454,39 @@ def inputs_file_of(folder, clip):
 
 
 def overlay_settings(project, settings=None):
-    """Settings > Input Overlay's, with the edit's own scale and opacity, and
-    whether it's shown: the edit's choice, else Settings' "show automatically"."""
+    """Settings > Input Overlay's, with the edit's own scale, opacity and
+    overlay, and whether it's shown: the edit's choice, else Settings' "show
+    automatically"."""
     settings = settings or input_capture.load_settings()
     chosen = project.get("inputs_overlay") or {}
     settings = dict(settings, scale=chosen.get("scale") or settings["scale"],
-                    opacity=chosen.get("opacity") or settings["opacity"])
+                    opacity=chosen.get("opacity") or settings["opacity"],
+                    overlay=chosen.get("overlay") or settings["overlay"])
     return settings, chosen["shown"] if chosen else settings["auto_show"]
 
 
-def inputs_payload(path, info, settings=None):
+def overlay_page_data(overlay_id):
+    """An overlay for the editor's page: its elements as drawn (key_overlay.layout),
+    its images as data: URLs."""
+    overlay = input_overlays.load_overlay(overlay_id)
+    return {"id": overlay["id"], "name": overlay["name"], "layout": key_overlay.layout(overlay),
+            "images": input_overlays.embedded(overlay)["images"]}
+
+
+def inputs_payload(path, info, settings=None, project=None):
     """What the editor draws the overlay from: the presses, mapped onto the
-    edited file (offset: its time of the save), and the layout - or None."""
+    edited file (offset: its time of the save event), and the overlay - the
+    edit's, else Settings' - or None."""
     data = input_capture.load_sidecar(path) if path else None
     if not data:
         return None
     settings = settings or input_capture.load_settings()
-    return {"offset": round(info["duration"] - data["latency"], 3),
+    chosen = ((project or {}).get("inputs_overlay") or {}).get("overlay")
+    return {"offset": key_overlay.event_time(info["duration"], data["latency"]),
             "keys": data["keys"], "buttons": data["buttons"], "axes": data["axes"],
-            "layout": key_overlay.layout(settings),
-            "settings": {key: settings[key] for key in ("auto_show", "position", "scale", "opacity", "style", "layout")},
+            "overlay": overlay_page_data(chosen or settings["overlay"]),
+            "overlays": [{"id": o["id"], "name": o["name"]} for o in input_overlays.list_overlays()],
+            "settings": {key: settings[key] for key in ("auto_show", "position", "scale", "opacity", "overlay")},
             "unit_of_height": key_overlay.UNIT_OF_HEIGHT, "margin_of_height": key_overlay.MARGIN_OF_HEIGHT}
 
 
@@ -933,7 +947,8 @@ class Editor:
         if end <= start:
             return None
         frame = clip_edit.cropped_info(info, project)
-        box_layout = key_overlay.layout(settings)
+        overlay = input_overlays.load_overlay(settings["overlay"])
+        box_layout = key_overlay.layout(overlay)
         chosen = project.get("inputs_overlay") or {}
         place = {"x": chosen["x"], "y": chosen["y"]} if chosen.get("x") is not None else None
         unit, left, top = key_overlay.placement(settings, box_layout, frame["width"], frame["height"], place)
@@ -941,8 +956,8 @@ class Editor:
         os.makedirs(CACHE_DIR, exist_ok=True)
         out_dir = tempfile.mkdtemp(prefix="input-overlay-", dir=CACHE_DIR)
         try:
-            key_overlay.render_frames(key_overlay.Timeline(data, info["duration"]), settings, unit, start, end,
-                                      out_dir)
+            key_overlay.render_frames(key_overlay.Timeline(data, info["duration"]), overlay, settings, unit, start,
+                                      end, out_dir)
         except Exception:
             shutil.rmtree(out_dir, ignore_errors=True)
             raise
@@ -1876,6 +1891,12 @@ class Handler(BaseHTTPRequestHandler):
                         "open": os.path.basename(wanted) if wanted else None})
         elif route == "api/editors":
             self._json(editors_info())
+        elif route == "api/input-overlay":  # another overlay, picked in the editor's Input overlay panel
+            overlay_id = input_capture.clean_overlay_id(self._query("id"))
+            if overlay_id:
+                self._json(overlay_page_data(overlay_id))
+            else:
+                self._json({"error": "No such overlay."}, 404)
         elif route == "api/project":
             self._get_project(folder)
         elif route == "api/move-status":
@@ -2142,7 +2163,7 @@ class Handler(BaseHTTPRequestHandler):
         payload["assets"] = [public_asset(asset) for asset in editor.assets().values()]
         payload["gate_default_db"] = clip_edit.GATE_DEFAULT_DB
         try:
-            payload["inputs"] = inputs_payload(inputs_file_of(folder, os.path.basename(clip)), info)
+            payload["inputs"] = inputs_payload(inputs_file_of(folder, os.path.basename(clip)), info, project=project)
         except Exception as exc:  # the edit still opens without it
             log.warning(f"Couldn't read the clip's inputs: {exc}")
             payload["inputs"] = None

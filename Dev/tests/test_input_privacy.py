@@ -171,49 +171,36 @@ def tk_root():
         pass
 
 
-@pytest.mark.parametrize("text, inputs, bad", [
-    ("Up, W, pad:RT, pad:A", ["Up", "W", "pad:RT", "pad:A"], []),
-    ("pad:LX-; Left", ["pad:LX-", "Left"], []),
-    ("W, W, Nope, pad:ZZ", ["W"], ["Nope", "pad:ZZ"]),
-])
-def test_parse_racing(text, inputs, bad):
-    assert input_overlay_form.parse_racing(text) == (inputs, bad)
-
-
 def test_the_form_saves_what_it_shows(tk_root):
-    form = input_overlay_form.InputOverlayForm(tk_root, {"record": True, "keys": ["W", "A"], "scale": 1.5})
+    form = input_overlay_form.InputOverlayForm(tk_root, {"record": True, "keys": ["W", "A"], "controller": True})
     value = form.value()
-    assert value["record"] == input_overlay_form.supported() and value["keys"] == ["W", "A"]
-    assert value["scale"] == 1.5 and value == input_capture.normalize_settings(value)
+    assert value == {"record": input_overlay_form.supported(), "auto_show": True, "controller": True,
+                     "keys": ["W", "A"]}
     form.remove_key("A")
     form.use_preset("mouse")
     assert form.value()["keys"] == input_capture.PRESETS["mouse"]
 
 
-def test_racing_asks_before_allowing_its_keys(tk_root):
+def test_the_overlays_keys_are_allowed_only_once_said_yes_to(tk_root):
     asked = []
     answer = {"yes": False}
+    needs = {"keys": ["W", "Up", "Down"], "pad": True}
     form = input_overlay_form.InputOverlayForm(
-        tk_root, {"keys": ["W"]}, confirm=lambda title, text: asked.append(text) or answer["yes"])
-    form.use_preset("racing")
-    assert form.value()["layout"] == "keys" and form.keys == ["W"]  # said no: nothing changed
-    assert "Up" in asked[0] and "W," not in asked[0]  # names the keys it adds, not the ones already there
+        tk_root, {"keys": ["W"]}, confirm=lambda title, text: asked.append(text) or answer["yes"],
+        overlay_needs=lambda: (needs["keys"], needs["pad"]))
+    assert form.missing_keys() == ["Up", "Down"]
+    assert not form.allow_overlay_keys()
+    assert form.keys == ["W"] and not form.controller_var.get()  # said no: nothing changed
+    assert "Up" in asked[0] and "W," not in asked[0] and "Controllers" in asked[0]  # only what it adds
     answer["yes"] = True
-    form.use_preset("racing")
-    value = form.value()
-    assert value["layout"] == "racing" and value["controller"]  # its map has pad inputs
-    assert set(input_overlay_form.racing_keys(value["racing_map"])) <= set(value["keys"])
+    assert form.allow_overlay_keys()
+    assert form.keys == ["W", "Up", "Down"] and form.controller_var.get() and form.missing_keys() == []
+    asked.clear()
+    assert form.allow_overlay_keys() and not asked  # nothing left to ask about
 
 
-def test_the_form_refuses_what_it_cant_save(tk_root):
-    form = input_overlay_form.InputOverlayForm(tk_root, {"layout": "racing", "keys": []})
-    with pytest.raises(ValueError, match="add them"):
-        form.value()  # racing's keys aren't allowed
-    form.keys = list(input_capture.PRESETS["racing"])
-    form.racing_vars["brake"].set("Down, Banana")
-    with pytest.raises(ValueError, match="Banana"):
-        form.value()
-    form.racing_vars["brake"].set("Down")
-    form.scale_var.set("9000")
-    with pytest.raises(ValueError, match="Size"):
-        form.value()
+def test_allowing_keys_stops_at_the_limit(tk_root):
+    form = input_overlay_form.InputOverlayForm(tk_root, {"keys": []})
+    form.allow(list(input_capture.KEYS))
+    assert len(form.keys) == input_capture.MAX_KEYS
+

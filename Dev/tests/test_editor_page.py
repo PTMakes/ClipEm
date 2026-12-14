@@ -967,10 +967,12 @@ def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch)
     assert not tools.js("$('inputs-overlay').hidden")
     pressed = tools.js("""(() => {
       const c = $('inputs-overlay'), s = c.width / ed.info.width;
-      const p = overlayPlacement(overlaySettings(), ed.info.width, ed.info.height, overlayChoice());
-      const box = ed.inputs.layout.boxes.find((b) => b.id === 'W');
-      const x = (p.left + p.unit * 0.3 + (box.x + box.w * 0.2) * p.unit) * s;
-      const y = (p.top + p.unit * 0.3 + (box.y + box.h * 0.2) * p.unit) * s;
+      const layout = currentOverlay().layout;
+      const p = overlayPlacement(overlaySettings(), ed.info.width, ed.info.height, overlayChoice(), layout);
+      const pad = p.unit * layout.style.padding;
+      const box = layout.boxes.find((b) => b.inputs.includes('W'));
+      const x = (p.left + pad + (box.x + box.w * 0.2) * p.unit) * s;
+      const y = (p.top + pad + (box.y + box.h * 0.2) * p.unit) * s;
       return Array.from(c.getContext('2d').getImageData(Math.round(x), Math.round(y), 1, 1).data);
     })()""")
     # Near it, not exact: Windows' canvas comes out a few levels off.
@@ -997,6 +999,13 @@ def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch)
     # Its panel moves and sizes it.
     tools.js("document.querySelector('.inputs-row .toggle:not(.overlay-toggle)').click()")
     assert tools.js("!$('panel').hidden && $('panel').textContent.includes('Input overlay')")
-    tools.js("const s = $('panel').querySelector('select'); s.value = 'bottom-right'; "
+    # Its first choice is which overlay: the edit's own, kept apart from Settings'.
+    assert tools.js("Array.from($('panel').querySelector('select').options).map((o) => o.value)"
+                    ".includes('preset:controller')")
+    tools.js("const o = $('panel').querySelector('select'); o.value = 'preset:controller'; "
+             "o.dispatchEvent(new Event('change'))")
+    assert tools.js("ed.inputs_overlay.overlay") == "preset:controller"
+    assert tools.wait_for("currentOverlay() && currentOverlay().id === 'preset:controller'")
+    tools.js("const s = $('panel').querySelectorAll('select')[1]; s.value = 'bottom-right'; "
              "s.dispatchEvent(new Event('change'))")
     assert tools.js("ed.inputs_overlay.x > 0.5 && ed.inputs_overlay.y > 0.5")

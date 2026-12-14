@@ -54,7 +54,10 @@ import dark_theme  # noqa: E402
 import detection_help  # noqa: E402
 import editor_install  # noqa: E402
 import file_dialogs  # noqa: E402
+import input_capture  # noqa: E402
+import input_overlay_editor  # noqa: E402
 import input_overlay_form  # noqa: E402
+import input_overlays  # noqa: E402
 import key_picker  # noqa: E402
 import log_viewer  # noqa: E402
 import mic_filter  # noqa: E402
@@ -557,9 +560,10 @@ def open_dialog(start_tab=None, highlight=()):
     # choose which cards are shown. The code below adds rows to the current
     # card ("frame") - section() starts the next one.
     TAB_BASIC, TAB_OUTPUT, TAB_RECORDING = "Basic Settings", "Clip Output", "Recording/Devices"
-    TAB_EDITOR = "Clip Editor"
+    TAB_EDITOR, TAB_OVERLAY = "Clip Editor", "Input Overlay"
     TAB_TRAY, TAB_SCRIPTS, TAB_WEBSOCKET = "UI Customization", "Scripts/Troubleshooting", "OBS Websocket"
-    TABS = ("All", TAB_BASIC, TAB_OUTPUT, TAB_RECORDING, TAB_EDITOR, TAB_TRAY, TAB_WEBSOCKET, TAB_SCRIPTS)
+    TABS = ("All", TAB_BASIC, TAB_OUTPUT, TAB_RECORDING, TAB_OVERLAY, TAB_EDITOR, TAB_TRAY, TAB_WEBSOCKET,
+            TAB_SCRIPTS)
     cards = []  # (card, its tab), in page order
     highlights = {}  # release_notes.json's new_settings keys -> (widget, its tab)
     highlighted = {}  # those keys while outlined -> their tab, outline options to restore and "New" badge
@@ -1093,24 +1097,37 @@ def open_dialog(start_tab=None, highlight=()):
 
     # --- The editor's input overlay (input_overlay_form.py): off until turned
     # on, and the allowed keys are all it can see. Its "i": input_privacy.py.
-    section("Input Overlay", TAB_RECORDING)
+    # Below it, what the overlay looks like (input_overlay_editor.py).
+    section("Input Overlay", TAB_OVERLAY)
 
     def overlay_info_button(parent):
         def show():
             import input_privacy
+            current = overlay_form.settings
             try:
-                current = overlay_form.value()
+                current = input_capture.normalize_settings({**overlay_form.value(), **overlay_editor.value()})
             except ValueError:
-                current = overlay_form.settings
+                pass
             input_privacy.open_privacy(root, current, px=px, run_in_background=run_in_background)
 
         return tk.Button(parent, text="i", image=info_button_image, compound="center", width=px(17), height=px(17),
                          padx=0, pady=0, font=("", 9, "bold"), cursor="hand2", command=show)
 
+    def overlay_needs():
+        overlay = overlay_editor.current
+        return input_overlays.overlay_keys(overlay), input_overlays.overlay_uses_pad(overlay)
+
     overlay_form = input_overlay_form.InputOverlayForm(
         frame, run_config.get("input_overlay"), px=px,
-        confirm=lambda title, text: popups.askyesno(title, text, parent=root), info_button=overlay_info_button)
+        confirm=lambda title, text: popups.askyesno(title, text, parent=root), info_button=overlay_info_button,
+        overlay_needs=lambda: overlay_needs())
     overlay_form.grid(row=next_row, column=0, columnspan=2, sticky="w")
+    next_row += 1
+
+    section("Overlay Editor", TAB_OVERLAY)
+    overlay_editor = input_overlay_editor.OverlayEditor(frame, run_config.get("input_overlay"), px=px)
+    overlay_editor.keys_source = lambda: list(overlay_form.keys)
+    overlay_editor.grid(row=next_row, column=0, columnspan=2, sticky="w")
     next_row += 1
 
     # --- Which editor the tray's editor item opens: ClipEm's own, the user's
@@ -2149,9 +2166,22 @@ def open_dialog(start_tab=None, highlight=()):
             popups.showerror("Clip Sound", "The clip-saved window closes after 3 to 120 seconds.", parent=root)
             return
         try:
-            overlay_settings = overlay_form.value()
+            overlay_look = overlay_editor.value()
         except ValueError as exc:
             popups.showerror("Input Overlay", str(exc), parent=root)
+            return
+        if overlay_form.record_var.get() and overlay_form.missing_keys():
+            # The chosen overlay shows keys that aren't allowed: they'd never light.
+            missing = input_overlay_form.key_list_text(overlay_form.missing_keys())
+            if popups.askyesno("Input Overlay", f"The overlay shows keys that aren't allowed, so they'd never "
+                                                f"light up: {missing}. Allow them (record them too)?", parent=root):
+                overlay_form.allow(overlay_form.missing_keys())
+        overlay_settings = input_capture.normalize_settings(
+            {**(load_run_config().get("input_overlay") or {}), **overlay_form.value(), **overlay_look})
+        try:
+            overlay_editor.save_files()
+        except (OSError, input_overlays.OverlayError) as exc:
+            popups.showerror("Input Overlay", f"Couldn't save the overlays: {exc}", parent=root)
             return
         editor_numbers = {}
         for key, var, label in (("editor_discord_mb", discord_mb_var, "The Discord export size"),

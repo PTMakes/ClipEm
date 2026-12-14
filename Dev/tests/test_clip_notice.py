@@ -214,3 +214,18 @@ def test_deleting_moves_it_to_the_trash(window, tmp_path, monkeypatch):
         notice.root.update()
     assert trashed == ["Replay-2026-12-13-01-02-03-Deadlock.mkv"]
     assert notice.clip.stage == clip_notice.GONE and "Moved to the" in notice.message.cget("text")
+
+
+def test_the_window_stays_on_its_monitor_and_the_preview_fits(window):
+    notice = window()
+    notice._area = (2560, 0, 4480, 1152)  # a 1920x1200 monitor right of a 2560 one, less the taskbar
+    notice._placed = None
+    notice.place()
+    width, height = notice.px(clip_notice.WIDTH), notice.root.winfo_reqheight()
+    assert notice.root.geometry() in (f"{width}x{height}+{4480 - width - 16}+{1152 - height - 16}",
+                                      f"1x1+{4480 - width - 16}+{1152 - height - 16}")
+    if notice.preview is not None:
+        notice._area = (0, 0, 1920, 400)  # a short monitor: the preview shrinks, never under 60
+        room = notice.preview_room()
+        assert notice.px(60) <= room <= notice.preview.box_width * 9 // 16
+        assert room == max(notice.px(60), 400 - 32 - notice.root.winfo_reqheight() - 36)

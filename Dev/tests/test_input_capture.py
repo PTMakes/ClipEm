@@ -173,12 +173,23 @@ def test_joysticks_are_found_by_udev_and_keyboards_never(tmp_path, monkeypatch):
 
 def test_settings_are_cleaned():
     settings = input_capture.normalize_settings({"record": "yes", "keys": ["W", "W", "Nope", 5], "scale": 99,
-                                                 "layout": "racing", "style": {"pressed": "#ABCDEF", "key": "red"},
-                                                 "racing_map": {"left": ["A", "pad:LX-", "rm -rf"]}})
+                                                 "overlay": "user:../../etc/passwd", "position": "middle"})
     assert settings["record"] is False and settings["keys"] == ["W"] and settings["scale"] == 4.0
-    assert settings["layout"] == "racing" and settings["style"]["pressed"] == "#abcdef"
-    assert settings["style"]["key"] == input_capture.DEFAULT_SETTINGS["style"]["key"]
-    assert settings["racing_map"]["left"] == ["A", "pad:LX-"]
+    assert settings["overlay"] == "preset:wasd" and settings["position"] == "bottom-left"
+    assert input_capture.normalize_settings({"overlay": "user:My Pad (2)"})["overlay"] == "user:My Pad (2)"
+
+
+@pytest.mark.parametrize("old, overlay", [
+    ({"layout": "racing"}, "preset:racing"), ({"layout": "controller"}, "preset:controller"),
+    ({"layout": "keys", "keys": input_capture.PRESETS["fps"]}, "preset:fps"),
+    ({"layout": "keys", "keys": ["Q"]}, "preset:wasd"),
+    ({"layout": "racing", "overlay": "user:Mine"}, "user:Mine"),
+])
+def test_the_old_layouts_become_their_presets(old, overlay):
+    # Before overlays were .json files, Settings chose a layout.
+    settings = input_capture.normalize_settings(old)
+    assert settings["overlay"] == overlay
+    assert not {"layout", "style", "racing_map"} & set(settings)
 
 
 class Snapshots:

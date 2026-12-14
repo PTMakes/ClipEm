@@ -137,7 +137,7 @@ def _widgets(widget):
         yield from _widgets(child)
 
 
-def test_clip_output_has_its_three_boxes_and_recording_its_own_tab_with_the_input_overlay(fake_obs_config, monkeypatch):
+def test_clip_output_has_its_three_boxes_and_the_input_overlay_its_own_tab(fake_obs_config, monkeypatch):
     import tkinter as tk
 
     seen = {}
@@ -151,9 +151,11 @@ def test_clip_output_has_its_three_boxes_and_recording_its_own_tab_with_the_inpu
     def look(root):
         seen["output"] = titles(root, "Clip Output")
         seen["recording"] = titles(root, "Recording/Devices")
+        seen["overlay"] = titles(root, "Input Overlay")
 
     _in_settings(monkeypatch, look)
-    assert seen == {"output": ["Clip Output", "Clip Names", "Clipping Add-Ons"], "recording": ["Recording", "Input Overlay"]}
+    assert seen == {"output": ["Clip Output", "Clip Names", "Clipping Add-Ons"], "recording": ["Recording"],
+                    "overlay": ["Input Overlay", "Overlay Editor"]}
 
 
 def test_every_new_setting_in_the_release_notes_can_be_highlighted(fake_obs_config, monkeypatch):
@@ -554,6 +556,78 @@ def test_editor_settings_are_on_the_clip_editor_page_and_saved(fake_obs_config, 
     assert config["editor_export"] == {"encoder": "x264", "quality": "best", "speed": "medium"}
     assert config["editor_sub_tracks"] is True and config["editor_open_in"] == "last"
     assert config["editor_discord_mb"] == 20 and config["editor_asset_days"] == 30
+
+
+def _overlay_parts(root):
+    import input_overlay_editor
+    import input_overlay_form
+
+    found = {}
+    for widget in _widgets(root):
+        if isinstance(widget, input_overlay_form.InputOverlayForm):
+            found["form"] = widget
+        elif isinstance(widget, input_overlay_editor.OverlayEditor):
+            found["editor"] = widget
+    return found["form"], found["editor"]
+
+
+@pytest.mark.parametrize("allow", [True, False])
+def test_the_input_overlay_tab_saves_the_overlay_and_its_files(fake_obs_config, monkeypatch, tmp_path, allow):
+    import tkinter as tk
+
+    import input_overlays
+
+    monkeypatch.setattr(input_overlays, "USER_DIR", str(tmp_path / "input-overlays"))
+    monkeypatch.setattr(settings_dialog.sys, "platform", "win32")  # no Linux key helper to set up
+    asked = []
+    monkeypatch.setattr(settings_dialog.popups, "askyesno", lambda title, text, parent=None: asked.append(text)
+                        or allow)
+
+    def look(root):
+        root.layout["show_tab"]("Input Overlay")
+        root.update()
+        form, editor = _overlay_parts(root)
+        form.record_var.set(True)
+        form.use_preset("wasd")
+        editor.overlay_combo.current(next(i for i, e in enumerate(editor.entries) if e["id"] == "preset:racing"))
+        editor._on_pick()
+        editor.select("accelerate")
+        editor.set_property("label", "GO")  # a preset: the user's own copy is made
+        editor.position_var.set("Top right")
+        monkeypatch.setattr(settings_dialog, "save_obs_settings", lambda obs, initial: "unchanged")
+        _button(root, "Save").invoke()
+
+    try:
+        _in_settings(monkeypatch, look)
+    except tk.TclError:
+        pass  # Save closed the window
+    saved = settings_dialog.load_run_config()["input_overlay"]
+    assert saved["overlay"] == "user:Racing (edited)" and saved["position"] == "top-right" and saved["record"]
+    # Racing shows arrows the WASD list doesn't allow: asked, and allowed only if said yes to.
+    assert len(asked) == 1 and "Up" in asked[0]
+    assert ("Up" in saved["keys"]) is allow and saved["keys"][:4] == ["W", "A", "S", "D"]
+    overlay = input_overlays.load_overlay(saved["overlay"])
+    assert overlay["elements"][0]["label"] == "GO"
+
+
+def test_cancel_writes_no_overlay_files(fake_obs_config, monkeypatch, tmp_path):
+    import tkinter as tk
+
+    import input_overlays
+
+    monkeypatch.setattr(input_overlays, "USER_DIR", str(tmp_path / "input-overlays"))
+
+    def look(root):
+        _form, editor = _overlay_parts(root)
+        editor.new_overlay("blank", "Throwaway")
+        editor.add_element("button")
+        _button(root, "Cancel").invoke()
+
+    try:
+        _in_settings(monkeypatch, look)
+    except tk.TclError:
+        pass
+    assert not (tmp_path / "input-overlays").exists()
 
 
 def test_a_request_can_open_a_page(fake_obs_config, monkeypatch):

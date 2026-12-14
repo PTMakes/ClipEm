@@ -4,15 +4,24 @@
 // recorded with the clip ("-inputs.json", tray-widget/input_capture.py), as
 // a track above the clip's video - one thin line per input, the Overlay
 // toggle at its right end - and drawn over the preview where the export puts
-// it. key_overlay.py draws the export's frames from the same layout and
-// numbers (api/project's "inputs"), so the two match.
+// it. The overlay itself is a .json file (tray-widget/input_overlays.py,
+// made in Settings > Input Overlay); key_overlay.py draws the export's
+// frames from the same layout and numbers (api/project's "inputs"), so the
+// two match.
 //
 // The edit's choice is ed.inputs_overlay: null until it makes one (Settings
 // > Input Overlay's "show automatically" decides), else {shown, x, y,
-// scale, opacity} - x/y the overlay's centre in frame fractions, or null
-// for Settings' corner; scale/opacity null for Settings'.
+// scale, opacity, overlay} - x/y the overlay's centre in frame fractions, or
+// null for Settings' corner; scale/opacity/overlay null for Settings'.
 
 const inputsCanvas = $("inputs-overlay");
+const TINT = 0.6; // key_overlay.TINT and the rest: drawn the same
+const STICK_REACH = 0.62;
+const KNOB = 0.17;
+const LABEL_SIZE = 0.38;
+let overlayData = {}; // overlay id -> api/input-overlay's {id, name, layout, images}, or "loading"
+let overlayDataOf = null; // the ed.inputs they were fetched for: a clip opened again fetches them again
+const overlayPictures = {}; // data: URL -> Image
 
 function overlayShown() {
   if (!ed.inputs) return false;
@@ -20,17 +29,55 @@ function overlayShown() {
 }
 
 function overlayChoice() {
-  return ed.inputs_overlay || { shown: overlayShown(), x: null, y: null, scale: null, opacity: null };
+  return ed.inputs_overlay || { shown: overlayShown(), x: null, y: null, scale: null, opacity: null, overlay: null };
 }
 
 function overlaySettings() {
   const settings = ed.inputs.settings;
   const chosen = ed.inputs_overlay || {};
-  return { ...settings, scale: chosen.scale || settings.scale, opacity: chosen.opacity || settings.opacity };
+  return { ...settings, scale: chosen.scale || settings.scale, opacity: chosen.opacity || settings.opacity,
+    overlay: chosen.overlay || settings.overlay };
 }
 
 function setOverlay(changes) {
   ed.inputs_overlay = { ...overlayChoice(), ...changes };
+}
+
+// The overlay drawn now: the edit's, else Settings' - fetched the first time
+// it's asked for (null until then).
+function currentOverlay() {
+  if (!ed.inputs) return null;
+  if (overlayDataOf !== ed.inputs) {
+    overlayData = {};
+    overlayDataOf = ed.inputs;
+  }
+  const first = ed.inputs.overlay;
+  if (first && !overlayData[first.id]) overlayData[first.id] = first;
+  if (first && !overlayData[ed.inputs.settings.overlay]) overlayData[ed.inputs.settings.overlay] = first;
+  const id = overlaySettings().overlay;
+  const found = overlayData[id];
+  if (found === undefined) {
+    overlayData[id] = "loading";
+    const table = overlayData;
+    api(`api/input-overlay?id=${encodeURIComponent(id)}`).then((data) => {
+      table[id] = data;
+      if (ed.inputs && overlayShown()) drawInputs(position());
+    }).catch(() => { delete table[id]; });
+  }
+  return found && found !== "loading" ? found : null;
+}
+
+function overlayPicture(overlay, name) {
+  const url = name && overlay.images[name];
+  if (!url) return null;
+  if (!overlayPictures[url]) {
+    const image = new Image();
+    image.addEventListener("load", () => { if (ed.inputs && overlayShown()) drawInputs(position()); });
+    image.src = url;
+    overlayPictures[url] = image;
+  }
+  const image = overlayPictures[url];
+  return image.complete && image.naturalWidth ? image : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -70,14 +117,13 @@ function inputValue(name, state) {
 }
 
 function boxLit(box, state) {
-  switch (box.kind) {
-    case "key": return state.keys.has(box.id) ? 1 : 0;
-    case "button": return state.buttons.has(box.id) ? 1 : 0;
-    case "trigger": return clamp(state.axes[box.id] || 0, 0, 1);
-    case "stick": return state.buttons.has(box.click) ? 1 : 0;
-    case "bar": return Math.max(0, ...box.inputs.map((name) => inputValue(name, state)));
-    default: return 0;
-  }
+  if (box.kind === "label") return 0;
+  return Math.max(0, ...box.inputs.map((name) => inputValue(name, state)));
+}
+
+function stickPosition(box, state) {
+  if (box.kind !== "stick") return [0, 0];
+  return box.axes.map((axis) => clamp(state.axes[axis] || 0, -1, 1));
 }
 
 // ---------------------------------------------------------------------------
@@ -89,10 +135,9 @@ function exportFrame() {
     : { x: 0, y: 0, w: ed.info.width, h: ed.info.height };
 }
 
-function overlayPlacement(settings, frameW, frameH, place) {
-  const layout = ed.inputs.layout;
+function overlayPlacement(settings, frameW, frameH, place, layout) {
   const unit = Math.max(4, Math.round(frameH * ed.inputs.unit_of_height * settings.scale));
-  const pad = unit * 0.3;
+  const pad = unit * layout.style.padding;
   const width = layout.width * unit + 2 * pad;
   const height = layout.height * unit + 2 * pad;
   let left;
@@ -114,11 +159,6 @@ function overlayPlacement(settings, frameW, frameH, place) {
 // The preview (key_overlay.draw)
 // ---------------------------------------------------------------------------
 
-function rgba(hex, alpha) {
-  const n = parseInt(hex.slice(1), 16);
-  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
-}
-
 function mixColour(a, b, amount) {
   const pa = parseInt(a.slice(1), 16);
   const pb = parseInt(b.slice(1), 16);
@@ -126,11 +166,14 @@ function mixColour(a, b, amount) {
   return `#${[16, 8, 0].map((s) => part(s).toString(16).padStart(2, "0")).join("")}`;
 }
 
-function roundRect(ctx, x0, y0, x1, y1, radius) {
-  const r = Math.max(0, Math.min(radius, (x1 - x0) / 2, (y1 - y0) / 2));
+function shapePath(ctx, x0, y0, x1, y1, shape, radius) {
   ctx.beginPath();
-  ctx.roundRect(x0, y0, x1 - x0, y1 - y0, r);
-  ctx.fill();
+  if (shape === "circle") {
+    ctx.ellipse((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, 0, 0, Math.PI * 2);
+  } else {
+    const r = shape === "rect" ? 0 : Math.max(0, Math.min(radius, (x1 - x0) / 2, (y1 - y0) / 2));
+    ctx.roundRect(x0, y0, x1 - x0, y1 - y0, r);
+  }
 }
 
 function drawArrow(ctx, direction, x0, y0, x1, y1) {
@@ -151,68 +194,137 @@ function drawArrow(ctx, direction, x0, y0, x1, y1) {
   ctx.fill();
 }
 
-function drawOverlay(ctx, state, settings, unit, originX, originY) {
-  const layout = ed.inputs.layout;
-  const style = settings.style;
-  const alpha = settings.opacity;
-  const pad = unit * 0.3;
-  ctx.fillStyle = rgba(style.background, alpha * 0.55);
-  roundRect(ctx, originX, originY, originX + layout.width * unit + 2 * pad, originY + layout.height * unit + 2 * pad,
-    unit * 0.25);
-  const size = Math.max(6, Math.round(unit * 0.38));
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  for (const box of layout.boxes) {
-    const x0 = originX + pad + box.x * unit;
-    const y0 = originY + pad + box.y * unit;
-    const x1 = x0 + box.w * unit;
-    const y1 = y0 + box.h * unit;
-    const value = boxLit(box, state);
-    const radius = unit * 0.15;
-    if (box.kind === "stick") {
-      ctx.fillStyle = rgba(value ? style.pressed : style.key, alpha);
-      ctx.beginPath();
-      ctx.ellipse((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      const reach = ((x1 - x0) / 2) * 0.62;
-      const dot = (x1 - x0) * 0.17;
-      ctx.fillStyle = rgba(style.text, alpha);
-      ctx.beginPath();
-      ctx.arc((x0 + x1) / 2 + (state.axes[box.axes[0]] || 0) * reach,
-        (y0 + y1) / 2 - (state.axes[box.axes[1]] || 0) * reach, dot, 0, Math.PI * 2);
-      ctx.fill();
-      continue;
-    }
-    if (box.kind === "trigger" || box.kind === "bar") {
-      ctx.fillStyle = rgba(style.key, alpha);
-      roundRect(ctx, x0, y0, x1, y1, radius);
+// image, in the pressed colour where it isn't see-through (key_overlay._tint).
+function tinted(image, w, h, colour) {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(w));
+  canvas.height = Math.max(1, Math.round(h));
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  ctx.globalCompositeOperation = "source-in";
+  ctx.fillStyle = colour;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+function fillRegion(direction, value, x0, y0, x1, y1) {
+  const w = x1 - x0;
+  const h = y1 - y0;
+  if (direction === "up") return [x0, y1 - h * value, w, h * value];
+  if (direction === "down") return [x0, y0, w, h * value];
+  if (direction === "left") return [x1 - w * value, y0, w * value, h];
+  return [x0, y0, w * value, h];
+}
+
+// One element (key_overlay.draw_element).
+function drawElement(ctx, overlay, box, state, unit, x0, y0, x1, y1) {
+  const style = overlay.layout.style;
+  const colours = {};
+  for (const key of ["key", "pressed", "text"]) colours[key] = (box.colors && box.colors[key]) || style[key];
+  const radius = unit * style.radius;
+  const value = boxLit(box, state);
+  const image = overlayPicture(overlay, box.image);
+  const pressedImage = overlayPicture(overlay, box.pressed_image);
+  const w = x1 - x0;
+  const h = y1 - y0;
+  const paint = (picture, alpha) => {
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(picture, x0, y0, w, h);
+    ctx.globalAlpha = 1;
+  };
+  const shape = (colour) => {
+    ctx.fillStyle = colour;
+    shapePath(ctx, x0, y0, x1, y1, box.shape, radius);
+    ctx.fill();
+  };
+  if (box.kind === "label") {
+    if (image) paint(image, 1);
+  } else if (box.kind === "button" || box.kind === "stick") {
+    if (image) {
+      paint(image, 1);
       if (value > 0) {
-        ctx.fillStyle = rgba(style.pressed, alpha);
-        const direction = box.direction || "up";
-        if (direction === "up") roundRect(ctx, x0, y1 - (y1 - y0) * value, x1, y1, radius);
-        else if (direction === "down") roundRect(ctx, x0, y0, x1, y0 + (y1 - y0) * value, radius);
-        else if (direction === "left") roundRect(ctx, x1 - (x1 - x0) * value, y0, x1, y1, radius);
-        else roundRect(ctx, x0, y0, x0 + (x1 - x0) * value, y1, radius);
+        if (pressedImage) paint(pressedImage, value);
+        else paint(tinted(image, w, h, colours.pressed), TINT * value);
       }
     } else {
-      ctx.fillStyle = rgba(mixColour(style.key, style.pressed, value), alpha);
-      roundRect(ctx, x0, y0, x1, y1, radius);
+      shape(mixColour(colours.key, colours.pressed, value));
+      if (value > 0 && pressedImage) paint(pressedImage, value);
     }
-    ctx.fillStyle = rgba(style.text, alpha);
-    if (box.arrow) {
-      drawArrow(ctx, box.arrow, x0, y0, x1, y1);
-    } else if (box.label) {
-      let fit = size;
-      ctx.font = `${fit}px sans-serif`;
-      while (fit > 6 && ctx.measureText(box.label).width > (x1 - x0) * 0.86) ctx.font = `${--fit}px sans-serif`;
-      ctx.fillText(box.label, (x0 + x1) / 2, (y0 + y1) / 2);
+  } else if (box.kind === "bar") {
+    if (image) paint(image, 1);
+    else shape(colours.key);
+    if (value > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(...fillRegion(box.direction, value, x0, y0, x1, y1));
+      ctx.clip();
+      if (pressedImage) paint(pressedImage, 1);
+      else if (image) paint(tinted(image, w, h, colours.pressed), 1);
+      else shape(colours.pressed);
+      ctx.restore();
     }
   }
+  ctx.fillStyle = colours.text;
+  if (box.kind === "stick") {
+    const [x, y] = stickPosition(box, state);
+    const cx = x0 + w / 2 + x * (w / 2) * STICK_REACH;
+    const cy = y0 + h / 2 - y * (h / 2) * STICK_REACH;
+    const dot = Math.max(1, w * KNOB);
+    const knob = overlayPicture(overlay, box.knob_image);
+    if (knob) {
+      ctx.drawImage(knob, cx - dot, cy - dot, 2 * dot, 2 * dot);
+    } else {
+      ctx.beginPath();
+      ctx.arc(cx, cy, dot, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  if (box.arrow) {
+    drawArrow(ctx, box.arrow, x0, y0, x1, y1);
+  } else if (box.label) {
+    let fit = Math.max(6, Math.round(unit * (box.font_size || LABEL_SIZE)));
+    ctx.font = `${fit}px sans-serif`;
+    while (fit > 6 && ctx.measureText(box.label).width > w * 0.86) ctx.font = `${--fit}px sans-serif`;
+    ctx.fillText(box.label, x0 + w / 2, y0 + h / 2);
+  }
+}
+
+// The whole overlay at full opacity on its own canvas, then onto ctx at the
+// opacity - as key_overlay.draw fades the finished picture.
+function drawOverlay(ctx, overlay, state, settings, unit, originX, originY) {
+  const layout = overlay.layout;
+  const style = layout.style;
+  const pad = unit * style.padding;
+  const width = Math.max(1, Math.round(layout.width * unit + 2 * pad));
+  const height = Math.max(1, Math.round(layout.height * unit + 2 * pad));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const off = canvas.getContext("2d");
+  if (style.background_opacity > 0) {
+    off.globalAlpha = style.background_opacity;
+    off.fillStyle = style.background;
+    shapePath(off, 0, 0, width, height, "rounded", unit * 0.25);
+    off.fill();
+    off.globalAlpha = 1;
+  }
+  off.textAlign = "center";
+  off.textBaseline = "middle";
+  for (const box of layout.boxes) {
+    const x0 = Math.round(pad + box.x * unit);
+    const y0 = Math.round(pad + box.y * unit);
+    drawElement(off, overlay, box, state, unit, x0, y0, Math.max(x0 + 1, Math.round(pad + (box.x + box.w) * unit)),
+      Math.max(y0 + 1, Math.round(pad + (box.y + box.h) * unit)));
+  }
+  ctx.globalAlpha = settings.opacity;
+  ctx.drawImage(canvas, originX, originY);
+  ctx.globalAlpha = 1;
 }
 
 // Called every frame (editor.js frame()): the overlay at timeline time t.
 function drawInputs(t) {
-  const shown = !!(ed.info && ed.inputs && overlayShown() && !outsideClip(t));
+  const overlay = ed.info && ed.inputs && overlayShown() && !outsideClip(t) ? currentOverlay() : null;
+  const shown = !!overlay;
   inputsCanvas.hidden = !shown;
   if (!shown) return;
   const rect = inputsCanvas.getBoundingClientRect();
@@ -229,8 +341,8 @@ function drawInputs(t) {
   const scale = width / ed.info.width; // canvas pixels per frame pixel
   const frameBox = exportFrame();
   const settings = overlaySettings();
-  const place = overlayPlacement(settings, frameBox.w, frameBox.h, overlayChoice());
-  drawOverlay(ctx, inputsState(t - ed.clip_start), settings, place.unit * scale,
+  const place = overlayPlacement(settings, frameBox.w, frameBox.h, overlayChoice(), overlay.layout);
+  drawOverlay(ctx, overlay, inputsState(t - ed.clip_start), settings, place.unit * scale,
     (frameBox.x + place.left) * scale, (frameBox.y + place.top) * scale);
 }
 
@@ -245,11 +357,10 @@ const AXIS_ON = 0.3; // a stick or trigger past this shows as pressed on the tra
 function inputLines() {
   const data = ed.inputs;
   const toTimeline = (rel) => clamp(ed.clip_start + data.offset + rel, ed.clip_start, clipEnd());
-  const labels = Object.fromEntries(data.layout.boxes.map((b) => [b.id, b.label || b.id]));
   const lines = [];
   const add = (id, spans) => {
     const placed = spans.map(([s, e]) => [toTimeline(s), e === 0 ? clipEnd() : toTimeline(e)]).filter(([s, e]) => e > s);
-    if (placed.length) lines.push({ id, label: labels[id] || id, spans: placed });
+    if (placed.length) lines.push({ id, label: id, spans: placed });
   };
   for (const [id, spans] of Object.entries(data.keys)) add(id, spans);
   for (const [id, spans] of Object.entries(data.buttons)) add(id, spans);
@@ -332,6 +443,14 @@ function renderInputsPanel(panel) {
   const choice = overlayChoice();
   const settings = overlaySettings();
   panel.append(el("strong", null, "Input overlay"));
+  const which = el("select");
+  which.title = "Which overlay is drawn (Settings > Input Overlay makes them)";
+  const savedName = (ed.inputs.overlays.find((o) => o.id === ed.inputs.settings.overlay) || { name: "?" }).name;
+  which.append(new Option(`As in Settings (${savedName})`, ""));
+  for (const overlay of ed.inputs.overlays) which.append(new Option(overlay.name, overlay.id));
+  which.value = choice.overlay || "";
+  which.addEventListener("change", () => change(() => setOverlay({ overlay: which.value || null })));
+  panel.append(el("span", "muted", "Overlay"), which);
   const where = el("select");
   where.title = "Where the overlay goes";
   const saved = ed.inputs.settings.position;
@@ -345,7 +464,10 @@ function renderInputsPanel(panel) {
       return;
     }
     const frameBox = exportFrame();
-    const place = overlayPlacement({ ...settings, position: where.value }, frameBox.w, frameBox.h, null);
+    const overlay = currentOverlay();
+    if (!overlay) return;
+    const place = overlayPlacement({ ...settings, position: where.value }, frameBox.w, frameBox.h, null,
+      overlay.layout);
     setOverlay({ x: Math.round(((place.left + place.width / 2) / frameBox.w) * 1000) / 1000,
       y: Math.round(((place.top + place.height / 2) / frameBox.h) * 1000) / 1000 });
   }));
@@ -370,7 +492,8 @@ function renderInputsPanel(panel) {
   slider("Size", 0.25, 4, 0.05, settings.scale, "scale", (v) => `${Math.round(v * 100)}%`);
   slider("Opacity", 0.1, 1, 0.05, settings.opacity, "opacity", (v) => `${Math.round(v * 100)}%`);
   const reset = el("button", null, "Use Settings'");
-  reset.title = "Settings > Input Overlay's position, size and opacity";
-  reset.addEventListener("click", () => change(() => setOverlay({ x: null, y: null, scale: null, opacity: null })));
+  reset.title = "Settings > Input Overlay's overlay, position, size and opacity";
+  reset.addEventListener("click", () => change(() => setOverlay({ x: null, y: null, scale: null, opacity: null,
+    overlay: null })));
   panel.append(reset, closeButton());
 }

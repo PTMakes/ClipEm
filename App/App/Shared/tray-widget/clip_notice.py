@@ -189,17 +189,6 @@ def game_choices(current, tray_apps, history):
 # ---------------------------------------------------------------------------
 
 
-def _windows_work_area():
-    """(left, top, right, bottom) of the primary screen less the taskbar."""
-    import ctypes
-    from ctypes import wintypes
-
-    rect = wintypes.RECT()
-    if not ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):  # SPI_GETWORKAREA
-        raise OSError("SPI_GETWORKAREA failed")
-    return rect.left, rect.top, rect.right, rect.bottom
-
-
 def _windows_no_activate(root, on):
     """WS_EX_NOACTIVATE (the game keeps the keyboard) and WS_EX_TOOLWINDOW (no
     taskbar button) - off while the name or game is being typed."""
@@ -350,9 +339,19 @@ class NoticeWindow:
             widget.bind("<Leave>", lambda _e: self._hover(False), add="+")
         self.refresh()
 
+    def area(self):
+        """(left, top, right, bottom) the window stays within: the primary
+        monitor less the taskbar (screen_area.py) - asked once."""
+        if getattr(self, "_area", None) is None:
+            import screen_area
+
+            self._area = screen_area.work_area(self.root, self.px)
+        return self._area
+
     def place(self):
-        """Bottom right of the screen, above the taskbar - always WIDTH wide,
-        as tall as what it shows now (the question after Delete is shorter)."""
+        """Bottom right of the primary monitor, above the taskbar - always
+        WIDTH wide, as tall as what it shows now (the question after Delete
+        is shorter)."""
         root, px = self.root, self.px
         root.update_idletasks()
         width, height = px(WIDTH), root.winfo_reqheight()
@@ -360,14 +359,19 @@ class NoticeWindow:
             return
         self._placed = (width, height)
         margin = px(16)
-        try:
-            if sys.platform != "win32":
-                raise OSError
-            _left, _top, right, bottom = _windows_work_area()
-        except OSError:
-            # The taskbar's usual height on Linux desktops; Tk can't tell.
-            right, bottom = root.winfo_screenwidth(), root.winfo_screenheight() - px(48)
-        root.geometry(f"{width}x{height}+{max(0, right - width - margin)}+{max(0, bottom - height - margin)}")
+        left, top, right, bottom = self.area()
+        x = max(left, right - width - margin)
+        y = max(top, bottom - height - margin)
+        root.geometry(f"{width}x{height}+{x}+{y}")
+
+    def preview_room(self):
+        """How tall the preview's picture can be with the whole window still
+        on the monitor: never past the 16:9 of its width."""
+        self.root.update_idletasks()
+        _left, top, _right, bottom = self.area()
+        controls = self.px(36)  # the play/sound/scrub row under the picture, and the gap above it
+        room = (bottom - top) - 2 * self.px(16) - self.root.winfo_reqheight() - controls
+        return max(self.px(60), min(self.preview.box_width * 9 // 16, room))
 
     def show(self):
         self.place()
@@ -409,6 +413,7 @@ class NoticeWindow:
             return
         self._preview_state = "shown"
         self.preview.ffmpeg = ffmpeg
+        self.preview.max_height = self.preview_room()
         self.preview.pack(fill="x", pady=(self.px(8), 0), before=self.name_row)
         self.preview.load(self.clip.path if os.path.isfile(self.clip.path) else path, info)
         self.place()

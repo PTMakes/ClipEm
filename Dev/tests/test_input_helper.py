@@ -166,20 +166,92 @@ def test_linux_keys_start_the_helper_again_after_a_device_is_plugged_in(tmp_path
     assert len(started) == 2 and keys.available
 
 
-def test_linux_keys_give_up_restarting_a_helper_that_keeps_stopping(tmp_path):
+def test_linux_keys_slow_down_restarting_a_helper_that_keeps_stopping(tmp_path):
     helper = tmp_path / "clipem-keys"
     helper.write_text("")
     helper.chmod(0o755)
     started = []
+    now = [100.0]
 
     def popen(cmd, **_k):
         started.append(cmd)
         return _Proc([], code=input_capture.HELPER_REPLUG_EXIT)
 
-    keys = input_capture.LinuxKeys(["W"], helper=str(helper), popen=popen)
+    keys = input_capture.LinuxKeys(["W"], helper=str(helper), popen=popen, allow_path=str(tmp_path / "allow"),
+                                   clock=lambda: now[0])
     for _ in range(20):
         keys.poll()
     assert len(started) == 1 + input_capture.HELPER_RESTARTS_A_MINUTE and not keys.available
+    now[0] += input_capture.HELPER_RETRY_SECONDS  # never given up on: tried again, just not as often
+    keys.poll()
+    assert len(started) == 2 + input_capture.HELPER_RESTARTS_A_MINUTE
+
+
+def test_a_helper_set_up_after_recording_started_is_picked_up(tmp_path):
+    # Settings turns recording on, then sets the helper up (asking for the
+    # password): the tray had already started with no helper to run.
+    helper = tmp_path / "clipem-keys"
+    started = []
+    now = [100.0]
+
+    def popen(cmd, **_k):
+        started.append(cmd)
+        return _Proc(["d 17\n"])
+
+    keys = input_capture.LinuxKeys(["W"], helper=str(helper), popen=popen, allow_path=str(tmp_path / "allow"),
+                                   clock=lambda: now[0])
+    assert keys.poll() == [] and not started and not keys.available
+    helper.write_text("")
+    helper.chmod(0o755)
+    keys.poll()
+    assert not started  # not looked for on every poll
+    now[0] += input_capture.HELPER_RETRY_SECONDS
+    keys.poll()
+    assert len(started) == 1 and keys.available
+
+
+def test_a_helper_that_refused_to_run_is_tried_again_later(tmp_path):
+    helper = tmp_path / "clipem-keys"
+    helper.write_text("")
+    helper.chmod(0o755)
+    procs = [_Proc([], code=2), _Proc([])]
+    started = []
+    now = [100.0]
+
+    def popen(cmd, **_k):
+        started.append(cmd)
+        return procs[len(started) - 1]
+
+    keys = input_capture.LinuxKeys(["W"], helper=str(helper), popen=popen, allow_path=str(tmp_path / "allow"),
+                                   clock=lambda: now[0])
+    keys.poll()
+    assert len(started) == 1
+    now[0] += input_capture.HELPER_RETRY_SECONDS
+    keys.poll()
+    assert len(started) == 2 and keys.available
+
+
+def test_a_new_allow_list_restarts_the_helper(tmp_path):
+    helper = tmp_path / "clipem-keys"
+    helper.write_text("")
+    helper.chmod(0o755)
+    allow = tmp_path / "keys.allow"
+    allow.write_text("17\n")
+    procs = [_Proc(["d 17\n"]), _Proc([])]
+    started = []
+
+    def popen(cmd, **_k):
+        started.append(cmd)
+        return procs[len(started) - 1]
+
+    keys = input_capture.LinuxKeys(["W", "A"], helper=str(helper), popen=popen, allow_path=str(allow))
+    import time
+
+    time.sleep(0.05)
+    assert keys.poll() == [("key", "W", True)] and len(started) == 1
+    allow.write_text("17\n30\n")  # Settings allowed A: the running helper doesn't know
+    assert keys.poll() == [("key", "W", False)]
+    assert len(started) == 2 and procs[0].code == -15 and keys.available
 
 
 # ---------------------------------------------------------------------------

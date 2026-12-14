@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "App", "App", "Shared", "tray-
 
 import clip_edit  # noqa: E402
 import input_capture  # noqa: E402
+import input_overlays  # noqa: E402
 import key_overlay  # noqa: E402
 
 pytest.importorskip("PIL")
@@ -29,61 +30,37 @@ def _data(keys=None, buttons=None, axes=None, latency=0.0):
     return {"keys": keys or {}, "buttons": buttons or {}, "axes": axes or {}, "latency": latency}
 
 
+def _preset(name):
+    return input_overlays.load_overlay(f"preset:{name}")
+
+
+def _overlay(*elements, **style):
+    return input_overlays.normalize_overlay({"name": "Test", "elements": list(elements), "style": style})
+
+
+IDLE = {"keys": set(), "buttons": set(), "axes": {}}
+
+
 # ---------------------------------------------------------------------------
-# Layout
+# Layout and placement
 # ---------------------------------------------------------------------------
 
 
-def test_the_keys_layout_is_only_the_allowed_keys_where_they_are_on_a_keyboard():
-    boxes = {b["id"]: b for b in key_overlay.layout(_settings(keys=["W", "A", "S", "D"]))["boxes"]}
-    assert set(boxes) == {"W", "A", "S", "D"}
-    assert boxes["A"]["y"] == boxes["S"]["y"] == boxes["D"]["y"] > boxes["W"]["y"] == 0
-    assert boxes["A"]["x"] < boxes["S"]["x"] < boxes["D"]["x"]
-    assert min(b["x"] for b in boxes.values()) == 0  # trimmed to the keys used
-
-
-def test_mouse_buttons_go_to_the_right_of_the_keys():
-    found = key_overlay.layout(_settings(keys=["W", "Mouse1", "Mouse2"]))
-    boxes = {b["id"]: b for b in found["boxes"]}
-    assert boxes["Mouse1"]["x"] > boxes["W"]["x"] + boxes["W"]["w"]
-    assert boxes["Mouse2"]["x"] > boxes["Mouse1"]["x"]
-    assert found["width"] == pytest.approx(boxes["Mouse2"]["x"] + boxes["Mouse2"]["w"])
-
-
-@pytest.mark.parametrize("preset", sorted(input_capture.PRESETS))
-def test_every_preset_lays_out_without_overlaps(preset):
-    boxes = key_overlay.layout(_settings(keys=input_capture.PRESETS[preset]))["boxes"]
-    assert {b["id"] for b in boxes} == set(input_capture.PRESETS[preset])
-    for i, a in enumerate(boxes):
-        for b in boxes[i + 1:]:
-            apart = (a["x"] + a["w"] <= b["x"] or b["x"] + b["w"] <= a["x"]
-                     or a["y"] + a["h"] <= b["y"] or b["y"] + b["h"] <= a["y"])
-            assert apart, (a["id"], b["id"])
-
-
-def test_the_controller_layout_has_every_button_and_both_sticks():
-    boxes = key_overlay.layout(_settings(layout="controller"))["boxes"]
-    ids = {b["id"] for b in boxes}
-    assert set(input_capture.PAD_BUTTONS) - {"LS", "RS"} <= ids and {"L", "R", "LT", "RT"} <= ids
-    for i, a in enumerate(boxes):
-        for b in boxes[i + 1:]:
-            assert (a["x"] + a["w"] <= b["x"] or b["x"] + b["w"] <= a["x"]
-                    or a["y"] + a["h"] <= b["y"] or b["y"] + b["h"] <= a["y"]), (a["id"], b["id"])
-
-
-def test_the_racing_layout_is_four_bars_from_the_map():
-    settings = _settings(layout="racing")
-    boxes = {b["id"]: b for b in key_overlay.layout(settings)["boxes"]}
-    assert set(boxes) == {"accelerate", "brake", "left", "right"}
-    assert boxes["accelerate"]["inputs"] == settings["racing_map"]["accelerate"]
-    assert all(b["arrow"] for b in boxes.values())  # drawn, not a font's glyph
+def test_the_layout_starts_at_the_top_left_element_and_draws_arrows():
+    overlay = _overlay({"kind": "button", "inputs": ["Up"], "label": "↑", "x": 2, "y": 3},
+                       {"kind": "bar", "inputs": ["W"], "label": "W", "x": 4, "y": 5, "w": 2, "h": 1})
+    found = key_overlay.layout(overlay)
+    first, second = found["boxes"]
+    assert (first["x"], first["y"]) == (0, 0) and (second["x"], second["y"]) == (2, 2)
+    assert first["arrow"] == "up" and first["label"] == ""
+    assert (found["width"], found["height"]) == (4, 3)
 
 
 @pytest.mark.parametrize("position, left, top", [
     ("top-left", True, True), ("top-right", False, True), ("bottom-left", True, False), ("bottom-right", False, False)])
 def test_placement_is_in_the_corner_from_settings(position, left, top):
     settings = _settings(position=position)
-    box_layout = key_overlay.layout(settings)
+    box_layout = key_overlay.layout(_preset("wasd"))
     unit, x, y = key_overlay.placement(settings, box_layout, 1920, 1080)
     assert unit == round(1080 * key_overlay.UNIT_OF_HEIGHT)
     assert (x < 960) == left and (y < 540) == top
@@ -91,7 +68,7 @@ def test_placement_is_in_the_corner_from_settings(position, left, top):
 
 def test_placement_follows_the_edit_and_stays_in_the_frame():
     settings = _settings()
-    box_layout = key_overlay.layout(settings)
+    box_layout = key_overlay.layout(_preset("wasd"))
     unit, x, y = key_overlay.placement(settings, box_layout, 1000, 1000, {"x": 0.5, "y": 0.5})
     width = box_layout["width"] * unit + 2 * unit * 0.3
     assert x == round(500 - width / 2)
@@ -100,7 +77,7 @@ def test_placement_follows_the_edit_and_stays_in_the_frame():
 
 
 def test_scale_makes_the_keys_bigger():
-    box_layout = key_overlay.layout(_settings())
+    box_layout = key_overlay.layout(_preset("wasd"))
     small = key_overlay.placement(_settings(scale=1.0), box_layout, 1920, 1080)[0]
     big = key_overlay.placement(_settings(scale=2.0), box_layout, 1920, 1080)[0]
     assert big == pytest.approx(small * 2, abs=1)
@@ -122,10 +99,15 @@ def test_the_timeline_maps_presses_onto_the_clip():
     assert timeline.state(20.0)["keys"] == {"Space"}  # still held when it was saved
 
 
-def test_latency_moves_the_presses_earlier():
+def test_the_file_ends_before_the_save_is_announced():
+    # tray_tracks: the file ends EVENT_LATENCY before OBS says it's saved - so
+    # a press 5 s before the event is 4.5 s before the end of the file.
     timeline = key_overlay.Timeline(_data(keys={"W": [[-5.0, -3.0]]}, latency=0.5), 20.0)
-    assert timeline.state(14.6)["keys"] == {"W"}
-    assert timeline.state(16.6)["keys"] == set()
+    assert timeline.state(15.4)["keys"] == set()
+    assert timeline.state(15.6)["keys"] == {"W"}
+    assert timeline.state(17.4)["keys"] == {"W"}
+    assert timeline.state(17.6)["keys"] == set()
+    assert key_overlay.event_time(20.0, 0.5) == 20.5
 
 
 def test_axes_keep_their_last_value():
@@ -143,15 +125,25 @@ def test_changes_are_the_times_something_changes():
 
 @pytest.mark.parametrize("name, value", [
     ("W", 1.0), ("S", 0.0), ("pad:A", 1.0), ("pad:RT", 0.4), ("pad:LX+", 0.0), ("pad:LX-", 0.6)])
-def test_racing_inputs_are_full_or_as_far_as_pressed(name, value):
+def test_inputs_are_full_or_as_far_as_pressed(name, value):
     state = {"keys": {"W"}, "buttons": {"A"}, "axes": {"RT": 0.4, "LX": -0.6}}
     assert key_overlay.input_value(name, state) == pytest.approx(value)
 
 
-def test_a_racing_bar_is_its_most_pressed_input():
-    box = next(b for b in key_overlay.layout(_settings(layout="racing"))["boxes"] if b["id"] == "accelerate")
+def test_an_element_is_its_most_pressed_input_and_a_label_never_lights():
+    box = next(b for b in key_overlay.layout(_preset("racing"))["boxes"] if b["id"] == "accelerate")
     assert key_overlay.lit(box, {"keys": set(), "buttons": set(), "axes": {"RT": 0.3}}) == pytest.approx(0.3)
     assert key_overlay.lit(box, {"keys": {"W"}, "buttons": set(), "axes": {"RT": 0.3}}) == 1.0
+    label = key_overlay.layout(_overlay({"kind": "label", "inputs": ["W"], "label": "Hi"}))["boxes"][0]
+    assert label["inputs"] == [] and key_overlay.lit(label, {"keys": {"W"}, "buttons": set(), "axes": {}}) == 0
+
+
+def test_a_stick_follows_its_own_axes():
+    boxes = {b["id"]: b for b in key_overlay.layout(_preset("controller"))["boxes"]}
+    state = {"keys": set(), "buttons": {"RS"}, "axes": {"LX": 0.5, "LY": -1.0, "RX": 2.0}}
+    assert key_overlay.stick_position(boxes["L"], state) == (0.5, -1.0)
+    assert key_overlay.stick_position(boxes["R"], state) == (1.0, 0.0)
+    assert key_overlay.lit(boxes["R"], state) == 1.0 and key_overlay.lit(boxes["L"], state) == 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -164,26 +156,93 @@ def _colour_count(image, colour):
     return sum(1 for i in range(0, len(data), 4) if tuple(data[i:i + 3]) == colour)
 
 
-@pytest.mark.parametrize("layout", ["keys", "controller", "racing"])
-def test_a_pressed_key_is_drawn_in_the_pressed_colour(layout):
-    settings = _settings(layout=layout, opacity=1.0)
-    box_layout = key_overlay.layout(settings)
-    idle = {"keys": set(), "buttons": set(), "axes": {}}
-    pressed = {"keys": {"W", "Up"}, "buttons": {"A"}, "axes": {"RT": 1.0}}
-    blue = tuple(int(settings["style"]["pressed"][i:i + 2], 16) for i in (1, 3, 5))
-    assert _colour_count(key_overlay.draw(box_layout, idle, settings, 40), blue) == 0
+def _hex(colour):
+    return tuple(int(colour[i:i + 2], 16) for i in (1, 3, 5))
+
+
+@pytest.mark.parametrize("preset", ["wasd", "fps", "moba", "mouse", "arrows", "controller", "racing"])
+def test_a_pressed_element_is_drawn_in_the_pressed_colour(preset):
+    overlay = _preset(preset)
+    box_layout = key_overlay.layout(overlay)
+    settings = {"opacity": 1.0}
+    pressed = {"keys": {"W", "Up", "Mouse1"}, "buttons": {"A"}, "axes": {"RT": 1.0}}
+    blue = _hex(overlay["style"]["pressed"])
+    assert _colour_count(key_overlay.draw(box_layout, IDLE, settings, 40), blue) == 0
     assert _colour_count(key_overlay.draw(box_layout, pressed, settings, 40), blue) > 100
 
 
 def test_opacity_is_in_the_picture():
-    settings = _settings(opacity=0.5)
-    image = key_overlay.draw(key_overlay.layout(settings), {"keys": set(), "buttons": set(), "axes": {}}, settings, 40)
+    box_layout = key_overlay.layout(_preset("wasd"))
+    image = key_overlay.draw(box_layout, IDLE, {"opacity": 0.5}, 40)
     assert max(image.tobytes()[3::4]) <= 128
+
+
+def test_an_element_can_have_its_own_colours_and_shape():
+    overlay = _overlay({"kind": "button", "inputs": ["W"], "x": 0, "y": 0, "w": 2, "h": 2, "shape": "circle",
+                        "colors": {"key": "#ff0000"}}, background_opacity=0)
+    image = key_overlay.draw(key_overlay.layout(overlay), IDLE, {"opacity": 1.0}, 40)
+    assert image.getpixel((image.width // 2, image.height // 2))[:3] == (255, 0, 0)
+    pad = round(40 * 0.3)
+    assert image.getpixel((pad + 1, pad + 1))[3] == 0  # a circle: its corner is see-through
+
+
+def _png(path, colour, size=(8, 8)):
+    from PIL import Image
+
+    Image.new("RGBA", size, colour).save(path)
+    return str(path)
+
+
+def _with_images(tmp_path, **element):
+    image = _png(tmp_path / "up.png", (0, 255, 0, 255))
+    pressed = _png(tmp_path / "down.png", (255, 0, 255, 255))
+    images = {"up.png": input_overlays.data_url(open(image, "rb").read(), "up.png"),
+              "down.png": input_overlays.data_url(open(pressed, "rb").read(), "down.png")}
+    return input_overlays.normalize_overlay({"name": "Pictures", "images": images, "style": {"background_opacity": 0},
+                                             "elements": [dict({"kind": "button", "inputs": ["W"], "x": 0, "y": 0,
+                                                                "w": 2, "h": 2, "image": "up.png"}, **element)]})
+
+
+def test_an_image_is_drawn_and_its_pressed_image_while_pressed(tmp_path):
+    overlay = _with_images(tmp_path, pressed_image="down.png")
+    box_layout, images = key_overlay.layout(overlay), key_overlay.Images(overlay)
+    middle = lambda image: image.getpixel((image.width // 2, image.height // 2))[:3]  # noqa: E731
+    assert middle(key_overlay.draw(box_layout, IDLE, {"opacity": 1.0}, 40, images)) == (0, 255, 0)
+    held = {"keys": {"W"}, "buttons": set(), "axes": {}}
+    assert middle(key_overlay.draw(box_layout, held, {"opacity": 1.0}, 40, images)) == (255, 0, 255)
+
+
+def test_an_image_without_a_pressed_image_is_tinted(tmp_path):
+    overlay = _with_images(tmp_path)
+    box_layout, images = key_overlay.layout(overlay), key_overlay.Images(overlay)
+    held = {"keys": {"W"}, "buttons": set(), "axes": {}}
+    image = key_overlay.draw(box_layout, held, {"opacity": 1.0}, 40, images)
+    r, g, b, _a = image.getpixel((image.width // 2, image.height // 2))
+    assert b > 100 and g < 255  # towards the pressed blue
+
+
+def test_a_bar_fills_as_far_as_pressed(tmp_path):
+    overlay = _overlay({"kind": "bar", "inputs": ["pad:RT"], "x": 0, "y": 0, "w": 1, "h": 4, "direction": "up",
+                        "shape": "rect"}, background_opacity=0, padding=0)
+    box_layout = key_overlay.layout(overlay)
+    image = key_overlay.draw(box_layout, {"keys": set(), "buttons": set(), "axes": {"RT": 0.5}}, {"opacity": 1.0}, 40)
+    blue = _hex(overlay["style"]["pressed"])
+    assert image.getpixel((20, 150))[:3] == blue and image.getpixel((20, 10))[:3] != blue
+
+
+def test_a_missing_or_broken_image_draws_as_none(tmp_path):
+    (tmp_path / "bad.png").write_bytes(b"not a png")
+    overlay = input_overlays.normalize_overlay({"name": "x", "elements": [
+        {"kind": "button", "inputs": ["W"], "image": "bad.png"}, {"kind": "button", "inputs": ["A"],
+                                                                  "image": "gone.png", "x": 1}]})
+    overlay["dir"] = str(tmp_path)
+    image = key_overlay.draw(key_overlay.layout(overlay), IDLE, {"opacity": 1.0}, 40, key_overlay.Images(overlay))
+    assert _colour_count(image, _hex(overlay["style"]["key"])) > 100
 
 
 def test_render_frames_draws_each_look_once(tmp_path):
     timeline = key_overlay.Timeline(_data(keys={"W": [[-2.0, -1.0]]}), 3.0)
-    count = key_overlay.render_frames(timeline, _settings(), 20, 0.0, 3.0, str(tmp_path), fps=10)
+    count = key_overlay.render_frames(timeline, _preset("wasd"), _settings(), 20, 0.0, 3.0, str(tmp_path), fps=10)
     names = sorted(os.listdir(tmp_path))
     assert count == 31 and names[0] == "000000.png" and names[-1] == "000030.png"
     inodes = {os.stat(tmp_path / name).st_ino for name in names}
@@ -192,7 +251,7 @@ def test_render_frames_draws_each_look_once(tmp_path):
 
 def test_render_frames_starts_where_asked(tmp_path):
     timeline = key_overlay.Timeline(_data(keys={"W": [[-2.0, -1.0]]}), 3.0)
-    key_overlay.render_frames(timeline, _settings(), 20, 1.0, 2.0, str(tmp_path), fps=10)
+    key_overlay.render_frames(timeline, _preset("wasd"), _settings(), 20, 1.0, 2.0, str(tmp_path), fps=10)
     assert len(os.listdir(tmp_path)) == 11
     first, last = (os.stat(tmp_path / n).st_ino for n in ("000000.png", "000009.png"))
     assert first == last  # all of 1-2 s is W held
@@ -209,10 +268,11 @@ def _info(duration=10.0):
 
 @pytest.mark.parametrize("given, expected", [
     (None, None), ({}, None), ({"shown": "yes"}, None),
-    ({"shown": True}, {"shown": True, "x": None, "y": None, "scale": None, "opacity": None}),
-    ({"shown": False, "x": 0.2, "y": 2, "scale": 9, "opacity": 0},
-     {"shown": False, "x": 0.2, "y": 1.0, "scale": 4.0, "opacity": 0.1}),
-    ({"shown": True, "x": 0.5}, {"shown": True, "x": None, "y": None, "scale": None, "opacity": None}),
+    ({"shown": True}, {"shown": True, "x": None, "y": None, "scale": None, "opacity": None, "overlay": None}),
+    ({"shown": False, "x": 0.2, "y": 2, "scale": 9, "opacity": 0, "overlay": "user:Mine"},
+     {"shown": False, "x": 0.2, "y": 1.0, "scale": 4.0, "opacity": 0.1, "overlay": "user:Mine"}),
+    ({"shown": True, "x": 0.5, "overlay": "../../etc/passwd"},
+     {"shown": True, "x": None, "y": None, "scale": None, "opacity": None, "overlay": None}),
 ])
 def test_the_edit_keeps_its_overlay_choices(given, expected):
     assert clip_edit.normalize_project({"inputs_overlay": given}, _info())["inputs_overlay"] == expected
@@ -267,12 +327,13 @@ def test_a_real_export_shows_the_overlay(tmp_path):
                    check=True)
     info = clip_edit.probe(FFMPEG, str(clip))
     settings = _settings(keys=["W"], opacity=1.0, position="top-left")
+    overlay = input_overlays.keyboard_overlay(["W"])
     timeline = key_overlay.Timeline(_data(keys={"W": [[-3.0, -1.0]]}), info["duration"])
-    box_layout = key_overlay.layout(settings)
+    box_layout = key_overlay.layout(overlay)
     unit, left, top = key_overlay.placement(settings, box_layout, info["width"], info["height"])
     frames = tmp_path / "frames"
     frames.mkdir()
-    key_overlay.render_frames(timeline, settings, unit, 0.0, info["duration"], str(frames))
+    key_overlay.render_frames(timeline, overlay, settings, unit, 0.0, info["duration"], str(frames))
     project = clip_edit.normalize_project({}, info)
     project["overlay_frames"] = {"pattern": str(frames / "%06d.png"), "fps": key_overlay.FPS, "start": 0.0,
                                  "x": left, "y": top}
@@ -348,6 +409,35 @@ def test_inputs_payload_maps_the_presses_onto_the_edited_file(tmp_path, monkeypa
     path.write_text('{"version": 1, "latency": 0.25, "keys": {"W": [[-3, -1]], "Nope": [[-2, -1]]},'
                     ' "pad": {"buttons": {}, "axes": {}}}')
     payload = clip_browser.inputs_payload(str(path), _info(12.0), _settings())
-    assert payload["offset"] == 11.75 and payload["keys"] == {"W": [[-3.0, -1.0]]}
-    assert {b["id"] for b in payload["layout"]["boxes"]} == set(input_capture.PRESETS["wasd"])
+    assert payload["offset"] == 12.25 and payload["keys"] == {"W": [[-3.0, -1.0]]}
+    overlay = payload["overlay"]
+    assert overlay["id"] == "preset:wasd" and overlay["images"] == {}
+    assert {b["id"] for b in overlay["layout"]["boxes"]} == set(input_capture.PRESETS["wasd"])
+    assert {"id": "preset:racing", "name": "Racing"} in payload["overlays"]
+    # The edit's own overlay, else Settings'.
+    chosen = clip_browser.inputs_payload(str(path), _info(12.0), _settings(overlay="preset:mouse"),
+                                         project={"inputs_overlay": {"shown": True, "overlay": "preset:racing"}})
+    assert chosen["overlay"]["id"] == "preset:racing" and chosen["settings"]["overlay"] == "preset:mouse"
     assert clip_browser.inputs_payload(None, _info(), _settings()) is None
+
+
+def test_render_input_overlay_draws_the_edits_overlay(tmp_path, monkeypatch):
+    import clip_browser
+
+    folder = tmp_path / "clips"
+    folder.mkdir()
+    (folder / "clip.mp4").write_bytes(b"v")
+    (folder / "clip-inputs.json").write_text(
+        '{"version": 1, "latency": 0, "keys": {"W": [[-3, -1]]}, "pad": {"buttons": {}, "axes": {}}}')
+    monkeypatch.setattr(clip_browser, "CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(input_capture, "load_settings", lambda: _settings(auto_show=True))
+    drawn = []
+    real = key_overlay.render_frames
+    monkeypatch.setattr(key_overlay, "render_frames", lambda timeline, overlay, *a, **k: drawn.append(overlay["id"])
+                        or real(timeline, overlay, *a, **k))
+    editor = clip_browser.Editor.__new__(clip_browser.Editor)
+    project = clip_edit.normalize_project({"keep": [[0, 1]], "inputs_overlay": {"shown": True,
+                                                                                 "overlay": "preset:racing"}}, _info())
+    out = editor.render_input_overlay(str(folder), str(folder / "clip.mp4"), _info(), project)
+    shutil.rmtree(out, ignore_errors=True)
+    assert drawn == ["preset:racing"]

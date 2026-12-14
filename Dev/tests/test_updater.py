@@ -593,3 +593,16 @@ def test_a_link_is_removed_not_what_it_points_at(tmp_path):
     assert not file.exists()
     updater._remove_path(str(target))
     assert not target.exists()
+
+
+def test_the_users_input_overlays_are_kept_as_settings_are():
+    # Settings > Input Overlay's own overlays (input_overlays.USER_DIR): kept by
+    # updates, and by a reinstall that keeps ClipEm's settings.
+    import os as _os
+    import sys
+
+    assert "input-overlays" in updater.CLIPEM_SETTINGS_PATHS
+    sys.path.insert(0, _os.path.join(_os.path.dirname(updater.__file__), "..", "tray-widget"))
+    import input_overlays
+
+    assert _os.path.relpath(input_overlays.USER_DIR, input_overlays.SHARED_DIR) == "input-overlays"

@@ -595,9 +595,12 @@ def uses_channels(project):
 
 def normalize_inputs_overlay(overlay):
     """The input overlay's choices for this edit: {"shown", "x", "y",
-    "scale", "opacity"} - x/y its centre in frame fractions, or None for the
-    corner in Settings; scale/opacity None for Settings' - or None when the
-    edit never chose (Settings' "show automatically" decides)."""
+    "scale", "opacity", "overlay"} - x/y its centre in frame fractions, or
+    None for the corner in Settings; scale/opacity None for Settings';
+    overlay the one drawn (an input_overlays.py id), None for Settings' - or
+    None when the edit never chose (Settings' "show automatically" decides)."""
+    import input_capture
+
     if not isinstance(overlay, dict) or not isinstance(overlay.get("shown"), bool):
         return None
 
@@ -611,7 +614,7 @@ def normalize_inputs_overlay(overlay):
     if x is None or y is None:
         x = y = None
     return {"shown": overlay["shown"], "x": x, "y": y, "scale": number("scale", 0.25, 4.0),
-            "opacity": number("opacity", 0.1, 1.0)}
+            "opacity": number("opacity", 0.1, 1.0), "overlay": input_capture.clean_overlay_id(overlay.get("overlay"))}
 
 
 def uses_layers(project, info):

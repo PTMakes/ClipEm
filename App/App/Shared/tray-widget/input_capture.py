@@ -101,13 +101,13 @@ PRESETS = {
 }
 DEFAULT_SETTINGS = {
     "record": False, "auto_show": True, "keys": list(PRESETS["wasd"]), "controller": False,
-    "layout": "keys", "position": "bottom-left", "scale": 1.0, "opacity": 0.85,
-    "style": {"background": "#000000", "key": "#2b2b33", "pressed": "#2080ec", "text": "#ffffff"},
-    "racing_map": {"accelerate": ["Up", "W", "pad:RT", "pad:A"], "brake": ["Down", "S", "pad:LT", "pad:X"],
-                   "left": ["Left", "A", "pad:LX-"], "right": ["Right", "D", "pad:LX+"]},
+    # The overlay drawn: an input_overlays.py id - a preset's, or the user's own .json.
+    "overlay": "preset:wasd", "position": "bottom-left", "scale": 1.0, "opacity": 0.85,
 }
-LAYOUTS = ("keys", "controller", "racing")
 POSITIONS = ("top-left", "top-right", "bottom-left", "bottom-right")
+# Before overlays were .json files, Settings chose one of three layouts.
+OLD_LAYOUTS = {"controller": "preset:controller", "racing": "preset:racing"}
+OVERLAY_ID_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _.()+-")
 
 
 def clean_keys(keys):
@@ -117,6 +117,16 @@ def clean_keys(keys):
         if isinstance(key, str) and key in KEYS and key not in found:
             found.append(key)
     return found[:MAX_KEYS]
+
+
+def clean_overlay_id(value):
+    """"preset:<name>" or "user:<name>" (input_overlays.ID_RE), else None."""
+    if not isinstance(value, str) or ":" not in value or len(value) > 72:
+        return None
+    where, _, name = value.partition(":")
+    if where not in ("preset", "user") or not name or not set(name) <= OVERLAY_ID_CHARS or name[0] in " .-_()+":
+        return None
+    return value
 
 
 def normalize_settings(saved):
@@ -129,31 +139,20 @@ def normalize_settings(saved):
             settings[key] = saved[key]
     if "keys" in saved:
         settings["keys"] = clean_keys(saved["keys"])
-    if saved.get("layout") in LAYOUTS:
-        settings["layout"] = saved["layout"]
+    overlay = clean_overlay_id(saved.get("overlay"))
+    if overlay:
+        settings["overlay"] = overlay
+    elif saved.get("layout") in OLD_LAYOUTS:
+        settings["overlay"] = OLD_LAYOUTS[saved["layout"]]
+    elif saved.get("layout") == "keys":  # the keys layout showed the allowed keys: the preset that has them
+        settings["overlay"] = next((f"preset:{name}" for name, keys in PRESETS.items()
+                                    if name != "racing" and keys == settings["keys"]), "preset:wasd")
     if saved.get("position") in POSITIONS:
         settings["position"] = saved["position"]
     for key, low, high in (("scale", 0.25, 4.0), ("opacity", 0.1, 1.0)):
         value = saved.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             settings[key] = min(high, max(low, float(value)))
-    style = saved.get("style")
-    if isinstance(style, dict):
-        for key in settings["style"]:
-            value = style.get(key)
-            if isinstance(value, str) and len(value) == 7 and value.startswith("#"):
-                try:
-                    int(value[1:], 16)
-                except ValueError:
-                    continue
-                settings["style"][key] = value.lower()
-    racing = saved.get("racing_map")
-    if isinstance(racing, dict):
-        for element in settings["racing_map"]:
-            inputs = racing.get(element)
-            if isinstance(inputs, list):
-                settings["racing_map"][element] = [i for i in inputs if isinstance(i, str) and (
-                    i in KEYS or i.removeprefix("pad:").rstrip("+-") in PAD_BUTTONS + PAD_AXES)][:8]
     return settings
 
 
@@ -432,6 +431,9 @@ HELPER_PATH = "/usr/local/libexec/clipem-keys"
 ALLOW_PATH = "/etc/clipem/keys.allow"
 HELPER_REPLUG_EXIT = 75  # clipem-keys' EXIT_REPLUG: a device was plugged in
 HELPER_RESTARTS_A_MINUTE = 6
+# A helper that isn't there yet (Settings sets it up after turning recording
+# on), won't run, or stopped is looked for again this often.
+HELPER_RETRY_SECONDS = 5.0
 
 
 def allowed_codes(path=ALLOW_PATH):
@@ -450,11 +452,25 @@ def allow_file_text(keys):
         "".join(f"{code}\n" for code in codes)
 
 
+def _changed_at(path):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return None
+
+
 class LinuxKeys:
     """The clipem-keys helper's reports ("d <code>" / "u <code>"), for the
-    allowed keys - which it alone decides, from ALLOW_PATH."""
+    allowed keys - which it alone decides, from ALLOW_PATH.
 
-    def __init__(self, keys, helper=HELPER_PATH, popen=subprocess.Popen):
+    It's started again whenever it isn't running - not set up yet, stopped
+    for a newly plugged-in device, refused or crashed - every
+    HELPER_RETRY_SECONDS at most, and when the allow list changes (it reads
+    it only as it starts)."""
+
+    def __init__(self, keys, helper=HELPER_PATH, popen=subprocess.Popen, allow_path=ALLOW_PATH,
+                 clock=time.monotonic):
         self._by_code = {}
         for key in clean_keys(keys):
             for code in KEYS[key][2]:
@@ -462,25 +478,32 @@ class LinuxKeys:
         self._held = {key: set() for key in self._by_code.values()}
         self._queue = collections.deque()
         self._proc = None
-        self._helper, self._popen = helper, popen
+        self._helper, self._popen, self._allow_path, self._clock = helper, popen, allow_path, clock
         self._restarts = []
-        if not self._by_code or not os.access(helper, os.X_OK):
-            return
-        self._start()
+        self._next_try = 0.0
+        self._allow_seen = None
+        self._closed = False
+        if self._by_code:
+            self._try_start(self._clock())
 
-    def _start(self):
+    def _try_start(self, now):
+        self._next_try = now + HELPER_RETRY_SECONDS
+        if not os.access(self._helper, os.X_OK):
+            return False
+        self._allow_seen = _changed_at(self._allow_path)
         try:
             self._proc = self._popen([self._helper], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      stdin=subprocess.DEVNULL, text=True, bufsize=1)
         except OSError as exc:
             log.warning(f"Input overlay: couldn't start {self._helper}: {exc}")
             self._proc = None
-            return
+            return False
         threading.Thread(target=self._read, args=(self._proc,), daemon=True).start()
+        return True
 
     @property
     def available(self):
-        return self._proc is not None
+        return self._proc is not None and self._proc.poll() is None
 
     def _read(self, proc):
         try:
@@ -489,25 +512,44 @@ class LinuxKeys:
         except (OSError, ValueError):
             pass
 
-    def _restart_if_replugged(self, now=None):
-        """The helper stops when a device is plugged in (it can't open more
-        once it's dropped its group): start it again - at most a few times a
-        minute. Keys held then are let go."""
-        if not self._proc or self._proc.poll() != HELPER_REPLUG_EXIT:
-            return []
-        now = time.monotonic() if now is None else now
-        self._restarts = [t for t in self._restarts if now - t < 60] + [now]
+    def _let_go(self):
         let_go = [("key", key, False) for key, held in self._held.items() if held]
         for held in self._held.values():
             held.clear()
-        if len(self._restarts) <= HELPER_RESTARTS_A_MINUTE:
-            self._start()
+        return let_go
+
+    def _keep_running(self, now=None):
+        """Starts the helper again if it isn't running, or if the allow list
+        changed under it - keys held then are let go. A helper stopping for
+        a plugged-in device (it can't open more once it's dropped its group)
+        is started straight away, a few times a minute; otherwise it waits
+        HELPER_RETRY_SECONDS."""
+        if self._closed or not self._by_code:
+            return []
+        now = self._clock() if now is None else now
+        code = self._proc.poll() if self._proc is not None else None
+        running = self._proc is not None and code is None
+        if running:
+            if _changed_at(self._allow_path) == self._allow_seen:
+                return []
+            self._proc.terminate()  # a new allow list: the helper reads it only as it starts
+            self._proc = None
+            code = HELPER_REPLUG_EXIT
         else:
             self._proc = None
+        self._restarts = [t for t in self._restarts if now - t < 60]
+        if code == HELPER_REPLUG_EXIT:
+            if len(self._restarts) >= HELPER_RESTARTS_A_MINUTE and now < self._next_try:
+                return self._let_go()
+        elif now < self._next_try:
+            return self._let_go()
+        let_go = self._let_go()
+        self._restarts.append(now)
+        self._try_start(now)
         return let_go
 
     def poll(self):
-        changes = self._restart_if_replugged()
+        changes = []
         while self._queue:
             parts = self._queue.popleft().split()
             if len(parts) < 2 or parts[0] not in ("d", "u") or not parts[1].isdigit():
@@ -520,9 +562,10 @@ class LinuxKeys:
             held.add(int(parts[1])) if parts[0] == "d" else held.discard(int(parts[1]))
             if bool(held) != was:
                 changes.append(("key", key, bool(held)))
-        return changes
+        return changes + self._keep_running()
 
     def close(self):
+        self._closed = True
         if self._proc and self._proc.poll() is None:
             self._proc.terminate()
 

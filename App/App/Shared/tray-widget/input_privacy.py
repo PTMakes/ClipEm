@@ -26,9 +26,11 @@ FILES = (
     ("tray-widget/input_capture.py", "Records the allowed keys, mouse buttons and controllers; writes -inputs.json"),
     ("tray-widget/tray_widget.py", "Starts and stops recording with the replay buffer"),
     ("tray-widget/key_overlay.py", "Draws the overlay for exports"),
+    ("tray-widget/input_overlays.py", "Reads and writes the overlays (.json files)"),
     ("tray-widget/clip_browser/inputs.js", "Draws it in the editor"),
     ("Scripts/clip_naming.py", "Renames -inputs.json with its clip"),
     ("tray-widget/input_overlay_form.py", "This Settings section"),
+    ("tray-widget/input_overlay_editor.py", "The overlay editor below it"),
     ("tray-widget/input_privacy.py", "This window"),
 )
 LINUX_FILES = (

@@ -1,0 +1,25 @@
+{
+ "format": "clipem-input-overlay",
+ "version": 1,
+ "name": "Controller",
+ "style": {"background": "#000000", "key": "#2b2b33", "pressed": "#2080ec", "text": "#ffffff", "background_opacity": 0.55, "radius": 0.15, "padding": 0.3},
+ "elements": [
+  {"id": "LT", "kind": "bar", "inputs": ["pad:LT"], "label": "LT", "x": 0.0, "y": 0.0, "w": 1.6, "h": 0.7, "direction": "right"},
+  {"id": "RT", "kind": "bar", "inputs": ["pad:RT"], "label": "RT", "x": 5.4, "y": 0.0, "w": 1.6, "h": 0.7, "direction": "left"},
+  {"id": "LB", "kind": "button", "inputs": ["pad:LB"], "label": "LB", "x": 0.0, "y": 0.8, "w": 1.6, "h": 0.6},
+  {"id": "RB", "kind": "button", "inputs": ["pad:RB"], "label": "RB", "x": 5.4, "y": 0.8, "w": 1.6, "h": 0.6},
+  {"id": "L", "kind": "stick", "inputs": ["pad:LS"], "label": "", "x": 0.0, "y": 1.6, "w": 2.0, "h": 2.0, "axes": ["LX", "LY"]},
+  {"id": "R", "kind": "stick", "inputs": ["pad:RS"], "label": "", "x": 4.4, "y": 4.0, "w": 2.0, "h": 2.0, "axes": ["RX", "RY"]},
+  {"id": "Back", "kind": "button", "inputs": ["pad:Back"], "label": "Back", "x": 2.4, "y": 1.6, "w": 1.0, "h": 0.6},
+  {"id": "Start", "kind": "button", "inputs": ["pad:Start"], "label": "Start", "x": 3.5, "y": 1.6, "w": 1.0, "h": 0.6},
+  {"id": "DUp", "kind": "button", "inputs": ["pad:DUp"], "label": "↑", "x": 2.1, "y": 3.0, "w": 0.88, "h": 0.88},
+  {"id": "DLeft", "kind": "button", "inputs": ["pad:DLeft"], "label": "←", "x": 1.1, "y": 4.0, "w": 0.88, "h": 0.88},
+  {"id": "DRight", "kind": "button", "inputs": ["pad:DRight"], "label": "→", "x": 3.1, "y": 4.0, "w": 0.88, "h": 0.88},
+  {"id": "DDown", "kind": "button", "inputs": ["pad:DDown"], "label": "↓", "x": 2.1, "y": 5.0, "w": 0.88, "h": 0.88},
+  {"id": "Y", "kind": "button", "inputs": ["pad:Y"], "label": "Y", "x": 5.1, "y": 1.5, "w": 0.88, "h": 0.88},
+  {"id": "X", "kind": "button", "inputs": ["pad:X"], "label": "X", "x": 4.1, "y": 2.2, "w": 0.88, "h": 0.88},
+  {"id": "B", "kind": "button", "inputs": ["pad:B"], "label": "B", "x": 6.1, "y": 2.2, "w": 0.88, "h": 0.88},
+  {"id": "A", "kind": "button", "inputs": ["pad:A"], "label": "A", "x": 5.1, "y": 2.9, "w": 0.88, "h": 0.88}
+ ],
+ "images": {}
+}

@@ -47,6 +47,37 @@ def test_the_commands():
     assert audio[-3:] == ["-f", "s16le", "pipe:1"] and "-vn" in audio
 
 
+def _built_filters():
+    """The filters Dev/build/build-ffmpeg.sh builds ClipEm's ffmpeg with."""
+    import re
+
+    with open(os.path.join(os.path.dirname(TRAY_WIDGET_DIR), "..", "..", "..", "Dev", "build", "build-ffmpeg.sh"),
+              encoding="utf-8") as f:
+        text = f.read()
+    return {name for line in re.findall(r"--enable-filter=([\w,]+)", text) for name in line.split(",")}
+
+
+def _filters_in(command):
+    names = set()
+    for flag in ("-vf", "-af", "-filter_complex"):
+        if flag in command:
+            for part in command[command.index(flag) + 1].replace(";", ",").split(","):
+                names.add(part.split("=")[0].strip())
+    return names
+
+
+def test_the_preview_uses_only_filters_clipems_ffmpeg_has():
+    # The installed ffmpeg has no fps filter: a preview asking for it got no frames at all.
+    built = _built_filters()
+    assert {"scale", "format"} <= built
+    for command in (notice_player.video_command("ff", "/c.mkv", 0, 320, 180),
+                    notice_player.audio_command("ff", "/c.mkv", 0),
+                    notice_player.still_command("ff", "/c.mkv", 1, 320, 180)):
+        assert _filters_in(command) <= built, command
+    video = notice_player.video_command("ff", "/c.mkv", 0, 320, 180)
+    assert video[video.index("-r") + 1] == str(notice_player.FPS)
+
+
 def test_linux_sound_goes_to_pipewire_else_pulse_else_alsa():
     have = {"pw-cat", "paplay", "aplay"}
     which = lambda name: f"/usr/bin/{name}" if name in have else None  # noqa: E731

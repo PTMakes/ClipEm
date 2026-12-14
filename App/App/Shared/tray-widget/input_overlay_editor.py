@@ -1,0 +1,887 @@
+"""Settings > Input Overlay's overlay editor: which overlay the editor and
+exports draw, where on the video it goes, and the overlays themselves -
+each a .json file (input_overlays.py) of buttons, bars, sticks and labels,
+their inputs, positions, sizes, images and colours.
+
+The picture in the middle is drawn by key_overlay.py, as exports draw it.
+Click an element to choose it; drag it to move it, its corner square to
+size it (both snap to SNAP units; hold Alt not to); the arrow keys move it
+too (Shift: a whole unit), Delete removes it, Ctrl+D copies it. Its
+settings are on the right.
+
+Presets can't be changed: the first change to one makes the user's own copy
+("<name> (edited)"), which is what's then changed. Nothing is written until
+Settings' Save (save_files()); Cancel forgets it all.
+
+OverlayEditor(parent, saved run_config["input_overlay"], ...).value() is
+{"overlay", "position", "scale", "opacity"} for run_config."""
+
+import copy
+import os
+import tkinter as tk
+from tkinter import ttk
+
+import input_capture
+import input_overlays
+import key_overlay
+
+POSITION_LABELS = {"top-left": "Top left", "top-right": "Top right", "bottom-left": "Bottom left",
+                   "bottom-right": "Bottom right"}
+KIND_LABELS = {"button": "Button", "bar": "Bar", "stick": "Stick", "label": "Label"}
+SHAPE_LABELS = {"rounded": "Rounded", "rect": "Square corners", "circle": "Circle"}
+DIRECTION_LABELS = {"up": "Fills up", "down": "Fills down", "left": "Fills left", "right": "Fills right"}
+STICK_LABELS = {("LX", "LY"): "Left stick", ("RX", "RY"): "Right stick"}
+IMAGE_LABELS = (("image", "Image"), ("pressed_image", "Pressed"), ("knob_image", "Knob"))
+STYLE_COLORS = (("key", "Key"), ("pressed", "Pressed"), ("text", "Text"), ("background", "Background"))
+SNAP = 0.05
+NUDGE, BIG_NUDGE = 0.05, 1.0
+CANVAS_W, CANVAS_H = 430, 205  # 96 DPI pixels
+MAX_UNIT = 56
+HANDLE = 7  # the resize square's size, 96 DPI pixels
+EDITOR_BACKGROUND = "#3a3a44"
+GRID = "#46464f"
+SELECTED = "#ffcc33"
+
+
+def snap(value, free=False):
+    return round(value, 3) if free else round(round(value / SNAP) * SNAP, 3)
+
+
+def pressed_state():
+    """Everything held: what "Show pressed" draws."""
+    return {"keys": set(input_capture.KEYS), "buttons": set(input_capture.PAD_BUTTONS),
+            "axes": {"LT": 1.0, "RT": 1.0, "LX": 0.6, "LY": 0.6, "RX": 0.6, "RY": 0.6}}
+
+
+IDLE = {"keys": set(), "buttons": set(), "axes": {}}
+
+
+class Dialogs:
+    """What the editor asks the user through - Settings' own popups and
+    pickers; tests pass their own."""
+
+    def __init__(self, root, px):
+        self.root, self.px = root, px
+
+    def confirm(self, title, text):
+        import popups
+
+        return popups.askyesno(title, text, parent=self.root)
+
+    def error(self, title, text):
+        import popups
+
+        popups.showerror(title, text, parent=self.root, report=False)
+
+    def ask_string(self, title, prompt, initial=""):
+        import popups
+
+        return popups.askstring(title, prompt, initialvalue=initial, parent=self.root)
+
+    def open_file(self, title, filetypes):
+        import file_dialogs
+
+        return file_dialogs.askopenfilename(parent=self.root, title=title, filetypes=filetypes)
+
+    def save_file(self, title, initialfile):
+        import file_dialogs
+
+        return file_dialogs.asksaveasfilename(parent=self.root, title=title, initialfile=initialfile,
+                                              defaultextension=".json",
+                                              filetypes=[("Input overlays", "*.json"), ("All files", "*")])
+
+    def color(self, initial, title):
+        import color_picker
+
+        return color_picker.ask_color(self.root, initial, title, self.px)
+
+
+class OverlayEditor(tk.Frame):
+    def __init__(self, parent, saved, px=lambda n: n, dialogs=None, on_change=None, presets_dir=None,
+                 user_dir=None):
+        super().__init__(parent)
+        self.settings = input_capture.normalize_settings(saved)
+        self._px = px
+        self.dialogs = dialogs or Dialogs(self.winfo_toplevel(), px)
+        self.on_change = on_change or (lambda: None)
+        self.presets_dir, self.user_dir = presets_dir, user_dir
+        self.entries = input_overlays.list_overlays(presets_dir, user_dir)  # [{"id", "name", "preset"}]
+        self.overlays = {}  # id -> the overlay as it is in this window
+        self.changed = set()  # user overlays to write on Save
+        self.deleted = set()  # user overlays to remove on Save
+        self.selected = None  # an element's id
+        self._drag = None
+        self._photo = None
+        self._view = None  # (unit, origin x, origin y) the picture is drawn at
+        self._loading = False
+        chosen = self.settings["overlay"]
+        if not any(e["id"] == chosen for e in self.entries):
+            chosen = input_overlays.DEFAULT_ID
+        self.current_id = chosen
+
+        s = self.settings
+        self.overlay_var = tk.StringVar()
+        self.position_var = tk.StringVar(value=POSITION_LABELS[s["position"]])
+        self.scale_var = tk.StringVar(value=str(round(s["scale"] * 100)))
+        self.opacity_var = tk.StringVar(value=str(round(s["opacity"] * 100)))
+        self.pressed_var = tk.BooleanVar(value=False)
+        self._build()
+        self.show_overlay(self.current_id)
+
+    # --- building ---------------------------------------------------------
+
+    def _build(self):
+        px = self._px
+        top = tk.Frame(self)
+        top.pack(anchor="w", fill="x")
+        tk.Label(top, text="Overlay:").pack(side="left")
+        self.overlay_combo = ttk.Combobox(top, textvariable=self.overlay_var, state="readonly", width=22)
+        self.overlay_combo.pack(side="left", padx=(px(4), 0))
+        self.overlay_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_pick())
+        self.new_menu = tk.Menu(self, tearoff=False)
+        self.new_menu.add_command(label="Blank", command=lambda: self.new_overlay("blank"))
+        self.new_menu.add_command(label="From the allowed keys", command=lambda: self.new_overlay("keys"))
+        self.new_menu.add_command(label="Copy of this one", command=lambda: self.new_overlay("copy"))
+        self.new_button = tk.Button(top, text="New ▾", command=self._show_new_menu)
+        self.new_button.pack(side="left", padx=(px(6), 0))
+        self.rename_button = tk.Button(top, text="Rename", command=self.rename_overlay)
+        self.rename_button.pack(side="left", padx=(px(4), 0))
+        self.delete_overlay_button = tk.Button(top, text="Delete", command=self.delete_overlay)
+        self.delete_overlay_button.pack(side="left", padx=(px(4), 0))
+        tk.Button(top, text="Import...", command=self.import_overlay).pack(side="left", padx=(px(4), 0))
+        tk.Button(top, text="Export...", command=self.export_overlay).pack(side="left", padx=(px(4), 0))
+
+        place = tk.Frame(self)
+        place.pack(anchor="w", pady=(px(6), 0))
+        tk.Label(place, text="Corner:").pack(side="left")
+        ttk.Combobox(place, textvariable=self.position_var, values=list(POSITION_LABELS.values()), state="readonly",
+                     width=12).pack(side="left", padx=(px(4), 0))
+        tk.Label(place, text="Size:").pack(side="left", padx=(px(10), 0))
+        tk.Spinbox(place, from_=25, to=400, increment=5, textvariable=self.scale_var, width=4).pack(side="left")
+        tk.Label(place, text="%  Opacity:").pack(side="left")
+        tk.Spinbox(place, from_=10, to=100, increment=5, textvariable=self.opacity_var, width=4,
+                   command=self.redraw).pack(side="left")
+        tk.Label(place, text="%").pack(side="left")
+        tk.Checkbutton(place, text="Show pressed", variable=self.pressed_var, command=self.redraw).pack(
+            side="left", padx=(px(12), 0))
+
+        work = tk.Frame(self)
+        work.pack(anchor="w", fill="x", pady=(px(6), 0))
+        left = tk.Frame(work)
+        left.pack(side="left", anchor="n")
+        self.canvas = tk.Canvas(left, width=px(CANVAS_W), height=px(CANVAS_H), background=EDITOR_BACKGROUND,
+                                highlightthickness=1, highlightbackground=GRID, takefocus=True, cursor="arrow")
+        self.canvas.pack(anchor="w")
+        self.canvas.bind("<ButtonPress-1>", self._press)
+        self.canvas.bind("<B1-Motion>", self._motion)
+        self.canvas.bind("<ButtonRelease-1>", self._release)
+        for key, dx, dy in (("Left", -1, 0), ("Right", 1, 0), ("Up", 0, -1), ("Down", 0, 1)):
+            self.canvas.bind(f"<{key}>", lambda _e, x=dx, y=dy: self.nudge(x * NUDGE, y * NUDGE) or "break")
+            self.canvas.bind(f"<Shift-{key}>", lambda _e, x=dx, y=dy: self.nudge(x * BIG_NUDGE, y * BIG_NUDGE)
+                             or "break")
+        self.canvas.bind("<Delete>", lambda _e: self.delete_element())
+        self.canvas.bind("<BackSpace>", lambda _e: self.delete_element())
+        self.canvas.bind("<Control-d>", lambda _e: self.duplicate_element() or "break")
+
+        tools = tk.Frame(left)
+        tools.pack(anchor="w", pady=(px(4), 0))
+        tk.Label(tools, text="Add:").pack(side="left")
+        for kind, label in KIND_LABELS.items():
+            tk.Button(tools, text=label, command=lambda k=kind: self.add_element(k)).pack(side="left",
+                                                                                         padx=(px(3), 0))
+        self.duplicate_button = tk.Button(tools, text="Copy", command=self.duplicate_element)
+        self.duplicate_button.pack(side="left", padx=(px(10), 0))
+        self.remove_button = tk.Button(tools, text="Remove", command=self.delete_element)
+        self.remove_button.pack(side="left", padx=(px(3), 0))
+
+        look = tk.Frame(left)
+        look.pack(anchor="w", pady=(px(4), 0))
+        tk.Label(look, text="Colours:").pack(side="left")
+        self.style_buttons = {}
+        for key, label in STYLE_COLORS:
+            button = tk.Button(look, text=label, command=lambda k=key, t=label: self.pick_style_color(k, t))
+            button.pack(side="left", padx=(px(3), 0))
+            self.style_buttons[key] = button
+        tk.Label(look, text="Backing:").pack(side="left", padx=(px(8), 0))
+        self.backing_var = tk.StringVar()
+        backing = tk.Spinbox(look, from_=0, to=100, increment=5, textvariable=self.backing_var, width=4,
+                             command=self._on_backing)
+        backing.pack(side="left")
+        backing.bind("<Return>", lambda _e: self._on_backing())
+        backing.bind("<FocusOut>", lambda _e: self._on_backing())
+        tk.Label(look, text="%").pack(side="left")
+
+        self.props = tk.Frame(work)
+        self.props.pack(side="left", anchor="n", fill="x", expand=True, padx=(px(8), 0))
+        self._build_props()
+        self.status_label = tk.Label(self, justify="left", anchor="w", wraplength=px(720))
+        self.status_label.pack(anchor="w", fill="x", pady=(px(4), 0))
+        self._status_color = self.status_label.cget("foreground")
+
+    def _build_props(self):
+        px, frame = self._px, self.props
+        self.prop_vars = {key: tk.StringVar() for key in (
+            "kind", "label", "inputs", "x", "y", "w", "h", "shape", "direction", "stick", "font_size", "add_input")}
+        self.prop_widgets = []
+        row = 0
+
+        def put(widget, column, **options):
+            widget.grid(row=row, column=column, sticky="w", pady=px(1), **options)
+            self.prop_widgets.append(widget)
+            return widget
+
+        self.props_title = tk.Label(frame, text="", font=("", 9, "bold"))
+        self.props_title.grid(row=row, column=0, columnspan=4, sticky="w")
+        row += 1
+        put(tk.Label(frame, text="Kind"), 0)
+        kind = put(ttk.Combobox(frame, textvariable=self.prop_vars["kind"], values=list(KIND_LABELS.values()),
+                                state="readonly", width=8), 1)
+        kind.bind("<<ComboboxSelected>>", lambda _e: self._set_from_combo("kind", KIND_LABELS))
+        put(tk.Label(frame, text="Shape"), 2, padx=(px(6), 0))
+        shape = put(ttk.Combobox(frame, textvariable=self.prop_vars["shape"], values=list(SHAPE_LABELS.values()),
+                                 state="readonly", width=11), 3)
+        shape.bind("<<ComboboxSelected>>", lambda _e: self._set_from_combo("shape", SHAPE_LABELS))
+        row += 1
+        put(tk.Label(frame, text="Label"), 0)
+        label = put(tk.Entry(frame, textvariable=self.prop_vars["label"], width=12), 1)
+        label.bind("<KeyRelease>", lambda _e: self.set_property("label", self.prop_vars["label"].get()))
+        put(tk.Label(frame, text="Text size"), 2, padx=(px(6), 0))
+        size = put(tk.Spinbox(frame, from_=0, to=400, increment=5, textvariable=self.prop_vars["font_size"], width=5,
+                              command=self._on_font_size), 3)
+        size.bind("<Return>", lambda _e: self._on_font_size())
+        size.bind("<FocusOut>", lambda _e: self._on_font_size())
+        row += 1
+        put(tk.Label(frame, text="Inputs"), 0)
+        inputs = put(tk.Entry(frame, textvariable=self.prop_vars["inputs"], width=30), 1, columnspan=3)
+        inputs.bind("<Return>", lambda _e: self._on_inputs_typed())
+        inputs.bind("<FocusOut>", lambda _e: self._on_inputs_typed())
+        row += 1
+        put(tk.Label(frame, text="Add input"), 0)
+        self._input_choices = {input_overlays.input_label(name): name for name in input_overlays.all_inputs()}
+        add = put(ttk.Combobox(frame, textvariable=self.prop_vars["add_input"], values=list(self._input_choices),
+                               state="readonly", width=22, height=18), 1, columnspan=3)
+        add.bind("<<ComboboxSelected>>", lambda _e: self._on_add_input())
+        row += 1
+        self.number_spins = {}
+        for pair in (("x", "X"), ("y", "Y")), (("w", "Width"), ("h", "Height")):
+            for column, (key, text) in enumerate(pair):
+                put(tk.Label(frame, text=text), column * 2, padx=(px(6), 0) if column else 0)
+                spin = put(tk.Spinbox(frame, from_=0, to=input_overlays.MAX_UNITS, increment=SNAP, format="%.2f",
+                                      textvariable=self.prop_vars[key], width=6,
+                                      command=lambda k=key: self._on_number(k)), column * 2 + 1)
+                spin.bind("<Return>", lambda _e, k=key: self._on_number(k))
+                spin.bind("<FocusOut>", lambda _e, k=key: self._on_number(k))
+                self.number_spins[key] = spin
+            row += 1
+        put(tk.Label(frame, text="Bar"), 0)
+        self.direction_combo = put(ttk.Combobox(frame, textvariable=self.prop_vars["direction"],
+                                                values=list(DIRECTION_LABELS.values()), state="readonly", width=10), 1)
+        self.direction_combo.bind("<<ComboboxSelected>>", lambda _e: self._set_from_combo("direction",
+                                                                                          DIRECTION_LABELS))
+        put(tk.Label(frame, text="Stick"), 2, padx=(px(6), 0))
+        self.stick_combo = put(ttk.Combobox(frame, textvariable=self.prop_vars["stick"],
+                                            values=list(STICK_LABELS.values()), state="readonly", width=11), 3)
+        self.stick_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_stick())
+        row += 1
+        self.image_labels = {}
+        images = put(tk.Frame(frame), 0, columnspan=4)
+        for key, text in IMAGE_LABELS:
+            tk.Label(images, text=f"{text}:").pack(side="left", padx=(px(4) if key != "image" else 0, 0))
+            name = tk.Label(images, text="-", width=6, anchor="w")
+            name.pack(side="left")
+            self.image_labels[key] = name
+            tk.Button(images, text="...", padx=px(3), pady=0,
+                      command=lambda k=key: self.choose_image(k)).pack(side="left")
+            tk.Button(images, text="×", padx=px(3), pady=0,
+                      command=lambda k=key: self.set_image(k, None)).pack(side="left")
+        row += 1
+        colours = put(tk.Frame(frame), 0, columnspan=4)
+        tk.Label(colours, text="Own colours:").pack(side="left")
+        self.element_color_buttons = {}
+        for key, text in STYLE_COLORS[:3]:
+            button = tk.Button(colours, text=text, command=lambda k=key, t=text: self.pick_element_color(k, t))
+            button.pack(side="left", padx=(px(3), 0))
+            self.element_color_buttons[key] = button
+        tk.Button(colours, text="Overlay's", command=self.clear_element_colors).pack(side="left", padx=(px(6), 0))
+
+    # --- overlays ---------------------------------------------------------
+
+    def overlay(self, overlay_id=None):
+        overlay_id = overlay_id or self.current_id
+        if overlay_id not in self.overlays:
+            loaded = input_overlays.load_overlay(overlay_id, self.presets_dir, self.user_dir)
+            self.overlays[overlay_id] = input_overlays.embedded(loaded)
+        return self.overlays[overlay_id]
+
+    @property
+    def current(self):
+        return self.overlay()
+
+    def is_preset(self, overlay_id=None):
+        return (overlay_id or self.current_id).startswith("preset:")
+
+    def _names(self):
+        return [f"{e['name']}{' (preset)' if e['preset'] else ''}" for e in self.entries]
+
+    def show_overlay(self, overlay_id):
+        self.current_id = overlay_id
+        self.selected = None
+        self.overlay_combo.config(values=self._names())
+        index = next((i for i, e in enumerate(self.entries) if e["id"] == overlay_id), 0)
+        self.overlay_var.set(self._names()[index] if self.entries else "")
+        preset = self.is_preset()
+        for button in (self.rename_button, self.delete_overlay_button):
+            button.config(state="disabled" if preset else "normal")
+        self.backing_var.set(str(round(self.current["style"]["background_opacity"] * 100)))
+        self._view = None
+        self.redraw()
+        self._show_props()
+        self.set_status(None)
+        self.on_change()
+
+    def _on_pick(self):
+        index = self.overlay_combo.current()
+        if 0 <= index < len(self.entries):
+            self.show_overlay(self.entries[index]["id"])
+
+    def _show_new_menu(self):
+        x, y = self.new_button.winfo_rootx(), self.new_button.winfo_rooty() + self.new_button.winfo_height()
+        try:
+            self.new_menu.tk_popup(x, y)
+        finally:
+            self.new_menu.grab_release()
+
+    def _add_user_overlay(self, overlay, name):
+        overlay = input_overlays.normalize_overlay(dict(overlay, name=name))
+        taken = {e["id"] for e in self.entries} | self.deleted
+        overlay_id = input_overlays.unique_user_id(name, self.user_dir, taken)
+        self.deleted.discard(overlay_id)
+        self.overlays[overlay_id] = overlay
+        self.changed.add(overlay_id)
+        self.entries.append({"id": overlay_id, "name": overlay["name"], "preset": False})
+        self.entries = [e for e in self.entries if e["preset"]] + sorted(
+            (e for e in self.entries if not e["preset"]), key=lambda e: e["name"].lower())
+        return overlay_id
+
+    def new_overlay(self, how, name=None):
+        """how: "blank", "keys" (a keyboard of the allowed keys - the keys
+        the Input Overlay section has) or "copy"."""
+        if name is None:
+            suggestion = {"blank": "My overlay", "keys": "My keys", "copy": f"{self.current['name']} copy"}[how]
+            name = self.dialogs.ask_string("New Overlay", "A name for the new overlay:", suggestion)
+            if not name or not name.strip():
+                return None
+        name = name.strip()[:input_overlays.MAX_NAME]
+        if how == "blank":
+            overlay = input_overlays.normalize_overlay({"name": name, "elements": []})
+        elif how == "keys":
+            keys = self.allowed_keys() or input_capture.PRESETS["wasd"]
+            overlay = input_overlays.keyboard_overlay(keys, name)
+        else:
+            overlay = copy.deepcopy(self.current)
+        overlay_id = self._add_user_overlay(overlay, name)
+        self.show_overlay(overlay_id)
+        return overlay_id
+
+    def allowed_keys(self):
+        """The allowed keys, from the Input Overlay section (settings_dialog wires it)."""
+        return getattr(self, "keys_source", lambda: [])()
+
+    def rename_overlay(self, name=None):
+        if self.is_preset():
+            return
+        if name is None:
+            name = self.dialogs.ask_string("Rename Overlay", "The overlay's new name:", self.current["name"])
+            if not name or not name.strip():
+                return
+        self.current["name"] = name.strip()[:input_overlays.MAX_NAME]
+        for entry in self.entries:
+            if entry["id"] == self.current_id:
+                entry["name"] = self.current["name"]
+        self.changed.add(self.current_id)
+        self.show_overlay(self.current_id)
+
+    def delete_overlay(self, ask=True):
+        if self.is_preset():
+            return
+        if ask and not self.dialogs.confirm("Delete Overlay", f"Delete the overlay \"{self.current['name']}\"? "
+                                                             "Clips' edits that chose it get Settings' overlay."):
+            return
+        gone = self.current_id
+        self.entries = [e for e in self.entries if e["id"] != gone]
+        self.overlays.pop(gone, None)
+        self.changed.discard(gone)
+        self.deleted.add(gone)
+        self.show_overlay(input_overlays.DEFAULT_ID)
+
+    def import_overlay(self, path=None):
+        if path is None:
+            path = self.dialogs.open_file("Import Input Overlay",
+                                          [("Input overlays", "*.json"), ("All files", "*")])
+            if not path:
+                return None
+        try:
+            overlay = input_overlays.embedded(input_overlays.read_file(path))
+        except input_overlays.OverlayError as exc:
+            self.dialogs.error("Import Input Overlay", str(exc))
+            return None
+        overlay_id = self._add_user_overlay(overlay, overlay["name"])
+        self.show_overlay(overlay_id)
+        return overlay_id
+
+    def export_overlay(self, path=None):
+        if path is None:
+            path = self.dialogs.save_file("Export Input Overlay", f"{input_overlays.file_stem(self.current['name'])}.json")
+            if not path:
+                return
+        try:
+            input_overlays.export_overlay(self.current, path)
+        except OSError as exc:
+            self.dialogs.error("Export Input Overlay", f"Couldn't write {os.path.basename(path)}: {exc}")
+            return
+        self.set_status(f"Exported to {path}")
+
+    def _editable(self):
+        """The overlay to change: a preset's change goes to the user's own copy."""
+        if not self.is_preset():
+            self.changed.add(self.current_id)
+            return self.current
+        preset = self.current
+        selected = self.selected
+        overlay_id = self._add_user_overlay(copy.deepcopy(preset), f"{preset['name']} (edited)")
+        self.show_overlay(overlay_id)
+        self.selected = selected
+        self.set_status(f"Presets stay as they are: your changes are in \"{self.current['name']}\".")
+        return self.current
+
+    # --- elements ---------------------------------------------------------
+
+    def element(self, element_id=None):
+        element_id = element_id or self.selected
+        return next((e for e in self.current["elements"] if e["id"] == element_id), None)
+
+    def select(self, element_id):
+        self.selected = element_id if self.element(element_id) else None
+        self.redraw()
+        self._show_props()
+
+    def add_element(self, kind):
+        overlay = self._editable()
+        _left, _top, _width, height = input_overlays.bounds(overlay)
+        element = input_overlays.new_element(kind, overlay, 0.0, snap(height + 0.12) if overlay["elements"] else 0.0)
+        overlay["elements"].append(element)
+        self._view = None
+        self.select(element["id"])
+        return element
+
+    def duplicate_element(self):
+        if not self.element():
+            return None
+        overlay = self._editable()
+        source = self.element()
+        element = copy.deepcopy(source)
+        taken = {e["id"] for e in overlay["elements"]}
+        base, n = source["id"], 2
+        while f"{base}-{n}" in taken:
+            n += 1
+        element.update(id=f"{base}-{n}", x=snap(source["x"] + 0.25), y=snap(source["y"] + 0.25))
+        overlay["elements"].append(element)
+        self._view = None
+        self.select(element["id"])
+        return element
+
+    def delete_element(self):
+        if not self.element():
+            return
+        overlay = self._editable()
+        overlay["elements"] = [e for e in overlay["elements"] if e["id"] != self.selected]
+        self._view = None
+        self.select(None)
+
+    def nudge(self, dx, dy):
+        if not self.element():
+            return
+        element = self._editable() and self.element()
+        element["x"] = max(0.0, round(element["x"] + dx, 3))
+        element["y"] = max(0.0, round(element["y"] + dy, 3))
+        self._view = None
+        self.redraw()
+        self._show_props()
+
+    def set_property(self, key, value):
+        element = self.element()
+        if not element or element.get(key) == value:
+            return
+        element = self._editable() and self.element()
+        element[key] = value
+        if key == "kind":
+            if value == "label":
+                element["inputs"] = []
+            if value == "stick" and element["shape"] == "rounded":
+                element["shape"] = "circle"
+        self._view = None
+        self.redraw()
+        if key != "label":
+            self._show_props()
+
+    def set_inputs(self, names):
+        inputs = []
+        for name in names:
+            if input_overlays.valid_input(name) and name not in inputs:
+                inputs.append(name)
+        self.set_property("inputs", inputs[:input_overlays.MAX_INPUTS])
+
+    def parse_inputs(self, text):
+        """"W, Space, pad:A" -> (inputs, the words that aren't one)."""
+        inputs, bad = [], []
+        for word in (w.strip() for w in text.replace(";", ",").split(",")):
+            if not word:
+                continue
+            (inputs if input_overlays.valid_input(word) else bad).append(word)
+        return inputs, bad
+
+    def _on_inputs_typed(self):
+        if not self.element():
+            return
+        inputs, bad = self.parse_inputs(self.prop_vars["inputs"].get())
+        if bad:
+            self.set_status(f"Not an input: {', '.join(bad)} - a key (W, Space, Mouse1...) or pad:A, pad:RT, "
+                            "pad:LX-...", error=True)
+            return
+        self.set_inputs(inputs)
+        self.set_status(None)
+
+    def _on_add_input(self):
+        name = self._input_choices.get(self.prop_vars["add_input"].get())
+        self.prop_vars["add_input"].set("")
+        element = self.element()
+        if name and element and element["kind"] != "label":
+            self.set_inputs(element["inputs"] + [name])
+
+    def _set_from_combo(self, key, labels):
+        value = next((k for k, v in labels.items() if v == self.prop_vars[key].get()), None)
+        if value:
+            self.set_property(key, value)
+
+    def _on_stick(self):
+        axes = next((list(k) for k, v in STICK_LABELS.items() if v == self.prop_vars["stick"].get()), None)
+        if axes:
+            self.set_property("axes", axes)
+
+    def _on_number(self, key):
+        element = self.element()
+        if not element:
+            return
+        try:
+            value = float(self.prop_vars[key].get())
+        except ValueError:
+            self._show_props()
+            return
+        low = input_overlays.MIN_SIZE if key in ("w", "h") else 0.0
+        self.set_property(key, round(min(input_overlays.MAX_UNITS, max(low, value)), 3))
+
+    def _on_font_size(self):
+        element = self.element()
+        if not element:
+            return
+        text = self.prop_vars["font_size"].get().strip()
+        try:
+            percent = float(text) if text else 0
+        except ValueError:
+            self._show_props()
+            return
+        self.set_property("font_size", round(min(4.0, max(0.1, percent / 100)), 3) if percent > 0 else None)
+
+    def _on_backing(self):
+        try:
+            value = round(min(100, max(0, float(self.backing_var.get()))) / 100, 3)
+        except ValueError:
+            return
+        if value != self.current["style"]["background_opacity"]:
+            self._editable()["style"]["background_opacity"] = value
+            self.redraw()
+
+    # --- images and colours -----------------------------------------------
+
+    def choose_image(self, key, path=None):
+        if not self.element():
+            return
+        if path is None:
+            path = self.dialogs.open_file("Choose an Image", [("Images", "*.png *.jpg *.jpeg *.gif *.webp"),
+                                                              ("All files", "*")])
+            if not path:
+                return
+        name = os.path.basename(path)
+        if os.path.splitext(name)[1].lower() not in input_overlays.IMAGE_TYPES:
+            self.dialogs.error("Choose an Image", "Pick a PNG, JPEG, GIF or WebP picture.")
+            return
+        try:
+            if os.path.getsize(path) > input_overlays.MAX_IMAGE_BYTES:
+                self.dialogs.error("Choose an Image", f"{name} is too big - "
+                                   f"{input_overlays.MAX_IMAGE_BYTES // (1024 * 1024)} MB at most.")
+                return
+            with open(path, "rb") as f:
+                raw = f.read()
+        except OSError as exc:
+            self.dialogs.error("Choose an Image", f"Couldn't read {name}: {exc.strerror or exc}")
+            return
+        overlay = self._editable()
+        safe = input_overlays.safe_image_name(name.replace(" ", "-")) or f"image{os.path.splitext(name)[1].lower()}"
+        url = input_overlays.data_url(raw, safe)
+        stem, ext = os.path.splitext(safe)
+        n = 2
+        while safe in overlay["images"] and overlay["images"][safe] != url:
+            safe, n = f"{stem}-{n}{ext}", n + 1
+        overlay["images"][safe] = url
+        self.set_image(key, safe)
+
+    def set_image(self, key, name):
+        if not self.element():
+            return
+        self.set_property(key, name)
+
+    def pick_style_color(self, key, label):
+        color = self.dialogs.color(self.current["style"][key], f"{label} - Input Overlay")
+        if color:
+            self._editable()["style"][key] = color.lower()
+            self.redraw()
+
+    def pick_element_color(self, key, label):
+        element = self.element()
+        if not element:
+            return
+        color = self.dialogs.color(element["colors"].get(key) or self.current["style"][key], f"{label} - {element['id']}")
+        if color:
+            colors = dict(element["colors"], **{key: color.lower()})
+            self.set_property("colors", colors)
+
+    def clear_element_colors(self):
+        if self.element() and self.element()["colors"]:
+            self.set_property("colors", {})
+
+    # --- the picture ------------------------------------------------------
+
+    def _fit(self):
+        """(unit, origin x, origin y): the whole overlay - from 0, 0 - fits."""
+        width, height = self._px(CANVAS_W), self._px(CANVAS_H)
+        style = self.current["style"]
+        elements = self.current["elements"]
+        right = max([e["x"] + e["w"] for e in elements] + [4.0])
+        bottom = max([e["y"] + e["h"] for e in elements] + [2.0])
+        margin = self._px(14)
+        unit = min((width - 2 * margin) / (right + 2 * style["padding"] + 0.5),
+                   (height - 2 * margin) / (bottom + 2 * style["padding"] + 0.5), self._px(MAX_UNIT))
+        unit = max(4, int(unit))
+        return unit, margin + round(unit * style["padding"]), margin + round(unit * style["padding"])
+
+    def redraw(self):
+        if self._drag is None or self._view is None:
+            self._view = self._fit()
+        unit, ox, oy = self._view
+        canvas = self.canvas
+        canvas.delete("all")
+        width, height = self._px(CANVAS_W), self._px(CANVAS_H)
+        for n in range(int((width - ox) / unit) + 2):
+            canvas.create_line(ox + n * unit, 0, ox + n * unit, height, fill=GRID)
+        for n in range(int((height - oy) / unit) + 2):
+            canvas.create_line(0, oy + n * unit, width, oy + n * unit, fill=GRID)
+        self._photo = None
+        try:
+            picture = self.render(unit)
+        except ImportError:  # no Pillow: outlines only
+            picture = None
+        if picture is not None:
+            from PIL import ImageTk
+
+            image, left, top = picture
+            self._photo = ImageTk.PhotoImage(image, master=canvas)
+            canvas.create_image(ox + left, oy + top, image=self._photo, anchor="nw")
+        for element in self.current["elements"]:
+            x0, y0 = ox + element["x"] * unit, oy + element["y"] * unit
+            x1, y1 = x0 + element["w"] * unit, y0 + element["h"] * unit
+            if element["id"] == self.selected:
+                canvas.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline=SELECTED, width=2, dash=(4, 2))
+                h = self._px(HANDLE)
+                canvas.create_rectangle(x1 - h / 2, y1 - h / 2, x1 + h / 2, y1 + h / 2, fill=SELECTED, outline="")
+            elif picture is None:
+                canvas.create_rectangle(x0, y0, x1, y1, outline="#888888")
+        if not self.current["elements"]:
+            canvas.create_text(width / 2, height / 2, fill="#bbbbbb",
+                               text="Empty - add a button, bar, stick or label below.")
+
+    def render(self, unit):
+        """(picture, left, top): the overlay as exports draw it, at this unit,
+        and where its top left element's corner is from the origin."""
+        overlay = self.current
+        if not overlay["elements"]:
+            return None
+        box_layout = key_overlay.layout(overlay)
+        left, top, _w, _h = input_overlays.bounds(overlay)
+        settings = {"opacity": self._opacity()}
+        picture = key_overlay.draw(box_layout, pressed_state() if self.pressed_var.get() else IDLE, settings, unit,
+                                   key_overlay.Images(overlay))
+        pad = round(unit * overlay["style"]["padding"])
+        return picture, round(left * unit) - pad, round(top * unit) - pad
+
+    def _opacity(self):
+        try:
+            return min(1.0, max(0.1, int(self.opacity_var.get()) / 100))
+        except ValueError:
+            return self.settings["opacity"]
+
+    def _at(self, x, y):
+        """(element id, on its resize square) at canvas point x, y - the top one."""
+        unit, ox, oy = self._view or self._fit()
+        h = self._px(HANDLE)
+        selected = self.element()
+        if selected:
+            x1, y1 = ox + (selected["x"] + selected["w"]) * unit, oy + (selected["y"] + selected["h"]) * unit
+            if abs(x - x1) <= h and abs(y - y1) <= h:
+                return selected["id"], True
+        for element in reversed(self.current["elements"]):
+            x0, y0 = ox + element["x"] * unit, oy + element["y"] * unit
+            if x0 <= x <= x0 + element["w"] * unit and y0 <= y <= y0 + element["h"] * unit:
+                return element["id"], False
+        return None, False
+
+    def _press(self, event):
+        self.canvas.focus_set()
+        found, resize = self._at(event.x, event.y)
+        if found != self.selected:
+            self.select(found)
+        element = self.element()
+        if element:
+            self._drag = {"x": event.x, "y": event.y, "resize": resize, "moved": False,
+                          "start": (element["x"], element["y"], element["w"], element["h"])}
+
+    def _motion(self, event):
+        if not self._drag or not self.element():
+            return
+        drag = self._drag
+        unit = self._view[0]
+        dx, dy = (event.x - drag["x"]) / unit, (event.y - drag["y"]) / unit
+        if not drag["moved"]:
+            if abs(event.x - drag["x"]) < 3 and abs(event.y - drag["y"]) < 3:
+                return
+            drag["moved"] = True
+            self._editable()
+        free = bool(event.state & 0x0008)  # Alt: no snapping
+        x, y, w, h = drag["start"]
+        element = self.element()
+        if drag["resize"]:
+            element["w"] = max(input_overlays.MIN_SIZE, snap(w + dx, free))
+            element["h"] = max(input_overlays.MIN_SIZE, snap(h + dy, free))
+        else:
+            element["x"] = max(0.0, snap(x + dx, free))
+            element["y"] = max(0.0, snap(y + dy, free))
+        self.redraw()
+
+    def _release(self, _event):
+        moved = self._drag and self._drag["moved"]
+        self._drag = None
+        if moved:
+            self._view = None
+            self.redraw()
+            self._show_props()
+
+    def move_to(self, x, y):
+        """The chosen element's top left at x, y (units) - as a drag ends."""
+        element = self.element()
+        if element:
+            self._editable()
+            element = self.element()
+            element["x"], element["y"] = max(0.0, snap(x)), max(0.0, snap(y))
+            self._view = None
+            self.redraw()
+            self._show_props()
+
+    def resize_to(self, w, h):
+        element = self.element()
+        if element:
+            self._editable()
+            element = self.element()
+            element["w"] = max(input_overlays.MIN_SIZE, snap(w))
+            element["h"] = max(input_overlays.MIN_SIZE, snap(h))
+            self._view = None
+            self.redraw()
+            self._show_props()
+
+    # --- the selected element's settings ------------------------------------
+
+    def _show_props(self):
+        element = self.element()
+        state = "normal" if element else "disabled"
+        for widget in self.prop_widgets:
+            for child in [widget, *widget.winfo_children()]:
+                try:
+                    if isinstance(child, ttk.Combobox):
+                        child.config(state="readonly" if element else "disabled")
+                    elif not isinstance(child, (tk.Label, tk.Frame)):
+                        child.config(state=state)
+                except tk.TclError:
+                    pass
+        for button in (self.duplicate_button, self.remove_button):
+            button.config(state=state)
+        if not element:
+            self.props_title.config(text="Click an element to change it")
+            for var in self.prop_vars.values():
+                var.set("")
+            for label in self.image_labels.values():
+                label.config(text="-")
+            return
+        self.props_title.config(text=f"{KIND_LABELS[element['kind']]} \"{element['id']}\"")
+        v = self.prop_vars
+        v["kind"].set(KIND_LABELS[element["kind"]])
+        v["shape"].set(SHAPE_LABELS[element["shape"]])
+        if self.focus_get() is not self._label_entry():
+            v["label"].set(element["label"])
+        v["inputs"].set(", ".join(element["inputs"]))
+        for key in ("x", "y", "w", "h"):
+            v[key].set(f"{element[key]:.2f}")
+        v["direction"].set(DIRECTION_LABELS[element["direction"]])
+        v["stick"].set(STICK_LABELS[tuple(element["axes"])])
+        v["font_size"].set("" if element["font_size"] is None else str(round(element["font_size"] * 100)))
+        self.direction_combo.config(state="readonly" if element["kind"] == "bar" else "disabled")
+        self.stick_combo.config(state="readonly" if element["kind"] == "stick" else "disabled")
+        for key, label in self.image_labels.items():
+            label.config(text=(element[key] or "-")[:10])
+
+    def _label_entry(self):
+        return next((w for w in self.prop_widgets if isinstance(w, tk.Entry)
+                     and str(w.cget("textvariable")) == str(self.prop_vars["label"])), None)
+
+    # --- state ------------------------------------------------------------
+
+    def set_status(self, text, error=False):
+        if text is None:
+            overlay = self.current
+            keys = input_overlays.overlay_keys(overlay)
+            text = (f"{len(overlay['elements'])} element{'s' if len(overlay['elements']) != 1 else ''}"
+                    + (f"; keys: {', '.join(keys[:12])}{'...' if len(keys) > 12 else ''}" if keys else "")
+                    + ("; uses a controller" if input_overlays.overlay_uses_pad(overlay) else "")
+                    + (" - a preset: changing it makes your own copy." if self.is_preset() else "."))
+        self.status_label.config(text=text, foreground="#e06060" if error else self._status_color)
+
+    def value(self):
+        """{"overlay", "position", "scale", "opacity"} for run_config["input_overlay"].
+        Raises ValueError for what can't be saved."""
+        for name, var, low, high in (("Size", self.scale_var, 25, 400), ("Opacity", self.opacity_var, 10, 100)):
+            try:
+                number = int(var.get())
+            except ValueError:
+                number = None
+            if number is None or not low <= number <= high:
+                raise ValueError(f"{name} has to be {low}-{high}%.")
+        return {"overlay": self.current_id,
+                "position": next(k for k, v in POSITION_LABELS.items() if v == self.position_var.get()),
+                "scale": int(self.scale_var.get()) / 100, "opacity": int(self.opacity_var.get()) / 100}
+
+    def save_files(self):
+        """Writes the user's overlays changed here and removes the deleted.
+        Raises OSError / OverlayError."""
+        for overlay_id in sorted(self.deleted):
+            input_overlays.delete_user_overlay(overlay_id, self.user_dir)
+        for overlay_id in sorted(self.changed):
+            input_overlays.save_user_overlay(overlay_id, self.overlays[overlay_id], self.user_dir)
+        self.deleted.clear()
+        self.changed.clear()
