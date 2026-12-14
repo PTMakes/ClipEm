@@ -400,6 +400,35 @@ def test_stream_watch_reports_only_a_currently_dead_stream(tmp_path):
     assert watch.dead_stream() == "unconnected"
     log_file.write_text(LOG_START + LOG_DIED + LOG_TORN_DOWN + LOG_RESTARTED)
     assert watch.dead_stream() is None
+    log_file.write_text(LOG_START + LOG_DIED + LOG_TORN_DOWN + LOG_RESTARTED + LOG_PAUSED)
+    assert watch.dead_stream() == "paused"
+
+
+LOG_PAUSED = '02:31:23.526: [pipewire] Stream 0x5572bc245a20 state: "paused" (error: none)\n'
+
+
+def test_a_stream_left_paused_opens_the_picker_after_a_longer_settle(tmp_path):
+    """KWin can drop its screencast with no error: OBS's stream stays "paused"
+    on its last frame, and nothing tells where the mouse is any more."""
+    log_file = tmp_path / "obs.txt"
+    log_file.write_text(LOG_START + LOG_PAUSED)
+    notifications = []
+    clock = Clock()
+    mon = stuck_screen.StuckScreenMonitor(
+        notifications.append, pipewire_watch=stuck_screen.PipeWireStreamWatch(str(tmp_path)),
+        clock=clock, is_locked=lambda: False)
+    client = FakeClient(scene_items=[
+        {"inputKind": PIPEWIRE, "sourceName": "Screen Capture (PipeWire)", "sceneItemId": 2,
+         "sceneItemEnabled": True},
+    ])
+    mon.tick(client, lambda: True, lambda: False)
+    clock.now += stuck_screen.PIPEWIRE_SETTLE_SECONDS
+    mon.tick(client, lambda: True, lambda: False)  # a pause this short can be a stream starting
+    assert reload_requests(client) == []
+    clock.now += stuck_screen.PIPEWIRE_PAUSED_SETTLE_SECONDS
+    mon.tick(client, lambda: True, lambda: False)
+    assert len(reload_requests(client)) == 1
+    assert len(notifications) == 1 and "Pick your screen" in notifications[0]
 
 
 def reload_requests(client):

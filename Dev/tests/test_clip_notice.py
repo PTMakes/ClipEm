@@ -220,10 +220,16 @@ def test_the_window_stays_on_its_monitor_and_the_preview_fits(window):
     notice = window()
     notice._area = (2560, 0, 4480, 1152)  # a 1920x1200 monitor right of a 2560 one, less the taskbar
     notice._placed = None
-    notice.place()
+    # What place() asks for: a withdrawn window's geometry() on Windows reports
+    # its live size, which lags behind until Tk's next idle pass.
+    asked = []
+    notice.root.geometry = asked.append
+    try:
+        notice.place()
+    finally:
+        del notice.root.geometry
     width, height = notice.px(clip_notice.WIDTH), notice.root.winfo_reqheight()
-    assert notice.root.geometry() in (f"{width}x{height}+{4480 - width - 16}+{1152 - height - 16}",
-                                      f"1x1+{4480 - width - 16}+{1152 - height - 16}")
+    assert asked == [f"{width}x{height}+{4480 - width - 16}+{1152 - height - 16}"]
     if notice.preview is not None:
         notice._area = (0, 0, 1920, 400)  # a short monitor: the preview shrinks, never under 60
         room = notice.preview_room()

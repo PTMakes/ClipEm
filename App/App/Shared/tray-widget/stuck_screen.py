@@ -23,7 +23,7 @@ notifies.
 PipeWire (Linux) is different: re-applying its settings only toggles the
 cursor, and once its stream has died - e.g. the display was disconnected -
 only a new portal session brings it back. So OBS's own log is watched for
-the stream going into "error" (see PipeWireStreamWatch), and then the
+the stream going into "error", or staying "paused" (see PipeWireStreamWatch), and then the
 source's own "Select Monitor" button is pressed PIPEWIRE_SETTLE_SECONDS
 later (rather than after STUCK_CHECKS frames) - a display waking from sleep
 or reconnecting takes a few seconds to come back, and a picker opened before
@@ -95,8 +95,14 @@ PIPEWIRE_SETTLE_SECONDS = 8
 PIPEWIRE_NO_PICTURE_SETTLE_SECONDS = 30
 # Stream states (pipewire's pw_stream_state_as_string) that mean no picture
 # is coming: "error" when it died, "unconnected" after the old stream is
-# torn down and no screen has been picked for a new one yet.
-PIPEWIRE_DEAD_STATES = (b"error", b"unconnected")
+# torn down and no screen has been picked for a new one yet, and "paused" when
+# the compositor's side went away without an error (KWin can drop its
+# screencast and leave OBS's stream paused for good, still showing the last
+# frame).
+PIPEWIRE_DEAD_STATES = (b"error", b"unconnected", b"paused")
+# A stream also passes through "paused" for a moment when it starts or dies,
+# so that one only counts once it has lasted this long.
+PIPEWIRE_PAUSED_SETTLE_SECONDS = 30
 
 CHECK_INTERVAL_SECONDS = 10
 STUCK_CHECKS = 5  # identical frames in a row before recovering the capture
@@ -450,7 +456,7 @@ class StuckScreenMonitor:
 
         if capture is not None and capture.kind in PIPEWIRE_INPUT_KINDS:
             dead = self._pipewire_watch.dead_stream()
-            settle = PIPEWIRE_SETTLE_SECONDS
+            settle = PIPEWIRE_PAUSED_SETTLE_SECONDS if dead == "paused" else PIPEWIRE_SETTLE_SECONDS
             if dead is None and self._has_no_picture(client, capture):
                 dead, settle = "no picture", PIPEWIRE_NO_PICTURE_SETTLE_SECONDS
             if dead is None:
