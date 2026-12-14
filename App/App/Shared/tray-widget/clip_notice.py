@@ -1,9 +1,9 @@
 """The clip-saved window: a small always-on-top window in the corner of the
 screen when a clip is saved (the tray widget starts one per save - see
 tray_widget.ClipNotices), in ClipEm's theme. It shows the clip's name (click
-to rename it) and game (pick another from the apps the tray saw, or type
-one), and has Copy (the clip onto the clipboard, ready to paste into
-Discord), Copy Last N Seconds (its smaller copy, when Settings makes one),
+to rename it) with ▾ beside it, to put another game in the name (from the
+apps the tray saw and earlier clips), and has Copy (the clip onto the
+clipboard, ready to paste into Discord), Copy Last N Seconds (its smaller copy, when Settings makes one),
 Edit Now and Delete - which asks first, in the window itself, at its bottom
 left.
 
@@ -12,13 +12,13 @@ script) after OBS saves it, so until that's done (clip_claim.status) the
 buttons wait: Copy once it has its name, the rest once it's finished.
 
 The window closes by itself after Settings' number of seconds once the clip
-is ready, not while the mouse is over it or something is being typed or
-confirmed. On Linux a Copy can leave the clipboard to Tk (file_clipboard.py),
+is ready - unless the mouse goes over it or it's clicked: then it stays until
+its ✕ (or Edit Now, or Delete). On Linux a Copy can leave the clipboard to Tk (file_clipboard.py),
 which only holds it while this runs - then the window goes, but the process
 stays until another app takes the clipboard over (or for COPY_HOLD_SECONDS).
 
-At the top, the clip itself plays - muted, on a loop, the countdown paused
-once it's used (notice_player.py).
+At the top, the clip's first frame with a play button over it: clicked, it
+plays muted, on a loop (notice_player.py).
 
 Talks to the tray over its stdin/stdout: it prints "edit <path>" for Edit
 Now (the tray opens it in the editor the user chose), and reads "replace" -
@@ -52,7 +52,7 @@ import clip_claim  # noqa: E402 - Scripts/clip_claim.py
 import clip_naming  # noqa: E402 - Scripts/clip_naming.py
 import file_clipboard  # noqa: E402
 
-DEFAULT_SECONDS = 10
+DEFAULT_SECONDS = 5
 MIN_SECONDS, MAX_SECONDS = 3, 120
 POLL_MS = 400
 # No word from a finisher by then (neither the tray nor the OBS script is
@@ -63,6 +63,7 @@ COPY_HOLD_SECONDS = 10 * 60
 DELETED_CLOSE_MS = 1500
 WIDTH = 400  # 96 DPI pixels
 MAX_APPS = 30
+GAME_LIST_ROWS = 8
 
 WAITING, NAMED, READY, GONE = "waiting", "named", "ready", "gone"
 
@@ -224,7 +225,9 @@ class NoticeWindow:
         self.log = log or (lambda message: None)
         self.small_seconds = small_copy_seconds()
         self.left_ms = seconds * 1000
-        self.hovered = False
+        self.touched = False  # the mouse went over it, or it was clicked: it stays
+        self.hidden = False  # closed, but holding the clipboard
+        self.game_list = None  # the open game list (a Frame over the window)
         self.busy = False  # renaming, copying, deleting
         self.confirming = False
         self.editing = False
@@ -267,32 +270,22 @@ class NoticeWindow:
 
             self.preview = notice_player.Preview(body, px, theme, px(WIDTH - 28), None, on_use=self._used_preview)
 
-        # The name: a label, an entry when clicked.
+        # The name: a label, an entry when clicked - and ▾ beside it, the list
+        # of games to put in the name's game part.
         self.name_row = tk.Frame(body, bg=theme.PANEL)
         self.name_row.pack(fill="x", pady=(px(4), 0))
+        self.game_button = tk.Button(self.name_row, text="▾", width=2, command=self.toggle_games)
+        self.game_button.pack(side="right", padx=(px(4), 0))
         self.name_label = tk.Label(self.name_row, bg=theme.PANEL, fg=theme.TEXT, font=("", 11, "bold"), anchor="w",
-                                   cursor="xterm", wraplength=px(WIDTH - 40), justify="left")
-        self.name_label.pack(fill="x")
+                                   cursor="xterm", wraplength=px(WIDTH - 72), justify="left")
+        self.name_label.pack(side="left", fill="x", expand=True)
         self.name_label.bind("<Button-1>", lambda _e: self.start_rename())
         self.name_var = tk.StringVar()
         self.name_entry = tk.Entry(self.name_row, textvariable=self.name_var, font=("", 11, "bold"))
         self.name_entry.bind("<Return>", lambda _e: self.finish_rename(True))
         self.name_entry.bind("<Escape>", lambda _e: self.finish_rename(False))
-        self.name_entry.bind("<FocusOut>", lambda _e: self.finish_rename(True))
-
-        # The game: what's typed, or picked from the list.
-        game_row = tk.Frame(body, bg=theme.PANEL)
-        game_row.pack(fill="x", pady=(px(6), 0))
-        tk.Label(game_row, text="Game", bg=theme.PANEL, fg=theme.MUTED).pack(side="left")
-        self.game_var = tk.StringVar()
-        self.game_entry = tk.Entry(game_row, textvariable=self.game_var, width=24)
-        self.game_entry.pack(side="left", padx=(px(6), 0), fill="x", expand=True)
-        self.game_entry.bind("<Button-1>", lambda _e: self._allow_typing(True), add="+")
-        self.game_entry.bind("<Return>", lambda _e: self.apply_game(self.game_var.get()))
-        self.game_entry.bind("<Escape>", lambda _e: self._reset_game())
-        self.game_menu = tk.Menu(root, tearoff=False)
-        self.game_button = tk.Button(game_row, text="▾", width=2, command=self.show_games)
-        self.game_button.pack(side="left", padx=(px(2), 0))
+        # Not while the game list has the keyboard: its pick goes into what's typed.
+        self.name_entry.bind("<FocusOut>", lambda _e: self.game_list is None and self.finish_rename(True))
 
         self.message = tk.Label(body, bg=theme.PANEL, fg=theme.MUTED, anchor="w", justify="left",
                                 wraplength=px(WIDTH - 30))
@@ -334,9 +327,10 @@ class NoticeWindow:
         self.bar = tk.Canvas(body, height=px(3), bg=theme.PANEL, highlightthickness=0)
         self.bar.pack(fill="x", pady=(px(10), 0))
 
-        for widget in (root,):
-            widget.bind("<Enter>", lambda _e: self._hover(True), add="+")
-            widget.bind("<Leave>", lambda _e: self._hover(False), add="+")
+        root.bind("<Enter>", lambda _e: self._touch(), add="+")
+        root.bind("<ButtonPress>", self._on_click, add="+")
+        root.bind("<Escape>", lambda _e: self.close_games(), add="+")
+        root.bind("<FocusOut>", lambda _e: root.after_idle(self._focus_left), add="+")
         self.refresh()
 
     def area(self):
@@ -450,12 +444,12 @@ class NoticeWindow:
         ready = stage == READY and not self.busy
         named = stage in (NAMED, READY) and not self.busy
         self.name_label.config(text=self.stem())
-        if not self.editing and self.root.focus_get() is not self.game_entry:
-            self.game_var.set(self.game())
-        has_game = bool(clip_naming.load()["app"])
-        state = "normal" if ready and has_game else "disabled"
-        self.game_entry.config(state=state)
-        self.game_button.config(state=state)
+        has_game = bool(clip_naming.load()["app"])  # names have a game part
+        if has_game and not self.game_button.winfo_manager():
+            self.game_button.pack(side="right", padx=(self.px(4), 0), before=self.name_label)
+        elif not has_game and self.game_button.winfo_manager():
+            self.game_button.pack_forget()
+        self.game_button.config(state="normal" if ready else "disabled")
         self.name_label.config(cursor="xterm" if ready else "arrow")
         self.copy_button.config(state="normal" if named and os.path.isfile(self.clip.path) else "disabled")
         if self.short_button is not None:
@@ -481,19 +475,38 @@ class NoticeWindow:
         self.message.config(text=text, fg=self.theme.ERROR if error else self.theme.MUTED)
 
     def paused(self):
-        return (self.hovered or self.busy or self.confirming or self.editing or self.preview_used
+        return (self.touched or self.busy or self.confirming or self.editing or self.preview_used
                 or self.clip.stage != READY)
 
-    def _hover(self, inside):
-        # <Leave> also fires going into a child widget: check where the mouse is.
-        if not inside:
-            x, y = self.root.winfo_pointerxy()
-            inside = self.root.winfo_containing(x, y) is not None
-        self.hovered = inside
+    def _touch(self):
+        if not self.touched:
+            self.touched = True
+            self._draw_bar()
+
+    def _on_click(self, event):
+        self._touch()
+        if self.game_list is not None and not self._in_game_list(event.widget):
+            self.close_games()
+            if self._renaming():
+                if event.widget is self.name_entry:
+                    self.name_entry.focus_set()
+                else:
+                    self.finish_rename(True)  # as a click away from the name does
+
+    def _focus_left(self):
+        """Another app was clicked: the game list goes."""
+        try:
+            focused = self.root.focus_get()
+        except (KeyError, self.tk.TclError):
+            focused = None
+        if focused is None:
+            self.close_games()
 
     def _draw_bar(self):
         bar = self.bar
         bar.delete("all")
+        if self.touched:  # no countdown any more
+            return
         width = max(1, bar.winfo_width())
         fraction = 1.0 if self.clip.stage != READY else max(0.0, self.left_ms / (self.seconds * 1000))
         bar.create_rectangle(0, 0, width * fraction, self.px(3), fill=self.theme.ACCENT, width=0)
@@ -505,7 +518,7 @@ class NoticeWindow:
         elapsed = (now - self._last_tick) * 1000
         self._last_tick = now
         self._take_commands()
-        if self.keep_alive_until is not None:  # hidden, holding the clipboard
+        if self.hidden:  # holding the clipboard
             if not file_clipboard.owns_clipboard(self.root) or now > self.keep_alive_until:
                 self._exit()
                 return
@@ -537,10 +550,12 @@ class NoticeWindow:
         module notes)."""
         if self.closed:
             return
+        self.close_games()
         if self.keep_alive_until is not None and file_clipboard.owns_clipboard(self.root):
             if self.preview is not None:
                 self.preview.close()
             self.root.withdraw()
+            self.hidden = True
             return
         self._exit()
 
@@ -601,7 +616,7 @@ class NoticeWindow:
         self._allow_typing(True)
         self.name_label.pack_forget()
         self.name_var.set(self.stem())
-        self.name_entry.pack(fill="x")
+        self.name_entry.pack(side="left", fill="x", expand=True)
         self.name_entry.focus_set()
         self.name_entry.select_range(0, "end")
         self.name_entry.icursor("end")
@@ -611,7 +626,7 @@ class NoticeWindow:
             return
         typed = self.name_var.get().strip()
         self.name_entry.pack_forget()
-        self.name_label.pack(fill="x")
+        self.name_label.pack(side="left", fill="x", expand=True)
         self._allow_typing(False)
         if save and typed and typed != self.stem():
             self.rename_to(typed)
@@ -639,41 +654,118 @@ class NoticeWindow:
 
         self._in_background(work, done)
 
+    def toggle_games(self):
+        if self.game_list is not None:
+            self.close_games()
+        else:
+            self.show_games()
+
     def show_games(self):
-        menu = self.game_menu
-        menu.delete(0, "end")
+        """The game list, drawn over the window under (or, without the room,
+        over) the name - a part of this window, not a menu of its own:
+        a popup menu needs a pointer grab to close when clicked away from,
+        and that leaves the window unclickable where grabs don't work
+        (XWayland). It closes on Escape, a click anywhere else, or another
+        app taking the focus."""
         import clip_browser
 
+        tk, px, theme = self.tk, self.px, self.theme
+        self.close_games()
         try:
             names = [c["name"] for c in clip_browser.list_clips(self.clip.folder)]
         except OSError:
             names = []
-        choices = game_choices(self.game(), self.tray_apps, history_apps(self.clip.folder, names))
-        menu.add_command(label="No game", command=lambda: self.apply_game(""))
-        if choices:
-            menu.add_separator()
+        choices = ["", *game_choices(self.game(), self.tray_apps, history_apps(self.clip.folder, names))]
+        self._game_choices = choices
+        frame = self.game_list = tk.Frame(self.root, bg=theme.LINE, borderwidth=0, highlightthickness=0)
+        rows = min(len(choices), GAME_LIST_ROWS)
+        listbox = self.game_listbox = tk.Listbox(
+            frame, height=rows, activestyle="none", exportselection=False, borderwidth=0, highlightthickness=0,
+            bg=theme.PANEL, fg=theme.TEXT, selectbackground=theme.ACCENT, selectforeground="#ffffff")
         for app in choices:
-            menu.add_command(label=app, command=lambda a=app: self.apply_game(a))
-        x = self.game_entry.winfo_rootx()
-        y = self.game_entry.winfo_rooty() + self.game_entry.winfo_height()
-        try:
-            menu.tk_popup(x, y)
-        finally:
-            menu.grab_release()
+            listbox.insert("end", app or "No game")
+        listbox.pack(side="left", fill="both", expand=True, padx=1, pady=1)
+        if len(choices) > rows:
+            bar = tk.Scrollbar(frame, orient="vertical", command=listbox.yview)
+            listbox.config(yscrollcommand=bar.set)
+            bar.pack(side="right", fill="y")
+        current = self.game().lower()
+        index = next((i for i, app in enumerate(choices) if app.lower() == current), 0)
+        listbox.selection_set(index)
+        listbox.activate(index)
+        listbox.see(index)
+        listbox.bind("<Motion>", lambda e: self._hover_game(listbox.nearest(e.y)))
+        listbox.bind("<ButtonRelease-1>", lambda e: self._pick_game(listbox.nearest(e.y)))
+        listbox.bind("<Return>", lambda _e: self._pick_game(listbox.index("active")))
+        listbox.bind("<Escape>", lambda _e: self.close_games())
 
-    def _reset_game(self):
-        self.game_var.set(self.game())
-        self._allow_typing(False)
+        self.root.update_idletasks()
+        row = self.name_row
+        width = row.winfo_width()
+        height = listbox.winfo_reqheight() + 2
+        above = row.winfo_rooty() - self.root.winfo_rooty()
+        below = self.root.winfo_height() - above - row.winfo_height()
+        if height <= below or below >= above:
+            frame.place(in_=row, x=0, rely=1.0, y=px(1), width=width, height=min(height, below))
+        else:
+            frame.place(in_=row, x=0, rely=0.0, y=-px(1), anchor="sw", width=width, height=min(height, above))
+        frame.lift()
+        self._allow_typing(True)  # Escape and the arrow keys need the keyboard
+        listbox.focus_set()
+
+    def _in_game_list(self, widget):
+        while widget is not None:
+            if widget in (self.game_list, self.game_button):
+                return True
+            widget = getattr(widget, "master", None)
+        return False
+
+    def _hover_game(self, index):
+        listbox = self.game_listbox
+        listbox.selection_clear(0, "end")
+        listbox.selection_set(index)
+        listbox.activate(index)
+
+    def _pick_game(self, index):
+        choices = getattr(self, "_game_choices", [])
+        if not 0 <= index < len(choices):
+            return
+        self.close_games()
+        if self._renaming():
+            self._game_into_typed_name(choices[index])
+        else:
+            self.apply_game(choices[index])
+
+    def _renaming(self):
+        return self.name_entry.winfo_manager() == "pack"
+
+    def _game_into_typed_name(self, app):
+        """Being renamed: the game goes into what's typed, still to be saved."""
+        typed = self.name_var.get().strip() or self.stem()
+        stem = clip_naming.with_app(typed + os.path.splitext(self.clip.name)[1], app)
+        if stem:
+            self.name_var.set(stem)
+        else:
+            self.say("This name has no game part to change (Settings > Clip Names).", error=True)
+        self.name_entry.icursor("end")
+
+    def close_games(self):
+        """Closes the game list - back to the name being typed, if it is."""
+        if self.game_list is None:
+            return
+        self.game_list.destroy()
+        self.game_list = None
+        if self._renaming():
+            self.name_entry.focus_set()
+        else:
+            self._allow_typing(False)
 
     def apply_game(self, app):
-        self._allow_typing(False)
-        self.game_var.set(clip_naming.app_name(app))
         if clip_naming.app_name(app) == self.game():
             return
         stem = clip_naming.with_app(self.clip.name, app)
         if not stem:
             self.say("This clip's name has no game part to change (Settings > Clip Names).", error=True)
-            self.game_var.set(self.game())
             return
         self.rename_to(stem)
 

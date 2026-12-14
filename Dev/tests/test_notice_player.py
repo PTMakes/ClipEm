@@ -150,9 +150,21 @@ def _run(root, seconds):
         time.sleep(0.005)
 
 
-def test_it_plays_muted_from_the_start_and_loops(preview):
+def test_it_waits_on_the_first_frame_with_a_play_button(preview):
     preview.load("/c.mkv", {"width": 1920, "height": 1080, "duration": 4.0})
-    assert preview.size == (160, 90) and preview.playing and preview.muted
+    _run(preview.root, 0.2)
+    assert not preview.playing and preview.frames is None  # one frame shown, the file let go of
+    assert preview.picture.cget("text") == "▶" and preview.play_button.cget("text") == "▶"
+    assert not preview.used  # just showing it isn't using it
+
+
+def test_clicking_the_picture_plays_it_muted_and_it_loops(preview):
+    preview.load("/c.mkv", {"width": 1920, "height": 1080, "duration": 4.0})
+    _run(preview.root, 0.1)
+    preview.toggle_play(by_user=True)  # what a click on the picture does
+    assert preview.playing and preview.muted and preview.picture.cget("text") == ""
+    assert preview.used
+    _FakeFrames.made = _FakeFrames.made[-1:]
     _run(preview.root, 0.4)
     assert len(_FakeFrames.made) >= 2 and _FakeFrames.made[1].args[1] == 0.0  # round again from the start
     assert _FakeFrames.made[0].stopped
@@ -310,3 +322,33 @@ def test_a_clip_ffmpeg_cant_read_gets_no_preview(window, monkeypatch):
     window._load_preview()
     _settle(window)
     assert window.loaded == [] and window._preview_state == "none" and not window.preview.frame.winfo_manager()
+
+
+def test_a_click_on_the_scrub_bar_jumps_to_that_spot(preview):
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    preview.pack(fill="x")
+    preview.root.deiconify()
+    preview.root.geometry("400x200")
+    _run(preview.root, 0.1)
+    width = preview.scrub.winfo_width()
+    x = int(width * 0.75)
+    expected = float(preview.scrub.tk.call(preview.scrub._w, "get", x, 5))
+    assert 6.0 < expected < 9.0  # well past one step from the start
+    preview.scrub.event_generate("<ButtonPress-1>", x=x, y=5)
+    preview.scrub.event_generate("<ButtonRelease-1>", x=x, y=5)
+    assert preview.scrub_var.get() == pytest.approx(expected, abs=0.02)
+    assert _FakeFrames.made[-1].args[1] == pytest.approx(expected, abs=0.02)  # the frame there
+    assert preview.poster  # was paused: stays paused there
+
+
+def test_seeking_while_playing_carries_on_playing(preview):
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    preview.toggle_play(by_user=True)
+    preview.pack(fill="x")
+    preview.root.deiconify()
+    preview.root.geometry("400x200")
+    _run(preview.root, 0.1)
+    x = int(preview.scrub.winfo_width() * 0.5)
+    preview.scrub.event_generate("<ButtonPress-1>", x=x, y=5)
+    preview.scrub.event_generate("<ButtonRelease-1>", x=x, y=5)
+    assert preview.playing and not preview.poster

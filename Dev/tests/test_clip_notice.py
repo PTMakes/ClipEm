@@ -154,8 +154,72 @@ def test_the_countdown_waits_for_the_clip_and_the_mouse(window):
     notice.statuses[0] = dict(notice.statuses[0], stage=clip_claim.DONE)
     notice.clip.poll()
     assert not notice.paused()
-    notice.hovered = True
+    notice._touch()  # the mouse went over it: it stays, even once the mouse has gone
     assert notice.paused()
+
+
+def test_it_closes_by_itself(window):
+    notice = window()
+    notice.statuses[0] = dict(notice.statuses[0], stage=clip_claim.DONE)
+    notice.clip.poll()
+    notice.left_ms = 1
+    notice._last_tick -= 1
+    notice._tick()
+    assert notice.closed
+
+
+def test_once_touched_it_stays(window):
+    touched = window()
+    touched.statuses[0] = dict(touched.statuses[0], stage=clip_claim.DONE)
+    touched.clip.poll()
+    touched._on_click(type("Event", (), {"widget": touched.copy_button})())
+    touched.left_ms = 1
+    touched._last_tick -= 1
+    touched._tick()
+    assert not touched.closed
+
+
+def test_holding_the_clipboard_doesnt_stop_the_countdown_while_shown(window):
+    notice = window()
+    notice.statuses[0] = dict(notice.statuses[0], stage=clip_claim.DONE)
+    notice.clip.poll()
+    notice.keep_alive_until = 1e12  # Tk's clipboard, the window still up
+    notice.left_ms = 1
+    notice._last_tick -= 1
+    notice._tick()
+    assert notice.closed  # nothing of Tk's on the clipboard in the test: it ends
+
+
+def test_the_game_list_opens_in_the_window_and_closes_on_escape_or_a_click_away(window, monkeypatch):
+    import clip_browser
+
+    monkeypatch.setattr(clip_browser, "list_clips", lambda folder: [])
+    notice = window()
+    notice.statuses[0] = dict(notice.statuses[0], stage=clip_claim.DONE)
+    notice.clip.poll()
+    notice.refresh()
+    notice.toggle_games()
+    assert notice.game_list is not None and notice.game_list.winfo_manager() == "place"
+    assert notice.game_listbox.get(0, "end") == ("No game", "Deadlock")
+    assert notice.game_listbox.curselection() == (1,)  # the clip's own
+    notice.close_games()
+    assert notice.game_list is None
+
+    notice.toggle_games()
+    notice._on_click(type("Event", (), {"widget": notice.message})())  # anywhere else in the window
+    assert notice.game_list is None
+
+    notice.toggle_games()
+    notice.toggle_games()  # the ▾ again
+    assert notice.game_list is None
+
+    notice.toggle_games()
+    picked = []
+    monkeypatch.setattr(notice, "apply_game", picked.append)
+    notice._on_click(type("Event", (), {"widget": notice.game_listbox})())  # in the list: stays open
+    assert notice.game_list is not None
+    notice._pick_game(0)
+    assert picked == [""] and notice.game_list is None
 
 
 def test_edit_now_asks_the_tray_and_closes(window):
@@ -235,3 +299,24 @@ def test_the_window_stays_on_its_monitor_and_the_preview_fits(window):
         room = notice.preview_room()
         assert notice.px(60) <= room <= notice.preview.box_width * 9 // 16
         assert room == max(notice.px(60), 400 - 32 - notice.root.winfo_reqheight() - 36)
+
+
+def test_a_game_picked_while_renaming_goes_into_the_typed_name(window, monkeypatch):
+    import clip_browser
+
+    monkeypatch.setattr(clip_browser, "list_clips", lambda folder: [])
+    notice = window()
+    notice.statuses[0] = dict(notice.statuses[0], stage=clip_claim.DONE)
+    notice.clip.poll()
+    notice.refresh()
+    assert notice.game_button.winfo_manager() == "pack"  # beside the name, no separate game box
+    assert not hasattr(notice, "game_entry")
+    renamed = []
+    monkeypatch.setattr(notice, "rename_to", renamed.append)
+    notice.start_rename()
+    notice.name_var.set("Replay-2026-12-13-01-02-03-Deadlock")
+    notice.toggle_games()
+    notice._pick_game(0)  # No game
+    assert notice._renaming()  # still renaming
+    assert renamed == []  # nothing saved yet
+    assert "Deadlock" not in notice.name_var.get()

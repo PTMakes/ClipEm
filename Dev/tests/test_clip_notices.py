@@ -75,9 +75,9 @@ def test_turned_off_in_settings_shows_nothing(tmp_path, monkeypatch):
 
 
 def test_settings_are_read_with_defaults_and_kept_in_range():
-    assert clip_notices.window_settings({}) == (True, 10)
+    assert clip_notices.window_settings({}) == (True, 5)
     assert clip_notices.window_settings({"clip_saved_window": False, "clip_saved_window_seconds": 500}) == (False, 120)
-    assert clip_notices.window_settings({"clip_saved_window_seconds": "x"}) == (True, 10)
+    assert clip_notices.window_settings({"clip_saved_window_seconds": "x"}) == (True, 5)
 
 
 def test_quitting_closes_every_window(tmp_path, monkeypatch):

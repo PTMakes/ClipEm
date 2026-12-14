@@ -733,7 +733,7 @@ def open_dialog(start_tab=None, highlight=()):
 
     # The clip-saved window (clip_notice.py): Copy, Edit Now, Delete, rename.
     clip_window_var = tk.BooleanVar(value=bool(run_config.get("clip_saved_window", True)))
-    clip_window_seconds_var = tk.StringVar(value=str(run_config.get("clip_saved_window_seconds", 10)))
+    clip_window_seconds_var = tk.StringVar(value=str(run_config.get("clip_saved_window_seconds", 5)))
     clip_window_row = tk.Frame(frame)
     clip_window_row.grid(row=next_row, column=0, columnspan=2, sticky="w")
     clip_window_check = tk.Checkbutton(
@@ -747,10 +747,10 @@ def open_dialog(start_tab=None, highlight=()):
     info_button(
         clip_window_row, "Clip-Saved Window",
         "A small window in the corner of the screen after every clip, over the game, without taking "
-        "the keyboard from it. It has the clip's name (click it to rename the clip) and game (pick "
-        "another, or type one), and buttons to copy the clip - ready to paste into Discord - or its "
+        "the keyboard from it. It has the clip's name (click it to rename the clip, or pick another "
+        "game for it from the ▾ beside it), and buttons to copy the clip - ready to paste into Discord - or its "
         "smaller copy, open it in the editor, or move it to the Trash (it asks first). It closes by "
-        "itself, but not while the mouse is over it.",
+        "itself unless the mouse goes over it or it's clicked - then it stays until it's closed.",
     ).pack(side="left", padx=(px(6), 0))
 
     def on_clip_window_toggle():

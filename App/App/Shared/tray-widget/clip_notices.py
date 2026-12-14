@@ -25,9 +25,9 @@ def window_settings(config=None):
     """(shown, seconds) from run_config.json."""
     config = load_run_config() if config is None else config
     try:
-        seconds = int(config.get("clip_saved_window_seconds", 10))
+        seconds = int(config.get("clip_saved_window_seconds", 5))
     except (TypeError, ValueError):
-        seconds = 10
+        seconds = 5
     return bool(config.get("clip_saved_window", True)), max(3, min(120, seconds))
 
 

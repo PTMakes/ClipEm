@@ -19,6 +19,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 
 TIMEOUT_SECONDS = 15
 DONE, KEEP_ALIVE = "done", "keep-alive"
@@ -38,14 +39,25 @@ def _hidden():
     return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
-def _run(cmd, path, run, stdin=None):
+def _run(cmd, path, run, stdin=None, stays=False):
+    """stays: the tool leaves a process behind serving the clipboard (wl-copy
+    forks one) - it keeps whatever it was given as stdout/stderr, so pipes
+    would never close and run() would wait for it to end. It gets a file."""
     try:
-        result = run(cmd, input=stdin, capture_output=True, timeout=TIMEOUT_SECONDS,
-                     env={**os.environ, "CLIPEM_COPY": path}, **_hidden())
+        if stays:
+            with tempfile.TemporaryFile() as errors:
+                result = run(cmd, input=stdin, stdout=subprocess.DEVNULL, stderr=errors, timeout=TIMEOUT_SECONDS,
+                             env={**os.environ, "CLIPEM_COPY": path}, **_hidden())
+                errors.seek(0)
+                stderr = errors.read()
+        else:
+            result = run(cmd, input=stdin, capture_output=True, timeout=TIMEOUT_SECONDS,
+                         env={**os.environ, "CLIPEM_COPY": path}, **_hidden())
+            stderr = result.stderr
     except (OSError, subprocess.SubprocessError) as exc:
         raise CopyError(str(exc)) from exc
     if result.returncode != 0:
-        detail = (result.stderr or b"").decode("utf-8", "replace").strip()
+        detail = (stderr or b"").decode("utf-8", "replace").strip()
         raise CopyError(detail or f"{cmd[0]} exited with code {result.returncode}")
 
 
@@ -68,7 +80,7 @@ def copy_file(path, root=None, system=None, run=subprocess.run, which=shutil.whi
     wl_copy = environ.get("WAYLAND_DISPLAY") and which("wl-copy")
     if wl_copy:
         try:
-            _run([wl_copy, "--type", "text/uri-list"], path, run, stdin=uris.encode("utf-8"))
+            _run([wl_copy, "--type", "text/uri-list"], path, run, stdin=uris.encode("utf-8"), stays=True)
             return DONE
         except CopyError:
             if root is None:

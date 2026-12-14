@@ -1,5 +1,7 @@
-"""The clip-saved window's preview (clip_notice.py): the clip playing, muted
-and on a loop, with play/pause, sound on/off and a scrub bar.
+"""The clip-saved window's preview (clip_notice.py): the clip's first frame
+with a play button over it - it plays, muted and on a loop, only once that or
+the bar's play button is clicked - with sound on/off and a scrub bar (a click
+on it jumps there).
 
 ffmpeg decodes it - ClipEm's build has raw video out (rawvideo, see
 Dev/build/build-ffmpeg.sh) - into frames the size of the preview, shown
@@ -260,19 +262,22 @@ class Preview:
         self.shown = 0  # frames shown since then
         self.dragging = False
         self.was_playing = False
+        self.poster = False  # playing only to show one frame, then pausing
         self.photo = None
         self.closed = False
         self.can_play = None
 
         self.frame = tk.Frame(parent, bg=theme.PANEL)
-        self.picture = tk.Label(self.frame, bg="#000000", fg=theme.MUTED, text="", cursor="hand2",
+        # The play button over the picture: Tk draws a label's text over its image.
+        self.picture = tk.Label(self.frame, bg="#000000", fg="#ffffff", text="", cursor="hand2",
+                                font=("", 28), compound="center",
                                 width=self.size[0], height=self.size[1], borderwidth=0, highlightthickness=0,
                                 image=self._blank())
         self.picture.pack()
         self.picture.bind("<Button-1>", lambda _e: self.toggle_play(by_user=True))
         controls = self.controls = tk.Frame(self.frame, bg=theme.PANEL)
         controls.pack(fill="x", pady=(px(4), 0))
-        self.play_button = tk.Button(controls, text="❚❚", width=3, command=lambda: self.toggle_play(by_user=True))
+        self.play_button = tk.Button(controls, text="▶", width=3, command=lambda: self.toggle_play(by_user=True))
         self.play_button.pack(side="left")
         self.sound_button = tk.Button(controls, text="Unmute", command=self.toggle_sound)
         self.sound_button.pack(side="right")
@@ -283,8 +288,11 @@ class Preview:
                               variable=self.scrub_var, bg=theme.PANEL, troughcolor=theme.TRACK,
                               highlightthickness=0, borderwidth=0, sliderlength=px(12), width=px(10))
         self.scrub.pack(side="left", fill="x", expand=True, padx=(px(6), 0))
-        self.scrub.bind("<ButtonPress-1>", lambda _e: self._drag(True))
-        self.scrub.bind("<ButtonRelease-1>", lambda _e: self._drag(False))
+        # Tk's own click on the trough only steps the slider towards it: a
+        # click (or drag) puts it where the mouse is instead.
+        self.scrub.bind("<ButtonPress-1>", lambda e: self._drag(True, e.x, e.y))
+        self.scrub.bind("<B1-Motion>", lambda e: self._drag_to(e.x, e.y))
+        self.scrub.bind("<ButtonRelease-1>", lambda e: self._drag(False, e.x, e.y))
         self._set_controls("disabled")
 
     def _blank(self):
@@ -311,7 +319,7 @@ class Preview:
             self.can_play = can_play(self.ffmpeg)
         if self.can_play:
             self._set_controls("normal")
-            self.play(0.0)
+            self.show_at(0.0)
         else:
             self.still()
 
@@ -330,10 +338,19 @@ class Preview:
         if path == self.path:
             return
         self.path = path
-        if self.playing:
+        if self.poster:
+            self.show_at(self.position)
+        elif self.playing:
             self.play(self.now())
 
     # -- playing ---------------------------------------------------------------
+
+    def show_at(self, at):
+        """The frame at `at`, paused there: decoded like playing, then paused
+        on the first frame."""
+        self.play(at)
+        self.poster = self.playing
+        self._paused_look()
 
     def now(self):
         if self.playing and self.started_at is not None:
@@ -353,7 +370,9 @@ class Preview:
         self.playing = True
         self.started_at = None  # set by the first frame
         self.shown = 0
+        self.poster = False
         self.play_button.config(text="❚❚")
+        self.picture.config(text="")
         if not self.muted:
             self._start_sound()
         self.picture.after(5, self._next)
@@ -362,14 +381,19 @@ class Preview:
         self.position = self.now()
         self.stop_streams()
         self.playing = False
+        self.poster = False
+        self._paused_look()
+
+    def _paused_look(self):
         self.play_button.config(text="▶")
+        self.picture.config(text="▶")
 
     def toggle_play(self, by_user=False):
         if by_user:
             self.on_use()
         if not self.can_play:
             return
-        if self.playing:
+        if self.playing and not self.poster:
             self.pause()
         else:
             self.play(self.position if self.position < self.duration - 0.05 else 0.0)
@@ -393,17 +417,39 @@ class Preview:
             self.muted = True
             self.sound_button.config(text="No Sound", state="disabled")
 
-    def _drag(self, down):
+    def _at(self, x, y):
+        """The scrub bar's value under the mouse."""
+        try:
+            return max(0.0, min(self.duration, float(self.scrub.tk.call(self.scrub._w, "get", x, y))))
+        except (self.tk.TclError, ValueError):
+            return self.scrub_var.get()
+
+    def _drag_to(self, x, y):
+        if self.dragging:
+            self.scrub_var.set(self._at(x, y))
+            self.time_label.config(text=_clock(self.scrub_var.get()))
+        return "break"
+
+    def _drag(self, down, x=None, y=None):
+        if str(self.scrub.cget("state")) == "disabled":
+            return "break"
         self.on_use()
-        self.dragging = down
         if down:
-            self.was_playing = self.playing
+            self.dragging = True
+            self.was_playing = self.playing and not self.poster
             self.pause()
-        else:
+            if x is not None:
+                self._drag_to(x, y)
+        elif self.dragging:
+            if x is not None:
+                self._drag_to(x, y)
+            self.dragging = False
             target = self.scrub_var.get()
-            self.play(target)
-            if not self.was_playing:
-                self.picture.after(300, self.pause)  # a frame of where it was let go
+            if self.was_playing:
+                self.play(target)
+            else:
+                self.show_at(target)  # a frame of where it was let go
+        return "break"
 
     def _next(self):
         if not self.playing or self.closed or self.frames is None:
@@ -415,6 +461,9 @@ class Preview:
             if got is False:
                 break
             if got is None:  # the end: round again - unless nothing played at all
+                if self.poster:
+                    self.pause()
+                    return
                 if self.shown == 0 and self.position < 0.5:
                     self.pause()
                     self._set_controls("disabled")
@@ -427,6 +476,12 @@ class Preview:
                 self.started_at = time.monotonic()
         if frame:
             self.show_frame(frame)
+            if self.poster:  # only that frame was wanted
+                self.scrub_var.set(round(self.position, 2))
+                self.time_label.config(text=_clock(self.position))
+                self.stop_streams()
+                self.playing = self.poster = False
+                return
         if not self.dragging:
             self.scrub_var.set(round(self.now(), 2))
         self.time_label.config(text=_clock(self.now()))

@@ -40,7 +40,7 @@ RUN_CONFIG_PATH = os.path.join(SHARED_DIR, "run_config.json")
 # (tray-widget/clip_notice.py) after every save, and how long it stays.
 DEFAULT_RUN_CONFIG = {"autostart_obs": True, "autostart_tray": True, "custom_editor_path": "",
                       "clip_saved_notification": True, "clip_saved_window": True,
-                      "clip_saved_window_seconds": 10, "show_recording_item": True,
+                      "clip_saved_window_seconds": 5, "show_recording_item": True,
                       "show_save_clip_item": True, "show_replay_item": True, "show_obs_item": True,
                       "show_clip_editor_item": True}
 
