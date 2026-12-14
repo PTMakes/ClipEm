@@ -974,7 +974,7 @@ def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch)
       return Array.from(c.getContext('2d').getImageData(Math.round(x), Math.round(y), 1, 1).data);
     })()""")
     # Near it, not exact: Windows' canvas comes out a few levels off.
-    assert all(abs(a - b) <= 16 for a, b in zip(pressed[:3], [0x20, 0x80, 0xEC])), pressed
+    assert all(abs(a - b) <= 16 for a, b in zip(pressed[:3], [0x20, 0x80, 0xEC], strict=True)), pressed
 
     # The toggle hides it, as one undo step.
     tools.js(f"{toggle}.click()")
