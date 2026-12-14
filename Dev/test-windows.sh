@@ -81,6 +81,12 @@ grep -qiE 'console +[0-9]+ +Active' <<<"$sessions" \
   || die "Nobody is logged in on $HOST's desktop, and the tests need one."
 
 echo " - Copying this checkout to $HOST..."
+# A run that was cut off leaves what the tests started (editor windows, ...)
+# running: schtasks /End only stops pythonw. They lock files in the folders
+# below, so stop everything still using them. Encoded, so this command's own
+# command line doesn't name ClipEmTest.
+leftovers='Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like "*\ClipEmTest\*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }'
+remote "schtasks /End /TN $TASK >nul 2>nul & powershell -NoProfile -EncodedCommand $(printf '%s' "$leftovers" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)" >/dev/null || true
 # (Parentheses: everything after an unbracketed "if" would be part of it.)
 for folder in repo tmp results; do
   remote "(if exist $REMOTE\\$folder rmdir /s /q $REMOTE\\$folder)" >/dev/null

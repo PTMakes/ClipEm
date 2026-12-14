@@ -23,6 +23,7 @@ def test_the_setup_script_is_valid_bash():
     assert subprocess.run(["bash", "-n", input_helper.SETUP_SCRIPT]).returncode == 0
 
 
+@linux_only
 def test_the_setup_script_refuses_without_root():
     if os.getuid() == 0:
         pytest.skip("running as root")
