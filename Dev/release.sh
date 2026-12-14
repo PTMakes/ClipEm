@@ -345,6 +345,9 @@ step "Shared resources"
 # Shared/Tools is git-ignored, so the git-listed staging below skips it: it is added explicitly.
 APP_CAPTURE_EXE="$APP_DIR/App/Shared/Tools/clipem-app-capture.exe"
 [[ -s "$APP_CAPTURE_EXE" ]] || die "Shared/Tools/clipem-app-capture.exe is missing - refusing to release without the Windows app-capture helper."
+# The input overlay's Linux key helper (build/build-input-helper.sh - reproducible, so its hash can be checked).
+"$SCRIPT_DIR/build/build-input-helper.sh"
+[[ -s "$APP_DIR/App/Shared/Tools/clipem-keys" ]] || die "Shared/Tools/clipem-keys is missing - refusing to release without the Linux key helper."
 # ClipEm's OBS plugin too (see build/build-obs-plugin.sh; Linux builds against Dev/obs-install).
 "$SCRIPT_DIR/build/build-obs-plugin.sh"
 OBS_PLUGIN_FILES=(Shared/OBS-Plugin/linux/clipem-obs.so Shared/OBS-Plugin/windows/clipem-obs.dll)
@@ -367,7 +370,11 @@ STAGE_DIR="$RELEASE_DIR/stage"
 mkdir -p "$STAGE_DIR"
 git -C "$APP_DIR" ls-files -z --cached --others --exclude-standard -- App/Shared \
   | (cd "$APP_DIR/App" && sed -z 's#^App/##' | xargs -0 cp --parents -t "$STAGE_DIR")
-(cd "$APP_DIR/App" && cp --parents Shared/Tools/clipem-app-capture.exe "${OBS_PLUGIN_FILES[@]}" "$STAGE_DIR")
+(cd "$APP_DIR/App" && cp --parents Shared/Tools/clipem-app-capture.exe Shared/Tools/clipem-keys "${OBS_PLUGIN_FILES[@]}" \
+  "$STAGE_DIR")
+# checksums.json as a signed release asset too: Settings > Input Overlay > i checks the installed
+# files against the release of the installed version (tray-widget/input_privacy.py).
+cp "$APP_DIR/App/Shared/checksums.json" "$RELEASE_DIR/checksums.json"
 SHARED_ZIP="$RELEASE_DIR/clipem-shared-$new_version.zip"
 python3 "$SCRIPT_DIR/release/release_common.py" zip-dir "$STAGE_DIR" Shared "$SHARED_ZIP"
 rm -rf "$STAGE_DIR"
@@ -483,7 +490,10 @@ jq -n \
 
 # --- 3. Sign ---------------------------------------------------------------
 step "Signing manifests"
-python3 "$SCRIPT_DIR/release/release_common.py" sign "$RELEASE_DIR/install-manifest.json" "$RELEASE_DIR/clipem-latest.json"
+python3 "$SCRIPT_DIR/release/release_common.py" sign "$RELEASE_DIR/install-manifest.json" "$RELEASE_DIR/clipem-latest.json" \
+  "$RELEASE_DIR/checksums.json"
+python3 "$APP_DIR/App/Shared/Installer/ed25519_verify.py" "$APP_DIR/App/Shared/Installer/signing_public_key.txt" \
+  "$RELEASE_DIR/checksums.json" "$RELEASE_DIR/checksums.json.sig"
 python3 "$APP_DIR/App/Shared/Installer/ed25519_verify.py" "$APP_DIR/App/Shared/Installer/signing_public_key.txt" \
   "$RELEASE_DIR/install-manifest.json" "$RELEASE_DIR/install-manifest.json.sig"
 
@@ -502,6 +512,7 @@ RELEASE_FILES=(
   "$PORTABLE_ZIP" "$WINDOWS_PORTABLE_ZIP" "$RELEASE_DIR/build-info.json"
   "$RELEASE_DIR/install-manifest.json" "$RELEASE_DIR/install-manifest.json.sig"
   "$RELEASE_DIR/clipem-latest.json" "$RELEASE_DIR/clipem-latest.json.sig"
+  "$RELEASE_DIR/checksums.json" "$RELEASE_DIR/checksums.json.sig"
 )
 # Nothing has left this machine yet - ask before anything does.
 if [[ "$DEV" == 1 ]]; then upload_target="a new GitHub prerelease $TAG"; else upload_target="a draft GitHub release $TAG"; fi

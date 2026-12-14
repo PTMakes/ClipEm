@@ -190,7 +190,8 @@ function loadKeep(keep) {
 
 function project() {
   return { version: 2, keep: keepRanges(), tracks: ed.tracks, master_db: ed.master_db, crop: ed.crop || null,
-    sources: ed.sources, clip_start: ed.clip_start, fade_in: ed.fade_in, fade_out: ed.fade_out, layers: ed.layers };
+    sources: ed.sources, clip_start: ed.clip_start, fade_in: ed.fade_in, fade_out: ed.fade_out, layers: ed.layers,
+    inputs_overlay: ed.inputs_overlay };
 }
 
 // The exported video's height before any scaling: the crop's, or the clip's.
@@ -205,7 +206,7 @@ function keptLength() {
 function snapshot() {
   return JSON.stringify({ trim: ed.trim, cuts: ed.cuts, tracks: ed.tracks, master_db: ed.master_db,
     crop: ed.crop || null, sources: ed.sources, clip_start: ed.clip_start, fade_in: ed.fade_in,
-    fade_out: ed.fade_out, layers: ed.layers });
+    fade_out: ed.fade_out, layers: ed.layers, inputs_overlay: ed.inputs_overlay });
 }
 
 function restore(snap) {
@@ -220,6 +221,7 @@ function restore(snap) {
   ed.fade_in = data.fade_in || 0;
   ed.fade_out = data.fade_out || 0;
   ed.layers = data.layers || [];
+  ed.inputs_overlay = data.inputs_overlay || null;
   ed.region = null;
   if (ed.item && !findItem(ed.item)) ed.item = null;
   syncSources();
@@ -404,6 +406,9 @@ async function loadEditor(name) {
   ed.fade_in = data.project.fade_in || 0;
   ed.fade_out = data.project.fade_out || 0;
   ed.layers = data.project.layers || [];
+  ed.inputs = data.inputs || null; // the keys etc. recorded with it (inputs.js)
+  ed.inputs_overlay = data.project.inputs_overlay || null;
+  ed.inputsPanel = false;
   ed.library = Object.fromEntries((data.assets || []).map((asset) => [asset.id, asset]));
   ed.item = null;
   ed.showAssets = false;
@@ -580,7 +585,7 @@ function renderTimeline() {
   const multi = ed.mode === "multi";
   // The top video track first, as it sits over the ones below it.
   const added = (kind) => (multi ? ed.layers.filter((l) => l.kind === kind).map(layerRow) : []);
-  timeline.replaceChildren(scrubRow(), ...added("video").reverse(), videoRow(),
+  timeline.replaceChildren(scrubRow(), ...added("video").reverse(), ...inputsRows(), videoRow(),
     ...shown.map((t) => audioRow(t.index)), ...added("audio"), ...(multi ? [addAudioRow()] : []));
   for (const track of shown) drawWaveform(track.index);
   drawItemWaves();
@@ -1218,8 +1223,10 @@ function renderPanel() {
   const region = activeRegion();
   const found = ed.item ? findItem(ed.item) : null;
   panel.replaceChildren();
+  if (sel || region || found) ed.inputsPanel = false;
   if (sel || region) ed.fx = null; // a selection takes the panel over
-  panel.hidden = !ed.info || (!sel && !region && ed.fx === null && !found && !ed.showAssets);
+  if (ed.inputsPanel && !ed.inputs) ed.inputsPanel = false;
+  panel.hidden = !ed.info || (!sel && !region && ed.fx === null && !found && !ed.showAssets && !ed.inputsPanel);
   if (panel.hidden) return;
   if (found) {
     renderItemPanel(panel, found);
@@ -1231,6 +1238,10 @@ function renderPanel() {
   }
   if (ed.fx !== null) {
     renderFx(panel, ed.fx);
+    return;
+  }
+  if (ed.inputsPanel) {
+    renderInputsPanel(panel); // inputs.js
     return;
   }
 
@@ -1369,6 +1380,7 @@ function closeButton() {
     ed.fx = null;
     ed.item = null;
     ed.showAssets = false;
+    ed.inputsPanel = false;
     renderTimeline();
     renderPanel();
   });
@@ -1621,6 +1633,7 @@ function frame() {
     updatePlayheads();
     syncAudio();
     syncLayers(position(), tail.playing || (!player.paused && !player.seeking));
+    drawInputs(position()); // inputs.js
     drawMeter();
   }
   requestAnimationFrame(frame);

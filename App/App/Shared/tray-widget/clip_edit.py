@@ -64,6 +64,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -327,6 +328,7 @@ def default_project(info):
         "fade_out": 0.0,
         "layers": [],
         "assets": {},
+        "inputs_overlay": None,  # Settings > Input Overlay decides
     }
 
 
@@ -506,7 +508,8 @@ def normalize_project(project, info, assets=None):
             tracks[0]["muted"] = True
     master_db = round(_clamp(_number(project.get("master_db")), MIN_MASTER_DB, MAX_MASTER_DB), 2)
     fade_in, fade_out = _fades(project, duration)
-    return {"version": PROJECT_VERSION, "keep": keep, "tracks": tracks, "master_db": master_db,
+    return {"version": PROJECT_VERSION, "inputs_overlay": normalize_inputs_overlay(project.get("inputs_overlay")),
+            "keep": keep, "tracks": tracks, "master_db": master_db,
             "crop": normalize_crop(project.get("crop"), info),
             "sources": project.get("sources") if project.get("sources") in ("auto", "chosen") else None,
             "clip_start": clip_start, "fade_in": fade_in,
@@ -590,11 +593,32 @@ def uses_channels(project):
                for track in project["tracks"])
 
 
+def normalize_inputs_overlay(overlay):
+    """The input overlay's choices for this edit: {"shown", "x", "y",
+    "scale", "opacity"} - x/y its centre in frame fractions, or None for the
+    corner in Settings; scale/opacity None for Settings' - or None when the
+    edit never chose (Settings' "show automatically" decides)."""
+    if not isinstance(overlay, dict) or not isinstance(overlay.get("shown"), bool):
+        return None
+
+    def number(key, low, high):
+        value = overlay.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+            return None
+        return round(_clamp(float(value), low, high), 3)
+
+    x, y = number("x", 0.0, 1.0), number("y", 0.0, 1.0)
+    if x is None or y is None:
+        x = y = None
+    return {"shown": overlay["shown"], "x": x, "y": y, "scale": number("scale", 0.25, 4.0),
+            "opacity": number("opacity", 0.1, 1.0)}
+
+
 def uses_layers(project, info):
     """Whether the project needs LAYER_FILTERS: pictures on added tracks,
     fades of the picture, or a timeline longer than the clip."""
     return bool(project.get("fade_in") or project.get("fade_out") or timeline_end(project, info) > info["duration"]
-                or project.get("clip_start")
+                or project.get("clip_start") or project.get("overlay_frames")
                 or any(layer["kind"] == "video" and layer["items"] for layer in project.get("layers") or []))
 
 
@@ -816,13 +840,32 @@ def layer_inputs(project):
 
 
 def input_args(source, project):
-    """The -i arguments for an export: the clip, then each added item."""
+    """The -i arguments for an export: the clip, then each added item, then
+    the input overlay's frames (key_overlay.render_frames) if it's shown."""
     args = ["-i", source]
     for _layer, item, asset in layer_inputs(project):
         if asset["kind"] == "image":
             args += ["-loop", "1", "-framerate", str(IMAGE_RATE), "-t", f"{item['out'] - item['in']:g}"]
         args += ["-i", asset["path"]]
+    frames = project.get("overlay_frames")
+    if frames:
+        args += ["-framerate", f"{frames['fps']:g}", "-start_number", "0", "-f", "image2", "-i", frames["pattern"]]
     return args
+
+
+def _add_input_overlay(graph, label, project):
+    """`label` with the input overlay's frames over it (project's
+    "overlay_frames", put there for the export: {"pattern", "fps", "start" -
+    timeline seconds of the first frame, "x", "y"}), above every added track."""
+    frames = project.get("overlay_frames")
+    if not frames:
+        return label
+    picture = graph.label("k")
+    graph.add([f"{len(layer_inputs(project)) + 1}:v:0"],
+              [f"setpts=PTS-STARTPTS+{frames['start']:g}/TB", "format=yuva420p"], [picture])
+    out = graph.label("v")
+    graph.add([label, picture], [f"overlay=x={int(frames['x'])}:y={int(frames['y'])}:eof_action=pass"], [out])
+    return out
 
 
 def item_box(item, asset, width, height):
@@ -991,7 +1034,8 @@ def build_graph(project, info, video_height=None, audio="tracks", with_video=Tru
             pad = [f"start_mode=add:start_duration={clip_start:g}"] if clip_start else []
             pad += [f"stop_mode=add:stop_duration={after:g}"] if after > 0 else []
             graph.add(["0:v:0"], [f"tpad=color=black:{':'.join(pad)}"], [base])
-        video = _cut(graph, _add_overlays(graph, base, project, info), keep, audio=False)
+        video = _cut(graph, _add_input_overlay(graph, _add_overlays(graph, base, project, info), project), keep,
+                     audio=False)
         post = []
         crop = project.get("crop")
         if crop:
@@ -1520,6 +1564,9 @@ class ExportJob:
             self.status = {"state": "error", "message": str(exc), "progress": 0.0, "files": []}
         finally:
             for path in list(outputs) + list(cleanup):
+                if os.path.isdir(path):  # the input overlay's frames
+                    shutil.rmtree(path, ignore_errors=True)
+                    continue
                 for candidate in (path, path + "-0.log", path + "-0.log.mbtree"):
                     if os.path.exists(candidate):
                         try:

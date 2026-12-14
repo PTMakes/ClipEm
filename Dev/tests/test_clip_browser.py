@@ -1561,3 +1561,30 @@ def test_the_window_folder_dialog_takes_the_pages_title():
     assert 'title: String(title || "")' in preload
     assert 'typeof options.title === "string" && options.title.slice(0, 80)) || "Choose a clips folder"' in main
     assert 'properties: ["openDirectory", "createDirectory"]' in main
+
+
+def test_a_new_clip_its_finisher_says_is_done_can_be_renamed_straight_away(server, editor):
+    clips = pathlib.Path(server.folder_fn())
+    os.utime(clips / "a.mp4")  # just saved
+    with pytest.raises(clip_browser.RenameError, match="still being saved"):
+        clip_browser.rename_clip(str(clips), "a.mp4", "d", editor)
+    assert clip_browser.rename_clip(str(clips), "a.mp4", "d", editor, settled=True) == "d.mp4"
+    _touch(clips, "d-small.mp4.partial")  # a copy still being made: never
+    with pytest.raises(clip_browser.RenameError, match="still being saved"):
+        clip_browser.rename_clip(str(clips), "d.mp4", "e", editor, settled=True)
+
+
+def test_a_clips_inputs_are_listed_renamed_and_deleted_with_it(server, editor, monkeypatch):
+    clips = pathlib.Path(server.folder_fn())
+    (clips / "a-inputs.json").write_text("{}")
+    (clips / "orphan-inputs.json").write_text("{}")
+    listed = {c["name"]: c for c in clip_browser.list_clips(str(clips))}
+    assert listed["a.mp4"]["inputs_file"] == "a-inputs.json"
+    assert "orphan-inputs.json" not in listed
+    os.utime(clips / "a.mp4", (100, 100))
+    assert clip_browser.rename_clip(str(clips), "a.mp4", "b", editor, now=1000) == "b.mp4"
+    assert (clips / "b-inputs.json").exists() and not (clips / "a-inputs.json").exists()
+    trashed = []
+    monkeypatch.setattr(clip_browser, "move_to_trash", lambda path, system=None: trashed.append(os.path.basename(path)))
+    clip_browser.delete_clip(str(clips), "b.mp4", editor)
+    assert "b-inputs.json" in trashed

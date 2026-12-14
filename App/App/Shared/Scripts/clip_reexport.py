@@ -138,25 +138,36 @@ def finish_unclaimed(clip_path, post_state, naming, wait_seconds=None):
     if post_state is not None:
         if not ffmpeg:
             _log("no ffmpeg found (re-run ClipEm Setup to install it) - the clip keeps its post-clip seconds")
+            clip_claim.note(clip_path, clip_path, clip_claim.DONE)
             return
         finish_post_save(ffmpeg, clip_path, post_state, {"naming": naming, "reexport": reexport_enabled,
                                                         "target_mb": target_mb, "crop_seconds": crop_seconds})
         return
+    saved_path = clip_path
     with _naming_lock:
         clip_path = clip_naming.rename_clip(clip_path, naming, log=_log)
-    if not ffmpeg:
-        _log("no ffmpeg found (re-run ClipEm Setup to install it) - skipping")
-        return
-    process_clip(ffmpeg, clip_path, {"split_tracks": split_tracks_enabled, "app_labels": [],
-                                     "reexport": reexport_enabled, "target_mb": target_mb,
-                                     "crop_seconds": crop_seconds, "naming": naming}, _log)
+    clip_claim.note(saved_path, clip_path, clip_claim.NAMED)
+    try:
+        if not ffmpeg:
+            _log("no ffmpeg found (re-run ClipEm Setup to install it) - skipping")
+            return
+        process_clip(ffmpeg, clip_path, {"split_tracks": split_tracks_enabled, "app_labels": [],
+                                         "reexport": reexport_enabled, "target_mb": target_mb,
+                                         "crop_seconds": crop_seconds, "naming": naming}, _log)
+    finally:
+        clip_claim.note(saved_path, clip_path, clip_claim.DONE)
 
 
 def finish_post_save(ffmpeg, clip_path, state, options):
+    saved_path = clip_path
     try:
-        clip_post.finish_post_save(ffmpeg, clip_path, state, options, _log)
+        result = clip_post.finish_post_save(ffmpeg, clip_path, state, options, _log)
+        if isinstance(result, tuple) and result and result[0]:
+            clip_path = result[0]
     except Exception as exc:
         _log(f"finishing the post-clip save {clip_path} failed: {exc}")
+        clip_path = (clip_claim.status(saved_path) or {}).get("clip", clip_path)
+    clip_claim.note(saved_path, clip_path, clip_claim.DONE)
 
 
 # ---------------------------------------------------------------------------
@@ -233,6 +244,7 @@ def on_event(event):
         ffmpeg = find_ffmpeg(SCRIPTS_DIR)
         if not ffmpeg:
             _log("no ffmpeg found (re-run ClipEm Setup to install it) - the clip keeps its post-clip seconds")
+            clip_claim.note(clip_path, clip_path, clip_claim.DONE)
             return
         options = {"naming": naming, "reexport": reexport_enabled, "target_mb": target_mb,
                    "crop_seconds": crop_seconds}
@@ -257,12 +269,17 @@ _naming_lock = threading.Lock()
 
 def finish_saved(clip_path, options):
     """Names a saved clip, then makes its copies. Runs on a background thread."""
+    saved_path = clip_path
     with _naming_lock:
         clip_path = clip_naming.rename_clip(clip_path, options["naming"], log=_log)
-    if not (options["split_tracks"] or options["reexport"]):
-        return
-    ffmpeg = find_ffmpeg(SCRIPTS_DIR)
-    if not ffmpeg:
-        _log("no ffmpeg found (re-run ClipEm Setup to install it) - skipping")
-        return
-    process_clip(ffmpeg, clip_path, options, _log)
+    clip_claim.note(saved_path, clip_path, clip_claim.NAMED)
+    try:
+        if not (options["split_tracks"] or options["reexport"]):
+            return
+        ffmpeg = find_ffmpeg(SCRIPTS_DIR)
+        if not ffmpeg:
+            _log("no ffmpeg found (re-run ClipEm Setup to install it) - skipping")
+            return
+        process_clip(ffmpeg, clip_path, options, _log)
+    finally:
+        clip_claim.note(saved_path, clip_path, clip_claim.DONE)

@@ -67,9 +67,10 @@ def app():
                                       update_menu=lambda: tray.steps.append("update_menu"),
                                       stop=lambda: tray.steps.append("icon.stop"))
     for name in ("obs_plugin", "app_recorder", "stuck_screen", "app_tracks", "mic_check", "obs_crash", "disk_space",
-                 "input_activity", "kde_windows", "clip_folder"):
+                 "input_activity", "kde_windows", "clip_folder", "clip_notices", "input_recorder", "input_saver"):
         setattr(tray, name, Recorder(tray.steps, name))
     tray.clip_folder.missing_dir = None
+    tray.input_recorder.running = False
     tray.clip_folder.tick = lambda *_args: None
     tray.obs_plugin.present = True
     tray.obs_window = Recorder(tray.steps, "obs_window")
@@ -81,11 +82,25 @@ def app():
 def post_clip_off(monkeypatch):
     monkeypatch.setattr(tray_widget.clip_post, "load_settings", lambda: {"enabled": False, "seconds": 10})
     monkeypatch.setattr(tray_widget, "load_run_config", lambda: {})
+    monkeypatch.setattr(tray_widget, "window_settings", lambda: (False, 10))
 
 
 def test_save_clip_asks_obs_to_save(app, post_clip_off):
     app._save_clip(None, None)
     assert app.client.calls == ["SaveReplayBuffer"] and app.notes == ["Clip saved."]
+
+
+def test_the_clip_saved_window_says_it_instead(app, post_clip_off, monkeypatch):
+    monkeypatch.setattr(tray_widget, "window_settings", lambda: (True, 10))
+    app._save_clip(None, None)
+    assert app.client.calls == ["SaveReplayBuffer"] and app.notes == []
+
+
+def test_post_clip_still_says_when_it_saves(app, post_clip_off, monkeypatch):
+    monkeypatch.setattr(tray_widget, "window_settings", lambda: (True, 10))
+    monkeypatch.setattr(tray_widget.clip_post, "load_settings", lambda: {"enabled": True, "seconds": 7})
+    app._save_clip(None, None)
+    assert app.notes == ["Saving the clip in 7 s."]
 
 
 def test_with_post_clip_on_save_clip_presses_its_hotkey(app, post_clip_off, monkeypatch):

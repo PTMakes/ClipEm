@@ -16,6 +16,13 @@
       <input id="folder-path" type="text" readonly aria-label="Clip folder" title="The folder these clips are in">
       <button id="change-folder" class="icon-btn" title="Choose another folder to view clips from" aria-label="Change folder" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25v8a1 1 0 0 0 1 1h10.5a1 1 0 0 0 1-1v-6.5a1 1 0 0 0-1-1H8L6.5 3.25H2.75a1 1 0 0 0-1 1z"/></svg></button>
     </header>
+    <div id="folder-offer" role="status" hidden>
+      <span id="folder-offer-text"></span>
+      <span class="folder-offer-buttons">
+        <button id="folder-offer-yes" class="primary small"></button>
+        <button id="folder-offer-no" class="small">Not now</button>
+      </span>
+    </div>
     <div id="clip-filters" role="group" aria-label="Filter clips">
       <input id="filter-search" type="search" placeholder="Search names and games" spellcheck="false" autocomplete="off"
              aria-label="Search clips" title="Only clips whose name or game has every word typed">
@@ -81,6 +88,7 @@
       <div id="stage" hidden>
         <video id="player" preload="auto" playsinline muted></video>
         <div id="layers"></div>
+        <canvas id="inputs-overlay" hidden></canvas>
         <div id="picture-fade"></div>
         <div id="crop">
           <div class="crop-shade" data-side="top"></div>
@@ -212,6 +220,7 @@
   <script src="browser.js"></script>
   <script src="layers.js"></script>
   <script src="editor.js"></script>
+  <script src="inputs.js"></script>
   <script src="view.js"></script>
 </body>
 </html>

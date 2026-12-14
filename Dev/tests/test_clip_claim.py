@@ -44,3 +44,28 @@ def test_a_claim_that_cant_be_written_still_finishes_the_clip(tmp_path):
     blocker = tmp_path / "file"
     blocker.write_text("not a folder")
     assert clip_claim.claim(str(tmp_path / "a.mkv"), "obs", directory=str(blocker / "claims"))
+
+
+def test_finishing_is_noted_by_the_path_obs_saved_it_at(tmp_path):
+    directory = str(tmp_path / "status")
+    saved = str(tmp_path / "Replay 2026-12-13.mkv")
+    assert clip_claim.status(saved, directory=directory) is None
+    clip_claim.note(saved, str(tmp_path / "Replay-Deadlock.mkv"), clip_claim.NAMED, directory=directory)
+    assert clip_claim.status(saved, directory=directory)["stage"] == clip_claim.NAMED
+    clip_claim.note(saved, str(tmp_path / "Replay-Deadlock.mkv"), clip_claim.DONE, directory=directory)
+    status = clip_claim.status(saved, directory=directory)
+    assert status["stage"] == clip_claim.DONE and status["clip"].endswith("Replay-Deadlock.mkv")
+
+
+def test_a_note_that_cant_be_written_is_no_error(tmp_path):
+    blocked = tmp_path / "file"
+    blocked.write_text("not a folder")
+    clip_claim.note("a.mkv", "b.mkv", clip_claim.DONE, directory=str(blocked / "status"))
+    assert clip_claim.status("a.mkv", directory=str(blocked / "status")) is None
+
+
+def test_a_garbled_status_is_none(tmp_path):
+    directory = tmp_path / "status"
+    clip_claim.note("a.mkv", "b.mkv", clip_claim.DONE, directory=str(directory))
+    (directory / os.listdir(directory)[0]).write_text('{"clip": 5, "stage": "done"}')
+    assert clip_claim.status("a.mkv", directory=str(directory)) is None

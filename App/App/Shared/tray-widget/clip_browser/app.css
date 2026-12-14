@@ -176,6 +176,25 @@ body.resizing-sidebar * { pointer-events: none; }
 #change-folder:hover { background: var(--selected); }
 #change-folder svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; }
 
+/* After Change folder: offer to save new clips there too (browser.js, folderOffer). */
+#folder-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 0 16px 10px;
+  padding: 8px 10px;
+  font-size: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+#folder-offer[hidden] { display: none; }
+#folder-offer.error #folder-offer-text { color: var(--cut); }
+#folder-offer-text { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.folder-offer-buttons { display: inline-flex; gap: 6px; margin-left: auto; }
+.folder-offer-buttons button[hidden] { display: none; }
+
 /* Under the title: which clips the list shows (browser.js, applyFilters). */
 #clip-filters {
   display: flex;
@@ -617,6 +636,9 @@ body.sidebar-hidden #toggle-sidebar .arrow { transform: scaleX(-1); }
 /* Added video tracks over the video, the picture's fades over those, and the
    clip hidden once the timeline has run on past it. */
 #layers, #picture-fade { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+/* The input overlay's preview (inputs.js): where the export puts it. */
+#inputs-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#inputs-overlay[hidden] { display: none; }
 .layer-item { position: absolute; max-width: none; }
 .layer-item[hidden] { display: none; }
 #picture-fade { background: #000; opacity: 0; }
@@ -904,6 +926,12 @@ button.toggle[aria-pressed="true"] { background: var(--accent); border-color: va
 }
 
 .video-lane { height: 40px; }
+/* The inputs recorded with the clip: a thin line per key, the Overlay toggle at the right. */
+.inputs-lane { height: 30px; cursor: default; }
+.input-press { position: absolute; background: var(--accent); border-radius: 1px; opacity: 0.85; pointer-events: none; }
+.inputs-lane .overlay-toggle { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); z-index: 3; }
+.inputs-row.muted-track .lane { opacity: 1; }
+.inputs-row.muted-track .input-press { opacity: 0.35; }
 
 .scrub-row {
   position: sticky;

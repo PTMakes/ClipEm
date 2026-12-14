@@ -896,3 +896,106 @@ def test_set_tags_chosen_for_some_clips_is_dropped_when_others_are_picked(clips,
     assert tools.js("$('bulk-ok').disabled") is False
     click(tools, "c3.mp4", ctrl=True)  # worked out for c1 and c2, not c3
     assert tools.js("$('bulk-action').value") == "" and tools.js("$('bulk-ok').disabled") is True
+
+
+@pytest.fixture(autouse=True)
+def open_requests(tmp_path, monkeypatch):
+    """Edit Now's requests (clip_browser.request_open) - never the real one."""
+    monkeypatch.setattr(clip_browser, "OPEN_REQUEST_PATH", str(tmp_path / "open-request.json"))
+
+
+def _clip(folder, name, seconds=2, size="160x90"):
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=s={size}:r=30:d={seconds}",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(folder / name)], check=True)
+
+
+def test_edit_now_opens_its_clip_in_the_open_editor(tmp_path, page):
+    folder = tmp_path / "clips"
+    folder.mkdir()
+    _clip(folder, "Replay-old.mp4")
+    os.utime(folder / "Replay-old.mp4", (1000, 1000))
+    _clip(folder, "Replay-new.mp4")
+    tools = page(folder)
+    assert tools.wait_for("state.selected === 'Replay-new.mp4'"), "the newest didn't open"
+    clip_browser.request_open(str(folder / "Replay-old.mp4"))
+    assert tools.wait_for("state.selected === 'Replay-old.mp4'", seconds=20), "Edit Now's clip didn't open"
+
+
+def test_the_folder_offer_makes_the_viewed_folder_the_clips_folder(tmp_path, page, monkeypatch):
+    folder = tmp_path / "clips"
+    folder.mkdir()
+    _clip(folder, "Replay-a.mp4")
+    saved = []
+    monkeypatch.setattr(clip_browser.obs_apply, "save_obs_settings", lambda new, old: saved.append(new) or "queued")
+    tools = page(folder)
+    tools.js(f"folderOffer({json.dumps(str(folder))}, {json.dumps(str(folder))})")
+    assert tools.js("$('folder-offer').hidden"), "offered for the folder clips already go to"
+    tools.js(f"folderOffer({json.dumps(str(folder))}, '/somewhere/else')")
+    assert tools.js("!$('folder-offer').hidden && $('folder-offer-text').textContent") == "Save new clips here too?"
+    tools.js("$('folder-offer-yes').click()")
+    assert tools.wait_for("$('folder-offer-text').textContent.startsWith('Saved. Restart OBS')")
+    assert saved == [{"clip_folder": str(folder)}]
+    assert tools.js("$('folder-offer-yes').textContent") == "Restart OBS now"
+    tools.js("$('folder-offer-no').click()")
+    assert tools.js("$('folder-offer').hidden")
+
+
+def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch):
+    import input_capture
+
+    folder = tmp_path / "clips"
+    folder.mkdir()
+    _clip(folder, "Replay-keys.mp4", seconds=4, size="640x360")
+    # W held from 3 to 1 s before the save - the end of the clip.
+    (folder / "Replay-keys-inputs.json").write_text(json.dumps(
+        {"version": 1, "latency": 0, "keys": {"W": [[-3, -1]], "Space": [[-0.5, 0]]},
+         "pad": {"buttons": {}, "axes": {}}}))
+    settings = input_capture.normalize_settings({"auto_show": True, "position": "top-left", "opacity": 1})
+    monkeypatch.setattr(input_capture, "load_settings", lambda: settings)
+    tools = page(folder)
+    assert tools.wait_for("ed.name === 'Replay-keys.mp4' && !!ed.inputs"), "the clip's inputs didn't load"
+    for mode in ("trim", "multi"):
+        tools.js(f"setMode('{mode}')")
+        assert tools.js("document.querySelectorAll('.inputs-row').length") == 1, mode
+        assert tools.js("document.querySelectorAll('.inputs-row .input-press').length") == 2, mode
+        assert tools.js("document.querySelector('.inputs-row').nextElementSibling.classList.contains('video-row')")
+    toggle = "document.querySelector('.overlay-toggle')"
+    assert tools.js(f"{toggle}.getAttribute('aria-pressed')") == "true"
+
+    # Over the video while W is down, the key in the pressed colour.
+    tools.js("seek(2); drawInputs(2)")
+    assert not tools.js("$('inputs-overlay').hidden")
+    pressed = tools.js("""(() => {
+      const c = $('inputs-overlay'), s = c.width / ed.info.width;
+      const p = overlayPlacement(overlaySettings(), ed.info.width, ed.info.height, overlayChoice());
+      const box = ed.inputs.layout.boxes.find((b) => b.id === 'W');
+      const x = (p.left + p.unit * 0.3 + (box.x + box.w * 0.2) * p.unit) * s;
+      const y = (p.top + p.unit * 0.3 + (box.y + box.h * 0.2) * p.unit) * s;
+      return Array.from(c.getContext('2d').getImageData(Math.round(x), Math.round(y), 1, 1).data);
+    })()""")
+    assert pressed[:3] == [0x20, 0x80, 0xEC], pressed
+
+    # The toggle hides it, as one undo step.
+    tools.js(f"{toggle}.click()")
+    assert tools.js(f"{toggle}.getAttribute('aria-pressed')") == "false"
+    tools.js("drawInputs(2)")
+    assert tools.js("$('inputs-overlay').hidden")
+    tools.js("undo()")
+    assert tools.js("ed.inputs_overlay") is None
+    assert tools.js(f"{toggle}.getAttribute('aria-pressed')") == "true"
+
+    # The edit keeps it.
+    tools.js(f"{toggle}.click(); flushSave()")
+    assert tools.wait_for("ed.saveTimer === null")
+    time.sleep(0.5)
+    reload(tools)
+    assert tools.wait_for("ed.name === 'Replay-keys.mp4' && !!ed.inputs")
+    assert tools.js("ed.inputs_overlay && ed.inputs_overlay.shown") is False
+    tools.js(f"{toggle}.click()")
+
+    # Its panel moves and sizes it.
+    tools.js("document.querySelector('.inputs-row .toggle:not(.overlay-toggle)').click()")
+    assert tools.js("!$('panel').hidden && $('panel').textContent.includes('Input overlay')")
+    tools.js("const s = $('panel').querySelector('select'); s.value = 'bottom-right'; "
+             "s.dispatchEvent(new Event('change'))")
+    assert tools.js("ed.inputs_overlay.x > 0.5 && ed.inputs_overlay.y > 0.5")

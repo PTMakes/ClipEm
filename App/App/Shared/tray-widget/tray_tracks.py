@@ -258,19 +258,28 @@ class ClipFinisher:
 
     @staticmethod
     def _finish(clip_path, snapshot, options, post_state=None):
-        ffmpeg = find_ffmpeg()
-        if not ffmpeg:
-            log.warning("No ffmpeg found (re-run ClipEm Setup to install it) - not finishing the saved clip.")
-            return
-        if not os.path.isfile(clip_path):
-            log.warning(f"Saved clip not found ({clip_path!r}) - skipping.")
-            return
+        saved_path = clip_path
         try:
+            ffmpeg = find_ffmpeg()
+            if not ffmpeg:
+                log.warning("No ffmpeg found (re-run ClipEm Setup to install it) - not finishing the saved clip.")
+                return
+            if not os.path.isfile(clip_path):
+                log.warning(f"Saved clip not found ({clip_path!r}) - skipping.")
+                return
             if post_state is not None:
-                finish_post_save(clip_path, snapshot, post_state, ffmpeg, options, log.info)
+                result = finish_post_save(clip_path, snapshot, post_state, ffmpeg, options, log.info)
+                if isinstance(result, tuple) and result and result[0]:
+                    clip_path = result[0]
                 return
             # Named first - the copies are named after it.
             clip_path = clip_naming.rename_clip(clip_path, options["naming"], log=log.info)
+            clip_claim.note(saved_path, clip_path, clip_claim.NAMED)
             finish_clip(clip_path, snapshot, ffmpeg, options, log.info)
         except Exception:
             log.exception(f"Finishing {clip_path} failed")
+            # A post-clip save renamed it before it failed, maybe.
+            clip_path = (clip_claim.status(saved_path) or {}).get("clip", clip_path)
+        finally:
+            # For the clip-saved window: it can act on the clip now.
+            clip_claim.note(saved_path, clip_path, clip_claim.DONE)

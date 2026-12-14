@@ -38,6 +38,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -72,6 +73,9 @@ import clip_tags  # noqa: E402
 import editor_install  # noqa: E402
 import editor_window  # noqa: E402
 import encoders  # noqa: E402
+import input_capture  # noqa: E402
+import key_overlay  # noqa: E402
+import obs_apply  # noqa: E402 - Installer/obs_apply.py
 import obs_config  # noqa: E402
 import obs_install  # noqa: E402
 import replace_file  # noqa: E402 - Scripts/replace_file.py
@@ -98,7 +102,7 @@ log = logging.getLogger("clip_browser")
 
 UI_DIR = os.path.join(SCRIPT_DIR, "clip_browser")
 UI_FILES = {"": "index.html", "index.html": "index.html", "browser.js": "browser.js", "editor.js": "editor.js",
-            "layers.js": "layers.js", "view.js": "view.js", "app.css": "app.css"}
+            "layers.js": "layers.js", "inputs.js": "inputs.js", "view.js": "view.js", "app.css": "app.css"}
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
     ".mp4": "video/mp4", ".mkv": "video/x-matroska", ".mov": "video/quicktime", ".flv": "video/x-flv", ".ts": "video/mp2t",
@@ -148,6 +152,11 @@ LAUNCH_PAGE = b"""<!doctype html>
 """
 # The running instance's URL, for a second "Open Clip Editor" to reopen.
 URL_PATH = os.path.join(SCRIPT_DIR, ".clip_browser.url")
+# A clip to open (the clip-saved window's Edit Now, through the tray): the
+# page's next clip list (api/clips) opens it - in a running editor or one
+# just starting. Only for a moment: an old one isn't acted on.
+OPEN_REQUEST_PATH = os.path.join(SCRIPT_DIR, ".clip_browser.open")
+OPEN_REQUEST_SECONDS = 60
 
 VIDEO_EXTENSIONS = (".mp4", ".mkv", ".mov", ".flv", ".ts")  # every format OBS records in
 # Copies clip_reexport.py saves next to a clip - listed with it, not as
@@ -174,10 +183,14 @@ _SYSTEM = platform.system()
 # Clips
 # ---------------------------------------------------------------------------
 
+COPY_KEYS = ("tracks_file", "small_file", "extra_file", "inputs_file")  # what goes where its clip goes
+
+
 def list_clips(folder):
-    """[{name, mtime, size, tracks_file, small_file, extra_file}], newest
-    first. A "-small"/"-tracks"/"-extra" copy is listed under its clip; one
-    whose clip is gone is listed as a clip itself."""
+    """[{name, mtime, size, tracks_file, small_file, extra_file, inputs_file}],
+    newest first. A "-small"/"-tracks"/"-extra" copy is listed under its clip;
+    one whose clip is gone is listed as a clip itself. inputs_file: its
+    "-inputs.json", the keys pressed (input_capture.py)."""
     try:
         entries = [e for e in os.scandir(folder) if e.is_file()]
     except OSError:
@@ -199,10 +212,16 @@ def list_clips(folder):
             copies.append((stems[stem[: -len(suffix)]], copy_suffixes[suffix], name))
         else:
             clips[name] = {"name": name, "mtime": stat.st_mtime, "size": stat.st_size,
-                           "tracks_file": None, "small_file": None, "extra_file": None}
+                           "tracks_file": None, "small_file": None, "extra_file": None, "inputs_file": None}
     for parent, key, name in copies:
         if parent in clips:
             clips[parent][key] = name
+    files = {entry.name for entry in entries}
+    inputs_suffixes = clip_naming.inputs_suffixes()
+    for clip in clips.values():
+        stem = os.path.splitext(clip["name"])[0]
+        clip["inputs_file"] = next((stem + s + clip_naming.INPUTS_EXT for s in inputs_suffixes
+                                    if stem + s + clip_naming.INPUTS_EXT in files), None)
     return sorted(clips.values(), key=lambda c: (c["mtime"], c["name"]), reverse=True)
 
 
@@ -425,6 +444,36 @@ def file_to_edit(folder, clip):
     "-tracks.mkv" copy - editors get every audio track - else the clip."""
     info = next((c for c in list_clips(folder) if c["name"] == clip), None)
     return resolve_clip(folder, (info and (info["extra_file"] or info["tracks_file"])) or clip)
+
+
+def inputs_file_of(folder, clip):
+    """The clip's "-inputs.json" (input_capture.py), or None."""
+    info = next((c for c in list_clips(folder) if c["name"] == clip), None)
+    return resolve_clip(folder, info["inputs_file"]) if info and info["inputs_file"] else None
+
+
+def overlay_settings(project, settings=None):
+    """Settings > Input Overlay's, with the edit's own scale and opacity, and
+    whether it's shown: the edit's choice, else Settings' "show automatically"."""
+    settings = settings or input_capture.load_settings()
+    chosen = project.get("inputs_overlay") or {}
+    settings = dict(settings, scale=chosen.get("scale") or settings["scale"],
+                    opacity=chosen.get("opacity") or settings["opacity"])
+    return settings, chosen["shown"] if chosen else settings["auto_show"]
+
+
+def inputs_payload(path, info, settings=None):
+    """What the editor draws the overlay from: the presses, mapped onto the
+    edited file (offset: its time of the save), and the layout - or None."""
+    data = input_capture.load_sidecar(path) if path else None
+    if not data:
+        return None
+    settings = settings or input_capture.load_settings()
+    return {"offset": round(info["duration"] - data["latency"], 3),
+            "keys": data["keys"], "buttons": data["buttons"], "axes": data["axes"],
+            "layout": key_overlay.layout(settings),
+            "settings": {key: settings[key] for key in ("auto_show", "position", "scale", "opacity", "style", "layout")},
+            "unit_of_height": key_overlay.UNIT_OF_HEIGHT, "margin_of_height": key_overlay.MARGIN_OF_HEIGHT}
 
 
 # ---------------------------------------------------------------------------
@@ -866,6 +915,42 @@ class Editor:
                                      volume_db=volume_db,
                                      channels=clip_edit.channel_count(self.info(source), index))
 
+    def render_input_overlay(self, folder, clip_path, info, project):
+        """Draws the input overlay for the kept part of the clip into a new
+        folder in the cache, when the clip has its "-inputs.json" and the
+        overlay is shown, and puts project["overlay_frames"] for the export.
+        Returns the folder (the export removes it), or None."""
+        path = inputs_file_of(folder, os.path.basename(clip_path))
+        data = input_capture.load_sidecar(path) if path else None
+        if not data:
+            return None
+        settings, shown = overlay_settings(project)
+        if not shown:
+            return None
+        clip_start = project.get("clip_start") or 0.0
+        start = max(0.0, project["keep"][0][0] - clip_start)
+        end = min(info["duration"], project["keep"][-1][1] - clip_start)
+        if end <= start:
+            return None
+        frame = clip_edit.cropped_info(info, project)
+        box_layout = key_overlay.layout(settings)
+        chosen = project.get("inputs_overlay") or {}
+        place = {"x": chosen["x"], "y": chosen["y"]} if chosen.get("x") is not None else None
+        unit, left, top = key_overlay.placement(settings, box_layout, frame["width"], frame["height"], place)
+        crop = project.get("crop") or {}
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        out_dir = tempfile.mkdtemp(prefix="input-overlay-", dir=CACHE_DIR)
+        try:
+            key_overlay.render_frames(key_overlay.Timeline(data, info["duration"]), settings, unit, start, end,
+                                      out_dir)
+        except Exception:
+            shutil.rmtree(out_dir, ignore_errors=True)
+            raise
+        project["overlay_frames"] = {"pattern": os.path.join(out_dir, "%06d.png"), "fps": key_overlay.FPS,
+                                     "start": round(clip_start + start, 3), "x": left + crop.get("x", 0),
+                                     "y": top + crop.get("y", 0)}
+        return out_dir
+
     def start_export(self, folder, clip_path, source, preset, custom=None, out_name=None, solo=None,
                      out_path=None):
         """Starts exporting next to the clip. Returns the job's status.
@@ -877,6 +962,7 @@ class Editor:
         out_path: "Export As" - the custom export goes exactly there."""
         info = self.info(source)
         project = self.load_project(clip_path, info)
+        frames_dir = self.render_input_overlay(folder, clip_path, info, project)
         if isinstance(solo, list):
             project["solo"] = [index for index in solo if isinstance(index, int) and not isinstance(index, bool)]
         stem = os.path.splitext(os.path.basename(clip_path))[0]
@@ -926,6 +1012,8 @@ class Editor:
             if clip_edit.is_multitrack(project, info):
                 outputs[mkv_partial] = mkv
             cleanup = []
+        if frames_dir:
+            cleanup = list(cleanup) + [frames_dir]
         log.info(f"Exporting {os.path.basename(clip_path)} ({preset}) to {', '.join(outputs.values())}")
         self.export_job.start(steps, outputs, clip_edit.kept_duration(project), cleanup=cleanup,
                               on_done=lambda files: self.record_export(clip_path, files),
@@ -1110,12 +1198,34 @@ def move_to_trash(path, system=None):
         _trash_linux(path)
 
 
+def request_open(clip_path, now=None):
+    """Asks the editor to open clip_path (see OPEN_REQUEST_PATH)."""
+    now = time.time() if now is None else now
+    write_text_atomic(OPEN_REQUEST_PATH, json.dumps({"path": os.path.abspath(clip_path), "at": now}))
+
+
+def take_open_request(path=None, now=None):
+    """The clip path request_open() asked for, once - or None."""
+    path = path or OPEN_REQUEST_PATH
+    try:
+        with open(path, encoding="utf-8") as f:
+            request = json.load(f)
+        os.remove(path)
+    except (OSError, ValueError):
+        return None
+    now = time.time() if now is None else now
+    if not isinstance(request, dict) or not isinstance(request.get("path"), str) \
+            or not isinstance(request.get("at"), (int, float)) or not 0 <= now - request["at"] <= OPEN_REQUEST_SECONDS:
+        return None
+    return request["path"]
+
+
 def clip_files(folder, name):
     """The clip `name` and the copies listed with it (-tracks.mkv, -small)."""
     clip = next((c for c in list_clips(folder) if c["name"] == name), None)
     if not clip:
         return []
-    names = [name] + [clip[key] for key in ("tracks_file", "small_file", "extra_file") if clip[key]]
+    names = [name] + [clip[key] for key in COPY_KEYS if clip[key]]
     return [path for n in names if (path := resolve_clip(folder, n))]
 
 
@@ -1171,13 +1281,15 @@ class RenameError(Exception):
     """A rename the user can fix - the message says how."""
 
 
-def rename_clip(folder, name, new_stem, editor, attempts=10, now=None):
+def rename_clip(folder, name, new_stem, editor, attempts=10, now=None, settled=False):
     """Renames the clip `name`, its copies (-tracks, -small, -extra) and its
     exports beside it (-edit, -discord, -1080p60...) to new_stem - each
     keeping its extension and what follows the clip's name - and moves their
     saved edits and export records with them. An export whose name doesn't
     start with the clip's keeps it. Retries for a moment like delete_clip.
-    Returns the clip's new file name."""
+    settled: whoever finished the clip says it's done (clip_claim.DONE), so
+    a new clip needn't wait RENAME_SETTLE_SECONDS. Returns the clip's new
+    file name."""
     clips = list_clips(folder)
     clip = next((c for c in clips if c["name"] == name), None)
     old_path = clip and resolve_clip(folder, name)
@@ -1193,7 +1305,7 @@ def rename_clip(folder, name, new_stem, editor, attempts=10, now=None):
         return name
     copy_suffixes = clip_naming.copy_suffixes()
     renames = [(name, stem + ext)]
-    for key in ("tracks_file", "small_file", "extra_file"):
+    for key in COPY_KEYS:
         if clip[key]:
             copy_stem, copy_ext = os.path.splitext(clip[key])
             renames.append((clip[key], stem + copy_stem[len(old_stem):] + copy_ext))
@@ -1207,7 +1319,7 @@ def rename_clip(folder, name, new_stem, editor, attempts=10, now=None):
     except OSError:
         others = []
     if any(n.endswith(".partial") and n.lstrip(".").startswith(old_stem) for n in others) \
-            or (now or time.time()) - clip["mtime"] < RENAME_SETTLE_SECONDS:
+            or not settled and (now or time.time()) - clip["mtime"] < RENAME_SETTLE_SECONDS:
         raise RenameError("This clip is still being saved - try again in a moment.")
     # Another clip with that name, or a file that would be listed as its copy (or it as theirs).
     taken = {os.path.splitext(n)[0].lower() for n in others}
@@ -1258,10 +1370,10 @@ def move_group(folder, clips, origins, name):
     clip = next((c for c in clips if c["name"] == name), None)
     if not clip:
         return []
-    group = [name] + [clip[key] for key in ("tracks_file", "small_file", "extra_file") if clip[key]]
+    group = [name] + [clip[key] for key in COPY_KEYS if clip[key]]
     for export in sorted(e for e, origin in origins.items() if origin == name):
         export_clip = next((c for c in clips if c["name"] == export), None)
-        group += [export] + [export_clip[key] for key in ("tracks_file", "small_file", "extra_file")
+        group += [export] + [export_clip[key] for key in COPY_KEYS
                              if export_clip and export_clip[key]]
     return group
 
@@ -1486,7 +1598,7 @@ def open_with_default_app(path):
 class ClipBrowserServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, folder_fn, token=None, thumbnailer=None, editor=None, port=0):
+    def __init__(self, folder_fn, token=None, thumbnailer=None, editor=None, port=0, open_request_path=None):
         super().__init__(("127.0.0.1", port), Handler)
         self.folder_fn = folder_fn
         self.folder_override = None  # a folder picked in the editor, until it closes
@@ -1494,6 +1606,7 @@ class ClipBrowserServer(ThreadingHTTPServer):
         self.thumbnailer = thumbnailer or Thumbnailer()
         self.editor = editor or Editor()
         self.on_quit = lambda: None  # api/quit - main() closes the window
+        self.open_request_path = open_request_path or OPEN_REQUEST_PATH
 
     def current_folder(self):
         return self.folder_override or self.folder_fn()
@@ -1752,10 +1865,15 @@ class Handler(BaseHTTPRequestHandler):
         elif route in UI_FILES:
             self._send_file(os.path.join(UI_DIR, UI_FILES[route]))
         elif route == "api/clips":
+            wanted = take_open_request(self.server.open_request_path)
+            if wanted:
+                folder = self._show_folder_of(wanted)
             clips, data = self._clips(folder)
             for clip in clips:
                 clip.pop("stamp")
-            self._json({"folder": folder, "clips": clips, "known_tags": clip_tags.TagStore.known(data)})
+            self._json({"folder": folder, "clips": clips, "known_tags": clip_tags.TagStore.known(data),
+                        "clip_folder": obs_config.load_clip_folder(),
+                        "open": os.path.basename(wanted) if wanted else None})
         elif route == "api/editors":
             self._json(editors_info())
         elif route == "api/project":
@@ -1863,6 +1981,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if route == "api/folder":
                 self._set_folder(body)
+            elif route == "api/clip-folder":
+                self._set_clip_folder(body)
+            elif route == "api/restart-obs":
+                error = obs_apply.restart_obs_with_queued_settings(log)
+                if error:
+                    self._json({"error": error}, 409)
+                else:
+                    self._json({"ok": True})
             elif route == "api/open":
                 self._open_editor(folder, body)
             elif route == "api/project":
@@ -2015,6 +2141,11 @@ class Handler(BaseHTTPRequestHandler):
         payload["can_layer"] = editor.can_layer()
         payload["assets"] = [public_asset(asset) for asset in editor.assets().values()]
         payload["gate_default_db"] = clip_edit.GATE_DEFAULT_DB
+        try:
+            payload["inputs"] = inputs_payload(inputs_file_of(folder, os.path.basename(clip)), info)
+        except Exception as exc:  # the edit still opens without it
+            log.warning(f"Couldn't read the clip's inputs: {exc}")
+            payload["inputs"] = None
         self._json(payload)
 
     def _import_asset(self):
@@ -2119,6 +2250,33 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(status)
 
+    def _show_folder_of(self, clip_path):
+        """Views the folder clip_path is in (Edit Now's clip): the clips
+        folder, or that one for now. Returns the folder shown."""
+        wanted = os.path.normcase(os.path.normpath(os.path.dirname(clip_path)))
+        if wanted != os.path.normcase(os.path.normpath(self.server.current_folder())) and os.path.isdir(wanted):
+            same = wanted == os.path.normcase(os.path.normpath(self.server.folder_fn()))
+            self.server.folder_override = None if same else os.path.normpath(os.path.dirname(clip_path))
+        return self.server.current_folder()
+
+    def _set_clip_folder(self, body):
+        """Makes path the folder OBS saves new clips to (the page's offer after
+        Change folder) - as Settings > Clip Output does. Clips already saved
+        stay where they are."""
+        path = body.get("path")
+        if not (isinstance(path, str) and os.path.isabs(path) and os.path.isdir(path)):
+            self._json({"error": f"The folder {path} isn't there."}, 400)
+            return
+        path = os.path.normpath(path)
+        if not os.access(path, os.W_OK):
+            self._json({"error": f"ClipEm can't save clips to {path} (no permission)."}, 400)
+            return
+        result = obs_apply.save_obs_settings({"clip_folder": path}, {"clip_folder": obs_config.load_clip_folder()})
+        log.info(f"Clips folder set to {path} from the editor ({result}).")
+        if result == "applied" or result == "unchanged":
+            self.server.folder_override = None  # it is the clips folder now
+        self._json({"result": result, "folder": self.server.current_folder()})
+
     def _set_folder(self, body):
         """Views another folder's clips (until the editor closes); an empty
         path goes back to the clips folder."""
@@ -2127,7 +2285,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": f"The folder {path} isn't there."}, 400)
             return
         self.server.folder_override = os.path.normpath(path) if path else None
-        self._json({"folder": self.server.current_folder()})
+        self._json({"folder": self.server.current_folder(), "clip_folder": obs_config.load_clip_folder()})
 
     def _open_editor(self, folder, body):
         path = file_to_edit(folder, body.get("name"))

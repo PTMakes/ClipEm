@@ -96,3 +96,70 @@ def test_reveal_and_play_only_open_clips_or_recorded_exports(server, tmp_path, m
     assert opened == []
     assert " 200 " in _raw(server, _post("api/play", b'{"name": "a.mp4"}'))
     assert opened == [os.path.realpath(tmp_path / "clips" / "a.mp4")]
+
+
+def _get_json(server, route):
+    import urllib.request
+
+    with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/tok/{route}", timeout=3) as res:
+        return json.loads(res.read())
+
+
+def _post_json(server, route, body):
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/tok/{route}",
+                                     data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=3) as res:
+            return res.status, json.loads(res.read())
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read())
+
+
+def test_edit_now_opens_its_clip_once(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(clip_browser, "OPEN_REQUEST_PATH", str(tmp_path / "open.json"))
+    server.open_request_path = str(tmp_path / "open.json")
+    clip_browser.request_open(str(tmp_path / "clips" / "a.mp4"))
+    assert _get_json(server, "api/clips")["open"] == "a.mp4"
+    assert _get_json(server, "api/clips")["open"] is None
+
+
+def test_edit_now_shows_the_clips_folder_again(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(clip_browser, "OPEN_REQUEST_PATH", str(tmp_path / "open.json"))
+    server.open_request_path = str(tmp_path / "open.json")
+    other = tmp_path / "other"
+    other.mkdir()
+    server.folder_override = str(other)
+    clip_browser.request_open(str(tmp_path / "clips" / "a.mp4"))
+    data = _get_json(server, "api/clips")
+    assert data["folder"] == str(tmp_path / "clips") and server.folder_override is None
+
+
+def test_an_old_open_request_is_ignored(tmp_path):
+    path = str(tmp_path / "open.json")
+    clip_browser.write_text_atomic(path, json.dumps({"path": "/clips/a.mp4", "at": 100}))
+    assert clip_browser.take_open_request(path, now=100 + clip_browser.OPEN_REQUEST_SECONDS + 1) is None
+    assert not os.path.exists(path)
+
+
+def test_making_a_folder_the_clips_folder(server, tmp_path, monkeypatch):
+    saved = []
+    monkeypatch.setattr(clip_browser.obs_apply, "save_obs_settings",
+                        lambda new, old: saved.append((new, old)) or "queued")
+    monkeypatch.setattr(clip_browser.obs_config, "load_clip_folder", lambda: "/old/clips")
+    other = tmp_path / "other"
+    other.mkdir()
+    status, data = _post_json(server, "api/clip-folder", {"path": str(other)})
+    assert status == 200 and data["result"] == "queued"
+    assert saved == [({"clip_folder": str(other)}, {"clip_folder": "/old/clips"})]
+    status, data = _post_json(server, "api/clip-folder", {"path": str(tmp_path / "missing")})
+    assert status == 400 and len(saved) == 1
+
+
+def test_restarting_obs_from_the_editor_reports_a_failure(server, monkeypatch):
+    monkeypatch.setattr(clip_browser.obs_apply, "restart_obs_with_queued_settings", lambda log: "OBS didn't close")
+    status, data = _post_json(server, "api/restart-obs", {})
+    assert status == 409 and data["error"] == "OBS didn't close"

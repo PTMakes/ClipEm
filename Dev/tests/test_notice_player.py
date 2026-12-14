@@ -1,0 +1,281 @@
+"""The clip-saved window's preview (tray-widget/notice_player.py) and how
+clip_notice.py uses it."""
+
+import io
+import os
+import shutil
+import subprocess
+import sys
+import time
+import types
+
+import pytest
+from conftest import SCRIPTS_DIR, TRAY_WIDGET_DIR
+
+sys.path.insert(0, TRAY_WIDGET_DIR)
+sys.path.insert(0, SCRIPTS_DIR)
+import clip_claim  # noqa: E402
+import clip_notice  # noqa: E402
+import notice_player  # noqa: E402
+
+FFMPEG = shutil.which("ffmpeg")
+
+
+def test_can_play_needs_rawvideo_out(monkeypatch):
+    monkeypatch.setattr(notice_player, "_features", {})
+    listings = {"-muxers": " E rawvideo        raw video\n E mp4 MP4\n", "-encoders": " V....D rawvideo  raw\n"}
+    run = lambda cmd, **_k: types.SimpleNamespace(stdout=listings[cmd[-1]])  # noqa: E731
+    assert notice_player.can_play("/ff", run=run)
+    monkeypatch.setattr(notice_player, "_features", {})
+    listings["-muxers"] = " E mp4 MP4\n E rawvideo_not  x\n"
+    assert not notice_player.can_play("/ff2", run=run)
+    assert not notice_player.can_play(None)
+
+
+@pytest.mark.parametrize("size, expected", [
+    ((1920, 1080), (370, 208)), ((1080, 1920), (116, 208)), ((None, None), (370, 208)), ((2560, 1080), (372, 156))])
+def test_preview_size_fits_the_box(size, expected):
+    assert notice_player.preview_size(*size, 372, 209) == expected
+
+
+def test_the_commands():
+    video = notice_player.video_command("ff", "/c.mkv", 1.5, 320, 180)
+    assert video[video.index("-ss") + 1] == "1.500" and video[-5:] == ["-f", "rawvideo", "-pix_fmt", "rgb24",
+                                                                       "pipe:1"]
+    assert "scale=320:180" in video[video.index("-vf") + 1]
+    audio = notice_player.audio_command("ff", "/c.mkv", 2)
+    assert audio[-3:] == ["-f", "s16le", "pipe:1"] and "-vn" in audio
+
+
+def test_linux_sound_goes_to_pipewire_else_pulse_else_alsa():
+    have = {"pw-cat", "paplay", "aplay"}
+    which = lambda name: f"/usr/bin/{name}" if name in have else None  # noqa: E731
+    assert notice_player.linux_audio_sink(which)[0] == "/usr/bin/pw-cat"
+    have.discard("pw-cat")
+    assert notice_player.linux_audio_sink(which)[0] == "/usr/bin/paplay"
+    have.discard("paplay")
+    assert notice_player.linux_audio_sink(which)[0] == "/usr/bin/aplay"
+    have.clear()
+    assert notice_player.linux_audio_sink(which) is None
+
+
+class _FakeFrames:
+    made = []
+
+    def __init__(self, ffmpeg, path, start, width, height, popen=None):
+        self.args = (path, start, width, height)
+        self.left = 3
+        self.stopped = False
+        _FakeFrames.made.append(self)
+
+    def get(self):
+        if self.left == 0:
+            return None
+        self.left -= 1
+        return bytes(self.args[2] * self.args[3] * 3)
+
+    def stop(self):
+        self.stopped = True
+
+
+class _FakeSound:
+    made = []
+
+    def __init__(self, ffmpeg, path, start, popen=None):
+        self.start, self.stopped = start, False
+        _FakeSound.made.append(self)
+
+    def stop(self):
+        self.stopped = True
+
+
+@pytest.fixture
+def preview(monkeypatch):
+    tk = pytest.importorskip("tkinter")
+    pytest.importorskip("PIL")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    import dark_theme
+
+    monkeypatch.setattr(notice_player, "can_play", lambda ffmpeg: True)
+    _FakeFrames.made, _FakeSound.made = [], []
+    used = []
+    player = notice_player.Preview(root, lambda v: v, dark_theme, 160, "ff", on_use=lambda: used.append(1),
+                                   frames=_FakeFrames, sound=_FakeSound)
+    player.used = used
+    player.root = root
+    yield player
+    player.close()
+    root.destroy()
+
+
+def _run(root, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        root.update()
+        time.sleep(0.005)
+
+
+def test_it_plays_muted_from_the_start_and_loops(preview):
+    preview.load("/c.mkv", {"width": 1920, "height": 1080, "duration": 4.0})
+    assert preview.size == (160, 90) and preview.playing and preview.muted
+    _run(preview.root, 0.4)
+    assert len(_FakeFrames.made) >= 2 and _FakeFrames.made[1].args[1] == 0.0  # round again from the start
+    assert _FakeFrames.made[0].stopped
+    assert not _FakeSound.made  # muted
+
+
+def test_sound_starts_where_the_picture_is_and_stops_with_mute(preview):
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    preview.position = 2.0
+    preview.started_at = time.monotonic()
+    preview.toggle_sound()
+    assert not preview.muted and _FakeSound.made and _FakeSound.made[-1].start == pytest.approx(2.0, abs=0.1)
+    preview.toggle_sound()
+    assert _FakeSound.made[-1].stopped and preview.audio is None
+    assert preview.used  # using it keeps the window open
+
+
+def test_pause_keeps_the_place_and_lets_go_of_the_file(preview):
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    preview.started_at = time.monotonic() - 3
+    preview.pause()
+    assert not preview.playing and preview.position == pytest.approx(3.0, abs=0.1)
+    assert _FakeFrames.made[-1].stopped and preview.frames is None
+    preview.toggle_play(by_user=True)
+    assert preview.playing and _FakeFrames.made[-1].args[1] == pytest.approx(3.0, abs=0.1)
+
+
+def test_a_renamed_clip_plays_on_from_its_new_name(preview):
+    preview.load("/old.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    preview.renamed("/new.mkv")
+    assert _FakeFrames.made[-1].args[0] == "/new.mkv"
+
+
+def test_a_clip_that_gives_no_frames_isnt_played_again_and_again(preview, monkeypatch):
+    class NoFrames(_FakeFrames):
+        def get(self):
+            return None
+
+    preview.make_frames = NoFrames
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    _run(preview.root, 0.2)
+    assert len(_FakeFrames.made) == 1 and not preview.playing
+
+
+@pytest.mark.skipif(not FFMPEG, reason="needs ffmpeg")
+def test_real_frames_come_out_the_size_asked(tmp_path):
+    if not notice_player.can_play(FFMPEG):
+        pytest.skip("this ffmpeg has no rawvideo")
+    clip = tmp_path / "c.mkv"
+    subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=1", "-c:v", "libx264",
+                    str(clip)], check=True)
+    frames = notice_player.Frames(FFMPEG, str(clip), 0.0, 64, 36)
+    got = []
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        frame = frames.get()
+        if frame is None:
+            break
+        if frame:
+            got.append(frame)
+        else:
+            time.sleep(0.01)
+    frames.stop()
+    assert 25 <= len(got) <= 31 and all(len(f) == 64 * 36 * 3 for f in got)
+
+
+# ---------------------------------------------------------------------------
+# In the clip-saved window
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def window(tmp_path, monkeypatch):
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    clip = tmp_path / "Replay-2026-12-13-01-02-03-Deadlock.mkv"
+    clip.write_bytes(b"x")
+    statuses = [{"clip": str(clip), "stage": clip_claim.NAMED}]
+    found = []
+    monkeypatch.setattr(notice_player, "find_ffmpeg", lambda: found.append("ffmpeg") or "ffmpeg")
+    monkeypatch.setattr(notice_player, "probe", lambda ffmpeg, path: {"width": 16, "height": 9, "duration": 5})
+    monkeypatch.setattr(clip_notice, "small_copy_seconds", lambda: None)
+    state = clip_notice.ClipState(str(clip), status=lambda _path: statuses[0])
+    state.poll()
+    notice = clip_notice.NoticeWindow(root, lambda v: v, state, [], 10, out=io.StringIO())
+    loaded = []
+    notice.preview.load = lambda path, info: loaded.append(path)
+    notice.statuses, notice.found, notice.loaded = statuses, found, loaded
+    yield notice
+    try:
+        root.destroy()
+    except tk.TclError:
+        pass
+
+
+def _settle(notice, seconds=0.3):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        notice.root.update()
+        notice._show_preview()
+        time.sleep(0.01)
+
+
+def test_on_windows_nothing_reads_the_clip_until_its_finished(window, monkeypatch):
+    monkeypatch.setattr(clip_notice.sys, "platform", "win32")
+    monkeypatch.setattr(window, "place", lambda: None)  # no Windows work area here
+    window._load_preview()
+    _settle(window)
+    assert window.found == [] and window.loaded == []
+    window.statuses[0] = dict(window.statuses[0], stage=clip_claim.DONE)
+    window.clip.poll()
+    window._load_preview()
+    _settle(window)
+    assert window.loaded == [window.clip.path]
+
+
+def test_elsewhere_it_plays_as_soon_as_obs_has_saved_it(window, monkeypatch):
+    monkeypatch.setattr(clip_notice.sys, "platform", "linux")
+    window._load_preview()
+    _settle(window)
+    assert window.loaded == [window.clip.path] and window._preview_state == "shown"
+
+
+def test_using_the_preview_keeps_the_window_open(window):
+    window.statuses[0] = dict(window.statuses[0], stage=clip_claim.DONE)
+    window.clip.poll()
+    assert not window.paused()
+    window._used_preview()
+    assert window.paused()
+
+
+def test_renaming_lets_go_of_the_clip_then_plays_on(window, monkeypatch):
+    calls = []
+    preview = window.preview
+    window._preview_state = "shown"
+    preview.playing = True
+    monkeypatch.setattr(preview, "now", lambda: 2.5)
+    monkeypatch.setattr(preview, "pause", lambda: calls.append("pause") or setattr(preview, "playing", False))
+    monkeypatch.setattr(preview, "play", lambda at: calls.append(("play", at)))
+    monkeypatch.setattr(preview, "renamed", lambda path: calls.append(("renamed", os.path.basename(path))))
+    was = window._let_go_of_clip()
+    assert calls == ["pause"] and was == (True, 2.5)
+    window.clip.renamed("Best.mkv")
+    window._carry_on(was)
+    assert calls[1:] == [("renamed", "Best.mkv"), ("play", 2.5)]
+
+
+def test_a_clip_ffmpeg_cant_read_gets_no_preview(window, monkeypatch):
+    monkeypatch.setattr(notice_player, "probe", lambda ffmpeg, path: {})
+    monkeypatch.setattr(clip_notice.sys, "platform", "linux")
+    window._load_preview()
+    _settle(window)
+    assert window.loaded == [] and window._preview_state == "none" and not window.preview.frame.winfo_manager()

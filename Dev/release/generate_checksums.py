@@ -14,6 +14,7 @@ from release_common import release_asset_url, sha256_of_file, write_json_atomic
 # Built at release time and git-ignored, but shipped (release.sh stages them by hand).
 SHIPPED_IGNORED = (
     ("Tools", "clipem-app-capture.exe"),  # build/build-app-capture.sh
+    ("Tools", "clipem-keys"),  # build/build-input-helper.sh
     ("OBS-Plugin", "linux", "clipem-obs.so"),  # build/build-obs-plugin.sh
     ("OBS-Plugin", "windows", "clipem-obs.dll"),
 )

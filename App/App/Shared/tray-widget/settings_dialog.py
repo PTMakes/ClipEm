@@ -54,11 +54,13 @@ import dark_theme  # noqa: E402
 import detection_help  # noqa: E402
 import editor_install  # noqa: E402
 import file_dialogs  # noqa: E402
+import input_overlay_form  # noqa: E402
 import key_picker  # noqa: E402
 import log_viewer  # noqa: E402
 import mic_filter  # noqa: E402
 import naming_form  # noqa: E402
 import new_badge  # noqa: E402
+import obs_apply  # noqa: E402
 import obs_config  # noqa: E402
 import obs_process  # noqa: E402
 import popups  # noqa: E402
@@ -89,7 +91,6 @@ from autostart import (  # noqa: E402
 from bug_report_dialog import reveal_file  # noqa: E402
 from clipem_common import (  # noqa: E402
     APP_DIR,
-    OBS_RESTART_FLAG,
     REOPEN_EDITOR_FLAG,
     ROOT_DIR,
     acquire_instance_lock,
@@ -137,37 +138,13 @@ def start_run_py(extra_args=()):
 
 
 def restart_obs_with_queued_settings():
-    """Closes OBS (stopping its outputs first, so it doesn't stop to ask
-    "are you sure?"), applies the queued settings and starts it again via
-    run.py. Returns None on success, or an error message."""
-    # Queued settings aren't applied yet, so the websocket settings on disk
-    # are still the running OBS's - close_obs_stopping_outputs connects with those.
-    if not obs_process.close_obs_stopping_outputs(log):
-        return (
-            "OBS didn't close (it may be showing a dialog). Your settings are saved "
-            "and will apply the next time ClipEm starts OBS."
-        )
-    applied = obs_config.apply_pending_obs_settings()
-    log.info(f"Restart OBS: applied {sorted(applied)}")
-    # The tray widget keeps running: tell run.py that's expected, or it asks
-    # whether to start "a second copy of ClipEm".
-    start_run_py([OBS_RESTART_FLAG])
-    return None
+    """obs_apply's, starting run.py through start_run_py."""
+    return obs_apply.restart_obs_with_queued_settings(log, start_run_py)
 
 
 def save_obs_settings(obs_settings, initial_obs_settings):
-    """Saves whichever OBS settings differ from what the dialog opened with.
-    They're queued first either way, so nothing is lost if applying fails
-    halfway; then applied straight away unless OBS is running. Returns
-    "unchanged", "applied", or "queued" (OBS is running - offer a restart)."""
-    changed = {k: v for k, v in obs_settings.items() if v != initial_obs_settings.get(k)}
-    if not changed:
-        return "unchanged"
-    obs_config.queue_obs_settings(changed)
-    if obs_process.obs_running():
-        return "queued"
-    obs_config.apply_pending_obs_settings()
-    return "applied"
+    """obs_apply.save_obs_settings - see there."""
+    return obs_apply.save_obs_settings(obs_settings, initial_obs_settings)
 
 
 UPDATE_PENDING_MESSAGE = "The update will be installed the next time ClipEm starts."
@@ -217,6 +194,30 @@ UNINSTALL_FOLDER_MESSAGE = (
     "saved them there.")
 
 
+def key_helper_installed():
+    """Linux: the input overlay's key helper (input_helper.py) is set up."""
+    if not sys.platform.startswith("linux"):
+        return False
+    import input_capture
+
+    return os.path.exists(input_capture.HELPER_PATH) or os.path.exists(input_capture.ALLOW_PATH)
+
+
+def remove_key_helper(log=print):
+    """Takes the key helper, its group, rule and allow list off the system
+    (through pkexec - it asks for the password). Left there if not given."""
+    if not key_helper_installed():
+        return
+    import input_helper
+
+    try:
+        input_helper.remove()
+        log("Removed the input overlay's key helper")
+    except input_helper.SetupError as exc:
+        log(f"The input overlay's key helper is still installed ({exc}) - "
+            "remove it with: sudo bash clipem-input-setup.sh remove")
+
+
 def uninstall_clipem(log=print, pid=None):
     """Settings' Uninstall: closes OBS, the clip editor and the tray, removes
     the entries outside the ClipEm folder, and hands the files over to the
@@ -230,6 +231,7 @@ def uninstall_clipem(log=print, pid=None):
     stop_clip_editor(log)
     stop_tray_widget(log)
     uninstall.remove_entries(log)
+    remove_key_helper(log)
     if sys.platform == "win32":
         exe = uninstall.windows_uninstaller()
         if not exe:
@@ -725,6 +727,35 @@ def open_dialog(start_tab=None, highlight=()):
     ).grid(row=next_row, column=0, columnspan=2, sticky="w")
     next_row += 1
 
+    # The clip-saved window (clip_notice.py): Copy, Edit Now, Delete, rename.
+    clip_window_var = tk.BooleanVar(value=bool(run_config.get("clip_saved_window", True)))
+    clip_window_seconds_var = tk.StringVar(value=str(run_config.get("clip_saved_window_seconds", 10)))
+    clip_window_row = tk.Frame(frame)
+    clip_window_row.grid(row=next_row, column=0, columnspan=2, sticky="w")
+    clip_window_check = tk.Checkbutton(
+        clip_window_row, text="Show the clip-saved window after each clip, closing after",
+        variable=clip_window_var,
+    )
+    clip_window_check.pack(side="left")
+    clip_window_seconds = tk.Entry(clip_window_row, textvariable=clip_window_seconds_var, width=4)
+    clip_window_seconds.pack(side="left", padx=(px(4), px(4)))
+    tk.Label(clip_window_row, text="seconds").pack(side="left")
+    info_button(
+        clip_window_row, "Clip-Saved Window",
+        "A small window in the corner of the screen after every clip, over the game, without taking "
+        "the keyboard from it. It has the clip's name (click it to rename the clip) and game (pick "
+        "another, or type one), and buttons to copy the clip - ready to paste into Discord - or its "
+        "smaller copy, open it in the editor, or move it to the Trash (it asks first). It closes by "
+        "itself, but not while the mouse is over it.",
+    ).pack(side="left", padx=(px(6), 0))
+
+    def on_clip_window_toggle():
+        clip_window_seconds.config(state="normal" if clip_window_var.get() else "disabled")
+
+    clip_window_check.config(command=on_clip_window_toggle)
+    on_clip_window_toggle()
+    next_row += 1
+
     # --- Where clips are saved, and whether audio sources get their own tracks.
     section("Clip Output", TAB_OUTPUT)
     tk.Label(frame, text="Save clips to:").grid(row=next_row, column=0, sticky="w")
@@ -1059,6 +1090,28 @@ def open_dialog(start_tab=None, highlight=()):
                 "export_encoders": setup.encoders.export_options(ffmpeg, found=found)}
 
     run_in_background(root, find_devices, on_devices)
+
+    # --- The editor's input overlay (input_overlay_form.py): off until turned
+    # on, and the allowed keys are all it can see. Its "i": input_privacy.py.
+    section("Input Overlay", TAB_RECORDING)
+
+    def overlay_info_button(parent):
+        def show():
+            import input_privacy
+            try:
+                current = overlay_form.value()
+            except ValueError:
+                current = overlay_form.settings
+            input_privacy.open_privacy(root, current, px=px, run_in_background=run_in_background)
+
+        return tk.Button(parent, text="i", image=info_button_image, compound="center", width=px(17), height=px(17),
+                         padx=0, pady=0, font=("", 9, "bold"), cursor="hand2", command=show)
+
+    overlay_form = input_overlay_form.InputOverlayForm(
+        frame, run_config.get("input_overlay"), px=px,
+        confirm=lambda title, text: popups.askyesno(title, text, parent=root), info_button=overlay_info_button)
+    overlay_form.grid(row=next_row, column=0, columnspan=2, sticky="w")
+    next_row += 1
 
     # --- Which editor the tray's editor item opens: ClipEm's own, the user's
     # (editor_install.py), or none at all.
@@ -1925,8 +1978,9 @@ def open_dialog(start_tab=None, highlight=()):
         tk.Label(
             body, justify="left", wraplength=px(380),
             text=(f"Removes ClipEm from {ROOT_DIR}: ClipEm itself, its OBS and all their settings, and "
-                  f"its autostart, shortcuts and menu entries. {clips}\n\nThis closes OBS and the tray "
-                  "icon - the current replay buffer is not saved."),
+                  f"its autostart, shortcuts and menu entries"
+                  f"{' - and the input overlay key helper, which asks for your password' if key_helper_installed() else ''}"
+                  f". {clips}\n\nThis closes OBS and the tray icon - the current replay buffer is not saved."),
         ).pack(anchor="w")
 
         def on_confirm():
@@ -2090,6 +2144,15 @@ def open_dialog(start_tab=None, highlight=()):
         if values and values[0] > 0:
             # Never longer than the (possibly just changed) replay buffer.
             obs_settings["clip_reexport"].update(target_mb=values[0], crop_seconds=min(values[1], buffer_seconds))
+        window_seconds_text = clip_window_seconds_var.get().strip()
+        if not window_seconds_text.isdigit() or not 3 <= int(window_seconds_text) <= 120:
+            popups.showerror("Clip Sound", "The clip-saved window closes after 3 to 120 seconds.", parent=root)
+            return
+        try:
+            overlay_settings = overlay_form.value()
+        except ValueError as exc:
+            popups.showerror("Input Overlay", str(exc), parent=root)
+            return
         editor_numbers = {}
         for key, var, label in (("editor_discord_mb", discord_mb_var, "The Discord export size"),
                                 ("editor_asset_days", asset_days_var, "The days to keep unused imports")):
@@ -2149,10 +2212,14 @@ def open_dialog(start_tab=None, highlight=()):
             if not run_config["custom_colors"]:
                 del run_config["custom_colors"]
             run_config["clip_saved_notification"] = bool(clip_notification_var.get())
+            run_config["clip_saved_window"] = bool(clip_window_var.get())
+            run_config["clip_saved_window_seconds"] = int(window_seconds_text)
+            run_config["input_overlay"] = overlay_settings  # the tray rereads it every few seconds
             save_run_config(run_config)
         except Exception as exc:
             popups.showerror("Save Failed", f"Couldn't save screen-detection and disk-space settings: {exc}")
             return
+        set_up_key_helper(overlay_settings)
         # The editor and the tray menu pick the colors up themselves (they
         # poll run_config); this window is rebuilt with them once it closes.
         if appearance != initial_appearance:
@@ -2168,6 +2235,34 @@ def open_dialog(start_tab=None, highlight=()):
                               lambda: finish_save(outcome))
         else:
             finish_save(outcome)
+
+    def set_up_key_helper(overlay_settings):
+        """On Linux, the key helper the overlay records with - set up, or its
+        allow list brought up to date, with the user's say and password."""
+        if not (sys.platform.startswith("linux") and overlay_settings["record"] and overlay_settings["keys"]):
+            return
+        import input_helper
+
+        how = input_helper.needs_setup(overlay_settings["keys"])
+        if how is None:
+            return
+        keys = input_overlay_form.key_list_text(overlay_settings["keys"])
+        if how == "install":
+            text = ("To see the allowed keys on Linux, ClipEm sets up its key helper, clipem-keys: it alone may read "
+                    "keyboards and mice, and it reports only these keys: " + keys + ". You aren't added to any "
+                    "group. The system asks for your password. Set it up now?")
+        else:
+            text = f"The key helper's list of allowed keys needs updating to: {keys}. The system asks for your password."
+        if not popups.askyesno("Input Overlay", text, parent=root):
+            return
+        status_var.set("Setting up the key helper...")
+        root.update_idletasks()
+        try:
+            input_helper.setup(overlay_settings["keys"], how)
+        except input_helper.SetupError as exc:
+            popups.showerror("Input Overlay", str(exc), parent=root)
+        finally:
+            status_var.set("")
 
     def ask_clip_transfer(old, new):
         """What to do with the clips left in the old folder: "move", "copy",

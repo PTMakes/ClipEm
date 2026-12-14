@@ -1393,16 +1393,73 @@ if (window.clipem && window.clipem.chooseFolder) {
     try {
       const path = await window.clipem.chooseFolder(state.folder);
       if (!path) return; // cancelled
-      await api("api/folder", { path });
+      const shown = await api("api/folder", { path });
       state.clips = [];
       state.selected = null;
       state.picked = new Set();
       await loadClips();
       setStatus(`Viewing clips in ${path}`);
+      folderOffer(shown.folder, shown.clip_folder);
     } catch (err) {
       setStatus(err.message, true);
     }
   });
+}
+
+// After Change folder, when it isn't where OBS saves clips: offer to save
+// new clips there too (clip_browser.py's api/clip-folder, the same change as
+// Settings > Clip Output). In the page, not a dialog; existing clips stay put.
+function samePath(a, b) {
+  const norm = (p) => String(p || "").replace(/[\\/]+$/, "");
+  return navigator.platform.startsWith("Win") ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
+}
+
+function folderOffer(folder, clipFolder) {
+  const box = $("folder-offer");
+  const text = $("folder-offer-text");
+  const yes = $("folder-offer-yes");
+  const no = $("folder-offer-no");
+  box.classList.remove("error");
+  if (!folder || !clipFolder || samePath(folder, clipFolder)) {
+    box.hidden = true;
+    return;
+  }
+  const show = (message, yesLabel, noLabel, onYes, error = false) => {
+    text.textContent = message;
+    box.classList.toggle("error", error);
+    yes.hidden = !yesLabel;
+    yes.textContent = yesLabel || "";
+    yes.disabled = false;
+    no.textContent = noLabel;
+    yes.onclick = onYes;
+    no.onclick = () => { box.hidden = true; };
+    box.hidden = false;
+  };
+  const restart = async () => {
+    yes.disabled = true;
+    text.textContent = "Restarting OBS...";
+    try {
+      await api("api/restart-obs", {});
+      show("OBS restarted - new clips are saved here.", null, "OK");
+    } catch (err) {
+      show(err.message, "Try again", "Later", restart, true);
+    }
+  };
+  const apply = async () => {
+    yes.disabled = true;
+    try {
+      const result = await api("api/clip-folder", { path: folder });
+      await loadClips();
+      if (result.result === "queued") {
+        show("Saved. Restart OBS to start saving new clips here.", "Restart OBS now", "Later", restart);
+      } else {
+        show("New clips will be saved here.", null, "OK");
+      }
+    } catch (err) {
+      show(`Couldn't change the clips folder: ${err.message}`, "Try again", "Not now", apply, true);
+    }
+  };
+  show("Save new clips here too?", "Make this the clips folder", "Not now", apply);
 }
 
 // ---------------------------------------------------------------------------
@@ -1459,12 +1516,17 @@ async function loadClips(open = null) {
     const loaded = state.selected && editSource(state.clips, state.selected);
     state.clips = data.clips;
     state.knownTags = data.known_tags || [];
+    if (state.folder && !samePath(state.folder, data.folder)) $("folder-offer").hidden = true;
     state.folder = data.folder;
     const folderBox = $("folder-path");
     folderBox.value = data.folder;
     folderBox.title = data.folder;
     renderList();
-    if (!selectedClip()) {
+    // Edit Now in the clip-saved window (clip_browser.take_open_request).
+    if (data.open && data.clips.some((c) => c.name === data.open)) {
+      select(data.open);
+      window.focus();
+    } else if (!selectedClip()) {
       // First load (or the selected clip was deleted): open the latest one.
       state.selected = null;
       const pick = open && data.clips.some((c) => c.name === open) ? open : newest;

@@ -124,6 +124,7 @@ def active_app_file(tmp_path, monkeypatch):
     monkeypatch.setattr(clip_naming, "ACTIVE_APP_PATH", str(tmp_path / "cache" / "active_app.json"))
     # Who finishes each saved clip (tray or OBS script) - never the real claims.
     monkeypatch.setattr(clip_claim, "CLAIMS_DIR", str(tmp_path / "cache" / "clip_claims"))
+    monkeypatch.setattr(clip_claim, "STATUS_DIR", str(tmp_path / "cache" / "clip_status"))
 
 
 @pytest.fixture

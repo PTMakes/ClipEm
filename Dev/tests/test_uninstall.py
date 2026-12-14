@@ -142,6 +142,7 @@ def _settings(monkeypatch, system, closes=True, exe=None):
     monkeypatch.setattr(settings_dialog, "stop_clip_editor", lambda log: calls.append("editor"))
     monkeypatch.setattr(settings_dialog, "stop_tray_widget", lambda log: calls.append("tray"))
     monkeypatch.setattr(settings_dialog.uninstall, "remove_entries", lambda log: calls.append("entries"))
+    monkeypatch.setattr(settings_dialog, "remove_key_helper", lambda log: calls.append("key helper"))
     monkeypatch.setattr(settings_dialog.uninstall, "windows_uninstaller", lambda: exe)
     monkeypatch.setattr(settings_dialog.uninstall, "start_windows_uninstaller",
                         lambda path, pid: calls.append(("uninstaller", path, pid)))
@@ -153,14 +154,14 @@ def _settings(monkeypatch, system, closes=True, exe=None):
 def test_settings_closes_clipem_then_hands_over_to_the_uninstaller(monkeypatch):
     settings_dialog, calls = _settings(monkeypatch, "win32", exe=r"C:\ClipEm\Uninstall.exe")
     assert settings_dialog.uninstall_clipem(log=print, pid=42) == "uninstaller"
-    assert calls == ["editor", "tray", "entries", ("uninstaller", r"C:\ClipEm\Uninstall.exe", 42)]
+    assert calls == ["editor", "tray", "entries", "key helper", ("uninstaller", r"C:\ClipEm\Uninstall.exe", 42)]
 
     settings_dialog, calls = _settings(monkeypatch, "linux")
     assert settings_dialog.uninstall_clipem(log=print, pid=42) == "files"
-    assert calls == ["editor", "tray", "entries", ("files", 42)]
+    assert calls == ["editor", "tray", "entries", "key helper", ("files", 42)]
 
     settings_dialog, calls = _settings(monkeypatch, "win32", exe=None)  # a copy of the folder
-    assert settings_dialog.uninstall_clipem(log=print, pid=42) == "folder" and calls[-1] == "entries"
+    assert settings_dialog.uninstall_clipem(log=print, pid=42) == "folder" and calls[-1] == "key helper"
 
 
 def test_nothing_is_removed_while_obs_wont_close(monkeypatch):
@@ -185,3 +186,26 @@ def test_the_uninstaller_starts_only_once_settings_has_exited(tmp_path):
     while not marker.exists() and time.monotonic() < deadline:
         time.sleep(0.2)
     assert marker.exists()
+
+
+def test_uninstalling_takes_the_key_helper_off_the_system(monkeypatch):
+    sys.path.insert(0, TRAY_WIDGET_DIR)
+    import input_helper
+    import settings_dialog
+
+    removed, logged = [], []
+    monkeypatch.setattr(settings_dialog, "key_helper_installed", lambda: True)
+    monkeypatch.setattr(input_helper, "remove", lambda: removed.append(True))
+    settings_dialog.remove_key_helper(logged.append)
+    assert removed and logged == ["Removed the input overlay's key helper"]
+
+    def refused():
+        raise input_helper.SetupError("Not set up - the password wasn't given.")
+
+    monkeypatch.setattr(input_helper, "remove", refused)
+    settings_dialog.remove_key_helper(logged.append)
+    assert "still installed" in logged[-1] and "clipem-input-setup.sh remove" in logged[-1]
+    monkeypatch.setattr(settings_dialog, "key_helper_installed", lambda: False)
+    monkeypatch.setattr(input_helper, "remove", lambda: removed.append("again"))
+    settings_dialog.remove_key_helper(logged.append)
+    assert removed == [True]

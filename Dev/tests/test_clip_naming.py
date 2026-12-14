@@ -562,3 +562,47 @@ def test_a_clip_name_never_starts_with_a_dot():
     assert clip_naming.validate(naming(prefix=".Clip", prefix_on=False)) is None
     settings = naming(order=["app", "prefix", "id", "date"])
     assert clip_naming.stem(settings, WHEN, app=".hack").startswith("hack-Replay")
+
+
+@pytest.mark.parametrize("name, app, settings, expected", [
+    ("Replay-2026-10-25-21-50-07-Deadlock.mkv", "Valorant.exe", {}, "Replay-2026-10-25-21-50-07-Valorant"),
+    ("Replay-2026-10-25-21-50-07.mkv", "Left 4 Dead 2", {}, "Replay-2026-10-25-21-50-07-Left-4-Dead-2"),
+    ("Replay-2026-10-25-21-50-07-Deadlock.mkv", "", {}, "Replay-2026-10-25-21-50-07"),
+    ("Deadlock-Replay-0042-2026-10-25-21-50-07.mkv", "CS2",
+     {"order": ["app", "prefix", "id", "date"], "id": "number"}, "CS2-Replay-0042-2026-10-25-21-50-07"),
+    ("Replay-0042-2026-10-25-21-50-07.mkv", "CS2",
+     {"order": ["app", "prefix", "id", "date"], "id": "number"}, "CS2-Replay-0042-2026-10-25-21-50-07"),
+    ("Replay-Deadlock-2026-10-25-21-50-07-2.mkv", "CS2",
+     {"order": ["prefix", "app", "date", "id"]}, "Replay-CS2-2026-10-25-21-50-07-2"),
+])
+def test_with_app_changes_only_the_game(name, app, settings, expected):
+    assert clip_naming.with_app(name, app, {**clip_naming.DEFAULTS, **settings}) == expected
+
+
+def test_with_app_needs_a_game_part_and_a_name_the_settings_made():
+    assert clip_naming.with_app("Replay-2026-10-25-21-50-07.mkv", "X", {**clip_naming.DEFAULTS, "app": False}) is None
+    assert clip_naming.with_app("my holiday.mkv", "X", dict(clip_naming.DEFAULTS)) is None
+
+
+def test_a_rename_takes_the_clips_inputs_with_it(tmp_path):
+    clip = tmp_path / "Replay 2026-10-25 21-50-07.mkv"
+    clip.write_bytes(b"x")
+    (tmp_path / "Replay 2026-10-25 21-50-07-inputs.json").write_text("{}")
+    settings = {**clip_naming.DEFAULTS, "app": False}
+    renamed = clip_naming.rename_clip(str(clip), settings, now=datetime.datetime(2026, 10, 25, 21, 50, 7))
+    assert sorted(os.listdir(tmp_path)) == ["Replay-2026-10-25-21-50-07-inputs.json", "Replay-2026-10-25-21-50-07.mkv"]
+    assert clip_naming.find_inputs(renamed, settings) == str(tmp_path / "Replay-2026-10-25-21-50-07-inputs.json")
+
+
+def test_a_rename_waits_a_moment_for_the_inputs_only_while_recording_them(tmp_path, monkeypatch):
+    clip = tmp_path / "Replay.mkv"
+    clip.write_bytes(b"x")
+    waited = []
+    monkeypatch.setattr(clip_naming, "recording_inputs", lambda path=None: False)
+    monkeypatch.setattr(clip_naming, "_move_inputs", lambda *args: waited.append(args[4]))
+    clip_naming.rename_clip(str(clip), {**clip_naming.DEFAULTS, "app": False}, now=datetime.datetime(2026, 1, 2))
+    monkeypatch.setattr(clip_naming, "recording_inputs", lambda path=None: True)
+    clip = tmp_path / "Replay2.mkv"
+    clip.write_bytes(b"x")
+    clip_naming.rename_clip(str(clip), {**clip_naming.DEFAULTS, "app": False}, now=datetime.datetime(2026, 1, 3))
+    assert waited == [0, clip_naming.INPUTS_WAIT_SECONDS]

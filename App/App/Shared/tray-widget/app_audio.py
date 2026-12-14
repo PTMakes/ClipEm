@@ -356,6 +356,30 @@ def window_label(window, stream):
     return stream.label if stream else name or app.rsplit(".", 1)[-1]
 
 
+def app_choices(streams, windows=()):
+    """Labels for the clip-saved window's game list (clip_notice.py): the
+    windows on the captured screen, top first, then every app with sound
+    (playing first) - ClipEm's own, the desktop's shell and duplicates left
+    out."""
+    labels = []
+    for window in reversed(list(windows)):
+        key = _app_key(window.get("app", ""))
+        if not key or key in SHELL_WINDOWS or is_ignored(key, window.get("title")):
+            continue
+        stream = next((s for s in streams if s.key == key or (s.pid and s.pid == window.get("pid"))), None)
+        labels.append(window_label(window, stream))
+    for stream in sorted(streams, key=lambda s: bool(s.corked)):
+        if not is_ignored(stream.exe, stream.label):
+            labels.append(stream.label)
+    seen, unique = set(), []
+    for label in labels:
+        label = str(label or "").strip()
+        if label and label.lower() not in seen:
+            seen.add(label.lower())
+            unique.append(label)
+    return unique
+
+
 class ActiveApp:
     """Which app a clip saved now is of. Of what's been seen in the last
     ACTIVE_HOLD_SECONDS: a fullscreen window on the captured screen, then its

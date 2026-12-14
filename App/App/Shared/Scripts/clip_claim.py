@@ -9,9 +9,16 @@ waits CLAIM_WAIT_SECONDS, and finishes whatever the tray didn't claim by then
 disconnected or restarting when the clip was saved, or isn't running at all.
 Two writers on one clip would race, so a claim is a file created with
 O_EXCL - only one of them can ever make it. No OBS imports here.
+
+Whichever finishes it also notes how far it got (note()): "named" once the
+clip has its name, "done" when its copies are made too - for the clip-saved
+window (tray-widget/clip_notice.py), which can't act on a clip that's still
+being renamed or cut. Keyed by the path OBS saved it at, which is all the
+window knows of it.
 """
 
 import hashlib
+import json
 import os
 import time
 
@@ -22,6 +29,8 @@ CLAIMS_DIR = os.path.join(os.path.dirname(SHARED_DIR), "cache", "clip_claims")
 CLAIM_WAIT_SECONDS = 8
 # Claims are only needed while both could still act on the save.
 CLAIM_KEEP_SECONDS = 24 * 60 * 60
+STATUS_DIR = os.path.join(os.path.dirname(SHARED_DIR), "cache", "clip_status")
+NAMED, DONE = "named", "done"
 
 
 def _key(clip_path):
@@ -70,3 +79,33 @@ def claimed_by(clip_path, directory=None):
             return f.read().split(" ", 1)[0] or None
     except OSError:
         return None
+
+
+def note(saved_path, clip_path, stage, directory=None, now=None):
+    """Records that the clip OBS saved at saved_path is now clip_path, and
+    has got to `stage` (NAMED or DONE). Never raises: the window just waits
+    for a while and then makes do without it."""
+    directory = directory or STATUS_DIR
+    now = time.time() if now is None else now
+    path = os.path.join(directory, _key(saved_path))
+    try:
+        os.makedirs(directory, exist_ok=True)
+        _prune(directory, now)
+        partial = f"{path}.partial"
+        with open(partial, "w", encoding="utf-8") as f:
+            json.dump({"saved": saved_path, "clip": clip_path, "stage": stage, "at": now}, f)
+        os.replace(partial, path)
+    except OSError:
+        pass
+
+
+def status(saved_path, directory=None):
+    """{"clip", "stage", "at"} as note() last wrote it for saved_path, or None."""
+    try:
+        with open(os.path.join(directory or STATUS_DIR, _key(saved_path)), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("clip"), str) or data.get("stage") not in (NAMED, DONE):
+        return None
+    return data

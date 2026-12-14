@@ -25,6 +25,7 @@ import datetime
 import json
 import os
 import re
+import time
 import uuid
 
 import replace_file
@@ -281,6 +282,57 @@ def app_of(name, settings=None):
     return None
 
 
+def _parts_pattern(settings):
+    """Like _app_pattern, but with every part in its own group (prefix, id,
+    date, app) and whatever follows them in "rest" - for putting a name back
+    together with one part changed."""
+    between = rf"(?:{re.escape(settings['separator'])}| )"
+    shown = [key for key in settings["order"]
+             if not (key == "prefix" and not (settings["prefix_on"] and settings["prefix"])
+                     or key == "date" and not settings["date"] or key == "id" and settings["id"] == ID_NONE
+                     or key == "app" and not settings["app"])]
+    if not [key for key in shown if key != "app"]:
+        return None
+    app_last = bool(shown) and shown[-1] == "app"
+    pattern, started = "", False
+    for key in shown:
+        if key == "app":
+            app = r"(?P<app>.+)" if app_last else r"(?P<app>.+?)"
+            pattern += rf"(?:{between}{app})?" if started else rf"(?:{app}{between})?"
+            continue
+        part = {"prefix": re.escape(_no_spaces(settings["prefix"], settings["separator"])),
+                "id": r"\d{1,12}" if settings["id"] == ID_NUMBER else r"[0-9a-fA-F-]{36}",
+                "date": _date_pattern(settings)}[key]
+        pattern += (between if started else "") + f"(?P<{key}>{part})"
+        started = True
+    tail = "" if app_last else rf"(?P<rest>{between}.*)?"
+    return re.compile(rf"^{pattern}{tail}$")
+
+
+def app_name(app):
+    """A game or app as it goes in a clip's name (stem's rules)."""
+    return re.sub(r"\.exe$", "", str(app or "").strip(), flags=re.I)[:MAX_APP_LENGTH].strip(" .")
+
+
+def with_app(name, app, settings=None):
+    """The clip `name`'s stem with its game or app part changed to `app`
+    (none, if app is empty) - everything else as it was. None if the naming
+    settings have no game part, or the name isn't one they made."""
+    settings = settings or load()
+    if not settings["app"]:
+        return None
+    pattern = _parts_pattern(settings)
+    base = os.path.splitext(name)[0]
+    match = pattern and pattern.match(base)
+    if not match:
+        return None
+    separator = settings["separator"]
+    values = {key: match.groupdict().get(key) for key in PARTS}
+    values["app"] = _no_spaces(app_name(app), separator)
+    joined = separator.join(values[key] for key in settings["order"] if values[key])
+    return (joined + (match.groupdict().get("rest") or "")).lstrip(".") or base
+
+
 def next_number(folder, settings):
     """One more than the highest number a clip with this prefix has in folder,
     or the starting number if that's higher."""
@@ -335,6 +387,7 @@ def rename_clip(clip_path, settings=None, now=None, log=print):
             log(f"couldn't rename {clip_path} to {os.path.basename(target)} ({exc}) - keeping OBS's name")
             return clip_path
     log(f"renamed {name} to {os.path.basename(target)}")
+    _move_inputs(clip_path, target, settings, log, INPUTS_WAIT_SECONDS if recording_inputs() else 0, time.sleep)
     return target
 
 
@@ -358,6 +411,61 @@ def tracks_path(clip_path, settings=None):
 
 def extra_path(clip_path, settings=None):
     return copy_path(clip_path, suffix(settings or load(), "extra"), ".mkv")
+
+
+INPUTS_KEY = "inputs"  # "<clip>-inputs.json": the keys and buttons pressed (tray-widget/input_capture.py)
+INPUTS_EXT = ".json"
+
+
+def inputs_suffixes(settings=None):
+    """What the input overlay's file adds to its clip's name: with the
+    separator in use, and the default's."""
+    settings = settings or load()
+    return list(dict.fromkeys([settings["separator"] + INPUTS_KEY, "-" + INPUTS_KEY]))
+
+
+def inputs_path(clip_path, settings=None):
+    return copy_path(clip_path, inputs_suffixes(settings)[0], INPUTS_EXT)
+
+
+def find_inputs(clip_path, settings=None):
+    """The clip's input overlay file, if it has one."""
+    for suffix in inputs_suffixes(settings):
+        path = copy_path(clip_path, suffix, INPUTS_EXT)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def recording_inputs(path=None):
+    """Settings > Input Overlay's "Record" (run_config.json input_overlay.record)."""
+    try:
+        with open(path or RUN_CONFIG_PATH, encoding="utf-8") as f:
+            overlay = json.load(f).get("input_overlay")
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(overlay, dict) and overlay.get("record") is True
+
+
+# How long a rename waits for the tray to write the clip's input file: it
+# does that as OBS's save event comes in, a moment after OBS made the clip.
+INPUTS_WAIT_SECONDS = 1.0
+
+
+def _move_inputs(old_clip, new_clip, settings, log, wait_seconds, sleep):
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        found = find_inputs(old_clip, settings)
+        if found or time.monotonic() >= deadline:
+            break
+        sleep(0.05)
+    if not found:
+        return
+    target = inputs_path(new_clip, settings)
+    try:
+        replace_file.rename_new(found, target)
+    except OSError as exc:
+        log(f"couldn't move {os.path.basename(found)} along with its clip ({exc})")
 
 
 def copy_suffixes(settings=None):

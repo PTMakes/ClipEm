@@ -1,0 +1,787 @@
+"""The clip-saved window: a small always-on-top window in the corner of the
+screen when a clip is saved (the tray widget starts one per save - see
+tray_widget.ClipNotices), in ClipEm's theme. It shows the clip's name (click
+to rename it) and game (pick another from the apps the tray saw, or type
+one), and has Copy (the clip onto the clipboard, ready to paste into
+Discord), Copy Last N Seconds (its smaller copy, when Settings makes one),
+Edit Now and Delete - which asks first, in the window itself, at its bottom
+left.
+
+A clip is renamed and cut by whichever finishes it (the tray or ClipEm's OBS
+script) after OBS saves it, so until that's done (clip_claim.status) the
+buttons wait: Copy once it has its name, the rest once it's finished.
+
+The window closes by itself after Settings' number of seconds once the clip
+is ready, not while the mouse is over it or something is being typed or
+confirmed. On Linux a Copy can leave the clipboard to Tk (file_clipboard.py),
+which only holds it while this runs - then the window goes, but the process
+stays until another app takes the clipboard over (or for COPY_HOLD_SECONDS).
+
+At the top, the clip itself plays - muted, on a loop, the countdown paused
+once it's used (notice_player.py).
+
+Talks to the tray over its stdin/stdout: it prints "edit <path>" for Edit
+Now (the tray opens it in the editor the user chose), and reads "replace" -
+another clip was saved, so this window makes way for its own.
+"""
+
+import json
+import os
+import queue
+import sys
+import threading
+import time
+
+USAGE = """
+Usage: clip_notice.py --clip <path OBS saved the clip at> [--apps <json list>] [--seconds N]
+
+The clip-saved window. Started by the tray widget when a clip is saved.
+
+  -h, --help  Show this help and exit.
+"""
+if __name__ == "__main__" and {"-h", "--help"} & set(sys.argv[1:]):
+    print(USAGE.strip())
+    sys.exit(0)
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+SHARED_DIR = os.path.dirname(SCRIPT_DIR)
+sys.path.insert(0, SCRIPT_DIR)
+sys.path.insert(1, os.path.join(SHARED_DIR, "Installer"))
+sys.path.insert(2, os.path.join(SHARED_DIR, "Scripts"))
+import clip_claim  # noqa: E402 - Scripts/clip_claim.py
+import clip_naming  # noqa: E402 - Scripts/clip_naming.py
+import file_clipboard  # noqa: E402
+
+DEFAULT_SECONDS = 10
+MIN_SECONDS, MAX_SECONDS = 3, 120
+POLL_MS = 400
+# No word from a finisher by then (neither the tray nor the OBS script is
+# finishing clips): the clip is what OBS saved.
+NO_FINISHER_SECONDS = clip_claim.CLAIM_WAIT_SECONDS + 20
+GIVE_UP_SECONDS = 10 * 60  # finishing a clip never takes this long
+COPY_HOLD_SECONDS = 10 * 60
+DELETED_CLOSE_MS = 1500
+WIDTH = 400  # 96 DPI pixels
+MAX_APPS = 30
+
+WAITING, NAMED, READY, GONE = "waiting", "named", "ready", "gone"
+
+
+def trash_name():
+    return "Recycle Bin" if sys.platform == "win32" else "Trash"
+
+
+def args_from(argv):
+    """{"clip", "apps", "seconds", "parent_pid"} from the command line."""
+    found = {"clip": None, "apps": [], "seconds": DEFAULT_SECONDS, "parent_pid": None}
+    for flag in ("--clip", "--apps", "--seconds", "--parent-pid"):
+        if flag in argv and argv.index(flag) + 1 < len(argv):
+            value = argv[argv.index(flag) + 1]
+            if flag == "--clip":
+                found["clip"] = value
+            elif flag == "--apps":
+                try:
+                    apps = json.loads(value)
+                except ValueError:
+                    apps = []
+                found["apps"] = [str(a) for a in apps if isinstance(a, str) and a.strip()] if isinstance(apps, list) else []
+            elif value.isdigit():
+                if flag == "--seconds":
+                    found["seconds"] = max(MIN_SECONDS, min(MAX_SECONDS, int(value)))
+                else:
+                    found["parent_pid"] = int(value)
+    return found
+
+
+class ClipState:
+    """Where the saved clip is and how far it's been finished - no Tk, so it
+    can be tested. poll() follows the finisher until it's done."""
+
+    def __init__(self, saved_path, started=None, status=clip_claim.status, isfile=os.path.isfile):
+        self.saved_path = saved_path
+        self.path = saved_path
+        self.stage = WAITING
+        self._started = time.monotonic() if started is None else started
+        self._status = status
+        self._isfile = isfile
+
+    @property
+    def name(self):
+        return os.path.basename(self.path)
+
+    @property
+    def folder(self):
+        return os.path.dirname(self.path)
+
+    def poll(self, now=None):
+        """Updates path and stage; returns True if either changed."""
+        if self.stage in (READY, GONE):
+            return False
+        now = time.monotonic() if now is None else now
+        before = (self.path, self.stage)
+        status = self._status(self.saved_path)
+        if status:
+            self.path = status["clip"]
+            self.stage = READY if status["stage"] == clip_claim.DONE else NAMED
+            if self.stage == READY and not self._isfile(self.path):
+                self.stage = GONE
+        elif now - self._started > NO_FINISHER_SECONDS and self._isfile(self.saved_path):
+            self.stage = READY  # nothing finishing it: as OBS saved it
+        elif now - self._started > GIVE_UP_SECONDS:
+            self.stage = GONE
+        return (self.path, self.stage) != before
+
+    def renamed(self, new_name):
+        self.path = os.path.join(self.folder, new_name)
+
+
+def small_copy_seconds(load_settings=None):
+    """Settings' "Keep the last N seconds" if the smaller copy is made, else
+    None - read as the finishers read it (tray_tracks.finish_options)."""
+    if load_settings is None:
+        import obs_config
+
+        load_settings = obs_config.load_clip_script_settings
+    try:
+        settings = load_settings()
+    except Exception:
+        return None
+    if not isinstance(settings, dict) or not settings.get("reexport_enabled"):
+        return None
+    try:
+        seconds = int(settings.get("crop_seconds"))
+    except (TypeError, ValueError):
+        seconds = 0
+    return seconds if seconds > 0 else clip_naming_default_crop()
+
+
+def clip_naming_default_crop():
+    import clip_tracks  # Scripts/clip_tracks.py
+
+    return clip_tracks.DEFAULT_CROP_SECONDS
+
+
+def history_apps(folder, names, naming=None):
+    """The games in clip names, newest clip first (names already in that order)."""
+    naming = naming or clip_naming.load()
+    found = []
+    for name in names:
+        app = clip_naming.app_of(name, naming)
+        if app and app.lower() not in {a.lower() for a in found}:
+            found.append(app)
+    return found
+
+
+def game_choices(current, tray_apps, history):
+    """The game list: the clip's own first, then what the tray saw, then
+    games of earlier clips - each once, at most MAX_APPS."""
+    choices, seen = [], set()
+    for app in [current, *tray_apps, *history]:
+        app = clip_naming.app_name(app) if app else ""
+        if app and app.lower() not in seen:
+            seen.add(app.lower())
+            choices.append(app)
+    return choices[:MAX_APPS]
+
+
+# ---------------------------------------------------------------------------
+# The window
+# ---------------------------------------------------------------------------
+
+
+def _windows_work_area():
+    """(left, top, right, bottom) of the primary screen less the taskbar."""
+    import ctypes
+    from ctypes import wintypes
+
+    rect = wintypes.RECT()
+    if not ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):  # SPI_GETWORKAREA
+        raise OSError("SPI_GETWORKAREA failed")
+    return rect.left, rect.top, rect.right, rect.bottom
+
+
+def _windows_no_activate(root, on):
+    """WS_EX_NOACTIVATE (the game keeps the keyboard) and WS_EX_TOOLWINDOW (no
+    taskbar button) - off while the name or game is being typed."""
+    import ctypes
+
+    GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST = -20, 0x08000000, 0x00000080, 0x00000008
+    try:
+        hwnd = int(root.wm_frame(), 16)
+        user32 = ctypes.windll.user32
+        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE) | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+        style = style | WS_EX_NOACTIVATE if on else style & ~WS_EX_NOACTIVATE
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+        if not on:
+            user32.SetForegroundWindow(hwnd)
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
+class NoticeWindow:
+    def __init__(self, root, px, clip, tray_apps=(), seconds=DEFAULT_SECONDS, out=None, log=None, preview=True):
+        import tkinter as tk
+
+        import dark_theme
+
+        self.tk = tk
+        self.theme = dark_theme
+        self.root = root
+        self.px = px
+        self.clip = clip
+        self.tray_apps = list(tray_apps)
+        self.seconds = seconds
+        self.out = out if out is not None else sys.stdout
+        self.log = log or (lambda message: None)
+        self.small_seconds = small_copy_seconds()
+        self.left_ms = seconds * 1000
+        self.hovered = False
+        self.busy = False  # renaming, copying, deleting
+        self.confirming = False
+        self.editing = False
+        self.keep_alive_until = None
+        self.closed = False
+        self.deleted = False
+        self.commands = queue.Queue()
+        self._editor = None
+        self._last_tick = time.monotonic()
+        self.with_preview = preview
+        self.preview = None  # notice_player.Preview, once there's something to show
+        self.preview_used = False
+        self._preview_state = None  # None, "loading", "shown" or "none"
+        self._preview_found = queue.Queue()
+        self._build()
+
+    # -- building ------------------------------------------------------------
+
+    def _build(self):
+        tk, px, theme = self.tk, self.px, self.theme
+        root = self.root
+        root.overrideredirect(True)
+        root.attributes("-topmost", True)
+        outer = tk.Frame(root, bg=theme.PANEL, highlightthickness=1, highlightbackground=theme.LINE,
+                         highlightcolor=theme.LINE)
+        outer.pack(fill="both", expand=True)
+        body = self.body = tk.Frame(outer, bg=theme.PANEL, padx=px(14), pady=px(12))
+        body.pack(fill="both", expand=True)
+
+        head = tk.Frame(body, bg=theme.PANEL)
+        head.pack(fill="x")
+        self.title = tk.Label(head, text="Clip saved", bg=theme.PANEL, fg=theme.MUTED, font=("", 9))
+        self.title.pack(side="left")
+        close = tk.Label(head, text="✕", bg=theme.PANEL, fg=theme.MUTED, cursor="hand2", padx=px(4))
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda _e: self.close())
+
+        if self.with_preview:
+            import notice_player
+
+            self.preview = notice_player.Preview(body, px, theme, px(WIDTH - 28), None, on_use=self._used_preview)
+
+        # The name: a label, an entry when clicked.
+        self.name_row = tk.Frame(body, bg=theme.PANEL)
+        self.name_row.pack(fill="x", pady=(px(4), 0))
+        self.name_label = tk.Label(self.name_row, bg=theme.PANEL, fg=theme.TEXT, font=("", 11, "bold"), anchor="w",
+                                   cursor="xterm", wraplength=px(WIDTH - 40), justify="left")
+        self.name_label.pack(fill="x")
+        self.name_label.bind("<Button-1>", lambda _e: self.start_rename())
+        self.name_var = tk.StringVar()
+        self.name_entry = tk.Entry(self.name_row, textvariable=self.name_var, font=("", 11, "bold"))
+        self.name_entry.bind("<Return>", lambda _e: self.finish_rename(True))
+        self.name_entry.bind("<Escape>", lambda _e: self.finish_rename(False))
+        self.name_entry.bind("<FocusOut>", lambda _e: self.finish_rename(True))
+
+        # The game: what's typed, or picked from the list.
+        game_row = tk.Frame(body, bg=theme.PANEL)
+        game_row.pack(fill="x", pady=(px(6), 0))
+        tk.Label(game_row, text="Game", bg=theme.PANEL, fg=theme.MUTED).pack(side="left")
+        self.game_var = tk.StringVar()
+        self.game_entry = tk.Entry(game_row, textvariable=self.game_var, width=24)
+        self.game_entry.pack(side="left", padx=(px(6), 0), fill="x", expand=True)
+        self.game_entry.bind("<Button-1>", lambda _e: self._allow_typing(True), add="+")
+        self.game_entry.bind("<Return>", lambda _e: self.apply_game(self.game_var.get()))
+        self.game_entry.bind("<Escape>", lambda _e: self._reset_game())
+        self.game_menu = tk.Menu(root, tearoff=False)
+        self.game_button = tk.Button(game_row, text="▾", width=2, command=self.show_games)
+        self.game_button.pack(side="left", padx=(px(2), 0))
+
+        self.message = tk.Label(body, bg=theme.PANEL, fg=theme.MUTED, anchor="w", justify="left",
+                                wraplength=px(WIDTH - 30))
+        self.message.pack(fill="x", pady=(px(6), 0))
+
+        # The buttons, in three columns - or, after Delete, the question.
+        self.actions = tk.Frame(body, bg=theme.PANEL)
+        self.actions.pack(fill="x", pady=(px(8), 0))
+        for column in range(3):
+            self.actions.columnconfigure(column, weight=1, uniform="actions", minsize=0)
+        self.actions.grid_propagate(True)
+        split = self.small_seconds is not None
+        self.copy_button = tk.Button(self.actions, text="Copy", command=lambda: self.copy(False))
+        self.copy_button.grid(row=0, column=0, sticky="nsew", padx=(0, px(4)), pady=(0, px(2) if split else 0))
+        self.short_button = None
+        if split:
+            self.short_button = tk.Button(self.actions, text=f"Copy Last {self.small_seconds} Seconds",
+                                          wraplength=px(WIDTH // 3 - 16), command=lambda: self.copy(True))
+            self.short_button.grid(row=1, column=0, sticky="nsew", padx=(0, px(4)))
+        rows = 2 if split else 1
+        self.edit_button = tk.Button(self.actions, text="Edit Now", command=self.edit_now)
+        self.edit_button.grid(row=0, column=1, rowspan=rows, sticky="nsew", padx=px(4))
+        self.delete_button = tk.Button(self.actions, text="Delete", command=self.ask_delete)
+        self.delete_button.grid(row=0, column=2, rowspan=rows, sticky="nsew", padx=(px(4), 0))
+
+        self.confirm = tk.Frame(body, bg=theme.PANEL)
+        self.confirm_text = tk.Label(self.confirm, bg=theme.PANEL, fg=theme.TEXT, anchor="w", justify="left",
+                                     wraplength=px(WIDTH - 30))
+        self.confirm_text.pack(side="top", anchor="w")
+        buttons = tk.Frame(self.confirm, bg=theme.PANEL)
+        buttons.pack(side="top", anchor="w", pady=(px(6), 0))
+        self.confirm_delete = tk.Button(buttons, text="Delete", bg=theme.ERROR, fg="#ffffff",
+                                        activebackground=theme.ERROR, activeforeground="#ffffff",
+                                        command=self.delete)
+        self.confirm_delete.pack(side="left")
+        tk.Button(buttons, text="Cancel", command=self.cancel_delete).pack(side="left", padx=(px(6), 0))
+
+        # How long until it closes.
+        self.bar = tk.Canvas(body, height=px(3), bg=theme.PANEL, highlightthickness=0)
+        self.bar.pack(fill="x", pady=(px(10), 0))
+
+        for widget in (root,):
+            widget.bind("<Enter>", lambda _e: self._hover(True), add="+")
+            widget.bind("<Leave>", lambda _e: self._hover(False), add="+")
+        self.refresh()
+
+    def place(self):
+        """Bottom right of the screen, above the taskbar - always WIDTH wide,
+        as tall as what it shows now (the question after Delete is shorter)."""
+        root, px = self.root, self.px
+        root.update_idletasks()
+        width, height = px(WIDTH), root.winfo_reqheight()
+        if (width, height) == getattr(self, "_placed", None):
+            return
+        self._placed = (width, height)
+        margin = px(16)
+        try:
+            if sys.platform != "win32":
+                raise OSError
+            _left, _top, right, bottom = _windows_work_area()
+        except OSError:
+            # The taskbar's usual height on Linux desktops; Tk can't tell.
+            right, bottom = root.winfo_screenwidth(), root.winfo_screenheight() - px(48)
+        root.geometry(f"{width}x{height}+{max(0, right - width - margin)}+{max(0, bottom - height - margin)}")
+
+    def show(self):
+        self.place()
+        self.root.deiconify()
+        if sys.platform == "win32":
+            self.root.after(10, lambda: _windows_no_activate(self.root, True))
+        self.root.after(POLL_MS, self._tick)
+        self._load_preview()
+
+    # -- the preview -------------------------------------------------------------
+
+    def _load_preview(self):
+        """Starts finding the preview's ffmpeg and the clip's size - on
+        Windows only once it's finished, as reading it would stop its rename."""
+        if self.preview is None or self._preview_state is not None or self.closed:
+            return
+        if self.clip.stage == GONE or not os.path.isfile(self.clip.path):
+            return
+        if sys.platform == "win32" and self.clip.stage != READY:
+            return
+        import notice_player
+
+        self._preview_state = "loading"
+        path = self.clip.path
+
+        def find():
+            ffmpeg = notice_player.find_ffmpeg()
+            self._preview_found.put((path, ffmpeg, notice_player.probe(ffmpeg, path) if ffmpeg else {}))
+
+        threading.Thread(target=find, daemon=True).start()
+
+    def _show_preview(self):
+        try:
+            path, ffmpeg, info = self._preview_found.get_nowait()
+        except queue.Empty:
+            return
+        if not info.get("duration") or self.closed or self.deleted:
+            self._preview_state = "none"
+            return
+        self._preview_state = "shown"
+        self.preview.ffmpeg = ffmpeg
+        self.preview.pack(fill="x", pady=(self.px(8), 0), before=self.name_row)
+        self.preview.load(self.clip.path if os.path.isfile(self.clip.path) else path, info)
+        self.place()
+
+    def _used_preview(self):
+        self.preview_used = True  # watching it: no closing by itself
+
+    def _let_go_of_clip(self):
+        """Stops the preview reading the clip, before it's renamed or deleted
+        (Windows can't, while it's open). Returns what play() needs after."""
+        if self._preview_state != "shown":
+            return None
+        was = (self.preview.playing, self.preview.now())
+        self.preview.pause()
+        return was
+
+    def _carry_on(self, was):
+        if was is None or self.closed or self.deleted:
+            return
+        self.preview.renamed(self.clip.path)
+        if was[0]:
+            self.preview.play(was[1])
+
+    # -- state -----------------------------------------------------------------
+
+    def stem(self):
+        return os.path.splitext(self.clip.name)[0]
+
+    def game(self):
+        return clip_naming.app_of(self.clip.name) or ""
+
+    def refresh(self):
+        stage = self.clip.stage
+        ready = stage == READY and not self.busy
+        named = stage in (NAMED, READY) and not self.busy
+        self.name_label.config(text=self.stem())
+        if not self.editing and self.root.focus_get() is not self.game_entry:
+            self.game_var.set(self.game())
+        has_game = bool(clip_naming.load()["app"])
+        state = "normal" if ready and has_game else "disabled"
+        self.game_entry.config(state=state)
+        self.game_button.config(state=state)
+        self.name_label.config(cursor="xterm" if ready else "arrow")
+        self.copy_button.config(state="normal" if named and os.path.isfile(self.clip.path) else "disabled")
+        if self.short_button is not None:
+            self.short_button.config(state="normal" if ready and os.path.isfile(self.small_path()) else "disabled")
+        for button in (self.edit_button, self.delete_button):
+            button.config(state="normal" if ready else "disabled")
+        if stage == GONE and not self.deleted:
+            self.say("The clip isn't there any more.", error=True)
+        elif stage != READY and not self.message.cget("text"):
+            self.say("Finishing…")
+        elif stage == READY and self.message.cget("text") == "Finishing…":
+            self.say("")
+        if self._preview_state == "shown" and os.path.isfile(self.clip.path):
+            self.preview.renamed(self.clip.path)  # the finisher renamed it
+        self._draw_bar()
+        if self.root.winfo_ismapped():
+            self.place()
+
+    def small_path(self):
+        return clip_naming.small_path(self.clip.path)
+
+    def say(self, text, error=False):
+        self.message.config(text=text, fg=self.theme.ERROR if error else self.theme.MUTED)
+
+    def paused(self):
+        return (self.hovered or self.busy or self.confirming or self.editing or self.preview_used
+                or self.clip.stage != READY)
+
+    def _hover(self, inside):
+        # <Leave> also fires going into a child widget: check where the mouse is.
+        if not inside:
+            x, y = self.root.winfo_pointerxy()
+            inside = self.root.winfo_containing(x, y) is not None
+        self.hovered = inside
+
+    def _draw_bar(self):
+        bar = self.bar
+        bar.delete("all")
+        width = max(1, bar.winfo_width())
+        fraction = 1.0 if self.clip.stage != READY else max(0.0, self.left_ms / (self.seconds * 1000))
+        bar.create_rectangle(0, 0, width * fraction, self.px(3), fill=self.theme.ACCENT, width=0)
+
+    def _tick(self):
+        if self.closed:
+            return
+        now = time.monotonic()
+        elapsed = (now - self._last_tick) * 1000
+        self._last_tick = now
+        self._take_commands()
+        if self.keep_alive_until is not None:  # hidden, holding the clipboard
+            if not file_clipboard.owns_clipboard(self.root) or now > self.keep_alive_until:
+                self._exit()
+                return
+            self.root.after(1000, self._tick)
+            return
+        if self.clip.poll():
+            self.refresh()
+        self._load_preview()
+        self._show_preview()
+        if not self.paused():
+            self.left_ms -= elapsed
+            if self.left_ms <= 0:
+                self.close()
+                return
+        self._draw_bar()
+        self.root.after(POLL_MS, self._tick)
+
+    def _take_commands(self):
+        while True:
+            try:
+                command = self.commands.get_nowait()
+            except queue.Empty:
+                return
+            if command == "replace" and self.keep_alive_until is None:
+                self.close()
+
+    def close(self):
+        """Hides the window - and ends, unless the clipboard is Tk's (see the
+        module notes)."""
+        if self.closed:
+            return
+        if self.keep_alive_until is not None and file_clipboard.owns_clipboard(self.root):
+            if self.preview is not None:
+                self.preview.close()
+            self.root.withdraw()
+            return
+        self._exit()
+
+    def _exit(self):
+        self.closed = True
+        if self.preview is not None:
+            self.preview.close()
+        try:
+            self.root.destroy()
+        except self.tk.TclError:
+            pass
+
+    def _in_background(self, work, done):
+        """work() on a thread, then done(result, error) back on Tk's."""
+        self.busy = True
+        self.refresh()
+        result = {}
+
+        def run():
+            try:
+                result["value"] = work()
+            except Exception as exc:  # shown to the user, not raised
+                result["error"] = exc
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+
+        def wait():
+            if thread.is_alive():
+                self.root.after(50, wait)
+                return
+            self.busy = False
+            done(result.get("value"), result.get("error"))
+            if not self.closed:
+                self.refresh()
+
+        self.root.after(50, wait)
+
+    def editor(self):
+        if self._editor is None:
+            import clip_browser
+
+            self._editor = clip_browser.Editor()
+        return self._editor
+
+    # -- typing ------------------------------------------------------------------
+
+    def _allow_typing(self, on):
+        self.editing = on
+        if sys.platform == "win32":
+            _windows_no_activate(self.root, not on)
+        if on:
+            self.root.focus_force()
+
+    def start_rename(self):
+        if self.clip.stage != READY or self.busy or self.editing:
+            return
+        self._allow_typing(True)
+        self.name_label.pack_forget()
+        self.name_var.set(self.stem())
+        self.name_entry.pack(fill="x")
+        self.name_entry.focus_set()
+        self.name_entry.select_range(0, "end")
+        self.name_entry.icursor("end")
+
+    def finish_rename(self, save):
+        if not self.name_entry.winfo_ismapped():
+            return
+        typed = self.name_var.get().strip()
+        self.name_entry.pack_forget()
+        self.name_label.pack(fill="x")
+        self._allow_typing(False)
+        if save and typed and typed != self.stem():
+            self.rename_to(typed)
+
+    def rename_to(self, stem):
+        import clip_browser
+
+        clip = self.clip
+
+        was = self._let_go_of_clip()
+
+        def work():
+            return clip_browser.rename_clip(clip.folder, clip.name, stem, self.editor(), settled=True)
+
+        def done(new_name, error):
+            if error is not None:
+                message = str(error) if isinstance(error, clip_browser.RenameError) else f"Couldn't rename it: {error}"
+                self.say(message, error=True)
+                self._carry_on(was)
+                return
+            clip.renamed(new_name)
+            self._carry_on(was)
+            self.log(f"Renamed the clip to {new_name}")
+            self.say(f"Renamed to {os.path.splitext(new_name)[0]}")
+
+        self._in_background(work, done)
+
+    def show_games(self):
+        menu = self.game_menu
+        menu.delete(0, "end")
+        import clip_browser
+
+        try:
+            names = [c["name"] for c in clip_browser.list_clips(self.clip.folder)]
+        except OSError:
+            names = []
+        choices = game_choices(self.game(), self.tray_apps, history_apps(self.clip.folder, names))
+        menu.add_command(label="No game", command=lambda: self.apply_game(""))
+        if choices:
+            menu.add_separator()
+        for app in choices:
+            menu.add_command(label=app, command=lambda a=app: self.apply_game(a))
+        x = self.game_entry.winfo_rootx()
+        y = self.game_entry.winfo_rooty() + self.game_entry.winfo_height()
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def _reset_game(self):
+        self.game_var.set(self.game())
+        self._allow_typing(False)
+
+    def apply_game(self, app):
+        self._allow_typing(False)
+        self.game_var.set(clip_naming.app_name(app))
+        if clip_naming.app_name(app) == self.game():
+            return
+        stem = clip_naming.with_app(self.clip.name, app)
+        if not stem:
+            self.say("This clip's name has no game part to change (Settings > Clip Names).", error=True)
+            self.game_var.set(self.game())
+            return
+        self.rename_to(stem)
+
+    # -- the buttons -------------------------------------------------------------
+
+    def copy(self, short):
+        path = self.small_path() if short else self.clip.path
+        what = f"the last {self.small_seconds} seconds" if short else "the clip"
+
+        def work():
+            try:
+                return file_clipboard.copy_file(path)  # a system tool, if there's one
+            except file_clipboard.CopyError as exc:
+                if sys.platform in ("win32", "darwin"):
+                    raise
+                return exc
+
+        def done(result, error):
+            if error is None and isinstance(result, file_clipboard.CopyError):
+                try:  # Tk's own clipboard, on this thread
+                    result = file_clipboard.copy_file(path, root=self.root, which=lambda _name: None)
+                except file_clipboard.CopyError as exc:
+                    error = exc
+            if error is not None:
+                self.say(f"Couldn't copy {what}: {error}", error=True)
+                return
+            if result == file_clipboard.KEEP_ALIVE:
+                self.keep_alive_until = time.monotonic() + COPY_HOLD_SECONDS
+            self.say(f"Copied {what} - paste it anywhere.")
+
+        self._in_background(work, done)
+
+    def edit_now(self):
+        try:
+            self.out.write(f"edit {self.clip.path}\n")
+            self.out.flush()
+        except (OSError, ValueError) as exc:
+            self.say(f"Couldn't ask ClipEm to open the editor: {exc}", error=True)
+            return
+        self.close()
+
+    def ask_delete(self):
+        self.confirming = True
+        self.actions.pack_forget()
+        self.confirm_text.config(text=f"Move this clip and its copies to the {trash_name()}?")
+        self.confirm.pack(fill="x", anchor="w", pady=(self.px(8), 0), before=self.bar)
+        self.place()
+
+    def cancel_delete(self):
+        self.confirming = False
+        self.confirm.pack_forget()
+        self.actions.pack(fill="x", pady=(self.px(8), 0), before=self.bar)
+        self.place()
+
+    def delete(self):
+        import clip_browser
+
+        clip = self.clip
+        was = self._let_go_of_clip()
+
+        def work():
+            return clip_browser.delete_clip(clip.folder, clip.name, self.editor())
+
+        def done(moved, error):
+            if error is not None:
+                self._carry_on(was)
+                self.cancel_delete()
+                self.say(f"Couldn't delete it: {getattr(error, 'strerror', None) or error}", error=True)
+                return
+            self.log(f"Deleted {', '.join(moved)} from the clip-saved window")
+            self.confirm.pack_forget()
+            self.deleted = True
+            self.clip.stage = GONE
+            self.say(f"Moved to the {trash_name()}.")
+            self.root.after(DELETED_CLOSE_MS, self._exit)
+
+        self._in_background(work, done)
+
+
+def read_commands(stream, commands):
+    """The tray's lines on stdin, into commands - until it closes it."""
+    try:
+        for line in stream:
+            commands.put(line.strip())
+    except (OSError, ValueError):
+        pass
+
+
+def main():
+    args = args_from(sys.argv[1:])
+    if not args["clip"]:
+        print(USAGE.strip(), file=sys.stderr)
+        sys.exit(2)
+    import tkinter as tk
+
+    import dark_theme
+    from clipem_common import exit_with_parent, setup_logging
+    from ui_scale import UiScale, enable_dpi_awareness
+
+    log = setup_logging("clip_notice")
+    exit_with_parent(args["parent_pid"])
+    enable_dpi_awareness()
+    root = tk.Tk(className="ClipEm-Notice")
+    root.withdraw()
+    dark_theme.apply_theme(root)
+    px = UiScale(root).px
+    root.title("ClipEm: Clip saved")
+    window = NoticeWindow(root, px, ClipState(args["clip"]), args["apps"], args["seconds"], log=log.info)
+    if sys.stdin is not None and not sys.stdin.isatty():
+        threading.Thread(target=read_commands, args=(sys.stdin, window.commands), daemon=True).start()
+    window.show()
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

@@ -122,7 +122,8 @@ tag_commit="$(git ls-remote https://code.videolan.org/videolan/dav1d.git "refs/t
 # Everything OBS can write to a recording (H.264/HEVC/AV1 video, AAC/Opus
 # audio, in MP4/MOV/MKV/FLV/TS) must be readable, and writable as it is (a
 # clip is cut and stripped in its own container); output is H.264+AAC in
-# MP4/MKV, JPEG thumbnails, and raw PCM for the editor's waveforms. The other
+# MP4/MKV, JPEG thumbnails, raw PCM for the editor's waveforms, and raw
+# video frames for the clip-saved window's preview (tray-widget/notice_player.py). The other
 # formats are what can be imported into the editor (clip_edit.ASSET_EXTENSIONS).
 # shellcheck disable=SC2054  # commas are part of the configure values
 FFMPEG_COMMON_FLAGS=(
@@ -138,8 +139,8 @@ FFMPEG_COMMON_FLAGS=(
   --enable-decoder=pcm_s24le,pcm_s32le,pcm_u8,flac,vorbis,vp8,vp9,gif,png,mjpeg,webp,bmp
   --enable-decoder=libdav1d
   --enable-parser=h264,hevc,av1,aac,aac_latm,opus,mpegaudio,flac,vorbis,vp8,vp9,png,mjpeg,webp,bmp,gif
-  --enable-encoder=libx264,aac,mjpeg,pcm_s16le
-  --enable-muxer=mp4,matroska,null,pcm_s16le,image2,flv,mpegts
+  --enable-encoder=libx264,aac,mjpeg,pcm_s16le,rawvideo
+  --enable-muxer=mp4,matroska,null,pcm_s16le,image2,flv,mpegts,rawvideo
   --enable-bsf=aac_adtstoasc,h264_mp4toannexb,extract_extradata
   --enable-filter=scale,format,aresample,aformat,null,anull,trim,atrim,setpts,asetpts
   --enable-filter=concat,volume,amix,adelay,apad,afade,asplit,split
@@ -259,8 +260,8 @@ check_has() {  # <-encoders|-decoders|-muxers|-filters> <name>...
     grep -qE "^ *[A-Z.|]+ +$name( |$)" <<<"$listing" || { echo "Linux build has no $name ($kind)" >&2; exit 1; }
   done
 }
-check_has -encoders libx264 aac mjpeg pcm_s16le
-check_has -muxers mp4 matroska null s16le image2 mov flv mpegts
+check_has -encoders libx264 aac mjpeg pcm_s16le rawvideo
+check_has -muxers mp4 matroska null s16le image2 mov flv mpegts rawvideo
 check_has -filters concat volume amix adelay apad afade asplit split scale loudnorm alimiter pan channelsplit join agate crop
 check_has -filters overlay fade tpad colorchannelmixer
 check_has -decoders png mjpeg vp9 flac vorbis mp3 gif libdav1d

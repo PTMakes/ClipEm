@@ -55,10 +55,11 @@ import obs_config  # noqa: E402
 import obs_process  # noqa: E402
 import obs_window  # noqa: E402
 import win_windows  # noqa: E402
-from app_audio import AppTrackMonitor, replay_buffer_seconds  # noqa: E402
+from app_audio import AppTrackMonitor, app_choices, list_audio_streams, replay_buffer_seconds  # noqa: E402
 from app_recorder import AppRecorder  # noqa: E402
 from app_window import use_windows_app_id  # noqa: E402
 from clip_folder import ClipFolderWatch  # noqa: E402
+from clip_notices import ClipNotices, window_settings  # noqa: E402
 from clipem_common import (  # noqa: E402
     LOG_DIR,
     OBS_RESTART_FLAG,
@@ -74,6 +75,7 @@ from clipem_common import (  # noqa: E402
 )
 from disk_space import DiskSpaceMonitor, format_size  # noqa: E402
 from input_activity import InputActivity  # noqa: E402
+from input_capture import InputRecorder, InputSaver  # noqa: E402
 from kde_windows import KdeWindows  # noqa: E402
 from mic_check import EVENT_SUBSCRIPTIONS, MicCheck  # noqa: E402
 from obs_crash import ObsCrashWatch  # noqa: E402
@@ -367,8 +369,14 @@ class TrayApp:
         self.disk_space = DiskSpaceMonitor(self._notify, fallback_dir=obs_config.load_clip_folder)
         self.mic_check = MicCheck(self._notify)
         self.app_recorder = AppRecorder(seconds=replay_buffer_seconds)
+        # Settings > Input Overlay: the allowed keys, while the replay buffer runs (input_capture.py).
+        self.input_recorder = InputRecorder(seconds=replay_buffer_seconds)
+        self.input_saver = InputSaver(self.input_recorder)
         self.kde_windows = KdeWindows(log)
-        self.app_tracks = AppTrackMonitor(self.app_recorder, windows=self._windows_source())
+        self._captured_windows = self._windows_source()
+        self.app_tracks = AppTrackMonitor(self.app_recorder, windows=self._captured_windows)
+        # The clip-saved window, after every save (Settings > Clip Sound).
+        self.clip_notices = ClipNotices(self._edit_saved_clip, apps=self._app_choices)
         self.clip_finisher = ClipFinisher(self.app_recorder)
         self.clip_folder = ClipFolderWatch(
             self._notify,
@@ -497,7 +505,9 @@ class TrayApp:
             else:
                 self.client.call("SaveReplayBuffer")
                 message = "Clip saved."
-            if load_run_config().get("clip_saved_notification", True):  # Settings > Clip Sound
+            # Settings > Clip Sound. The clip-saved window says it was saved, when that's on.
+            window_shown = window_settings()[0] and not post_clip["enabled"]
+            if load_run_config().get("clip_saved_notification", True) and not window_shown:
                 self._notify(message)
         except ObsWebSocketError as exc:
             log.warning(f"Failed to save clip: {exc}")
@@ -527,6 +537,35 @@ class TrayApp:
         if editor:
             threading.Thread(target=self._open_newest_clip_in, args=(editor,), daemon=True).start()
             return
+        if not editor_window.installed():
+            self._notify("Setting up the clip editor - downloading its window (about 130 MB)...")
+        self._start_helper(CLIP_BROWSER_SCRIPT, "the clip editor")
+
+    def _app_choices(self):
+        """The game list of the clip-saved window: what's on the captured
+        screen, then every app with sound."""
+        return app_choices(list_audio_streams(), self._captured_windows())
+
+    def _edit_saved_clip(self, clip_path):
+        """The clip-saved window's Edit Now: the clip in the editor chosen in
+        Settings > Clip Editor - ClipEm's (which opens it) or the user's own."""
+        import clip_browser  # only needed here, and it's sizeable
+
+        editor = editor_install.external_editor()
+        if editor:
+            folder, name = os.path.split(clip_path)
+            path = clip_browser.file_to_edit(folder, name) or clip_path
+            try:
+                log.info(f"Opening {path} in {editor}")
+                editor_install.open_in_editor(editor, path, log=log.info)
+            except Exception as exc:
+                log.warning(f"Couldn't open {path} in {editor}: {exc}")
+                self._notify(f"Couldn't open the clip in {editor_install.editor_label(editor)} - see logs/tray.log.")
+            return
+        if editor_install.editors_disabled():
+            self._notify("The clip editor is turned off in Settings > Clip Editor.")
+            return
+        clip_browser.request_open(clip_path)
         if not editor_window.installed():
             self._notify("Setting up the clip editor - downloading its window (about 130 MB)...")
         self._start_helper(CLIP_BROWSER_SCRIPT, "the clip editor")
@@ -671,6 +710,7 @@ class TrayApp:
         editor - ours or one opened from the Start menu - is asked first."""
         self._stopping_children = True
         stop_clip_editor(log, timeout_seconds)
+        self.clip_notices.stop()
         running = [child for child in self._children if child.poll() is None]
         for child in running:
             try:
@@ -689,6 +729,7 @@ class TrayApp:
         self.stop_children()
         self.app_tracks.stop()
         self.app_recorder.stop()
+        self.input_recorder.stop()
         if self.client:
             self.client.close()
         icon.stop()
@@ -749,7 +790,10 @@ class TrayApp:
         )
         self.client.on_event("ExitStarted", self.obs_crash.exit_started)
         self.client.on_event("InputSettingsChanged", self._on_input_settings_changed)
+        # The inputs first: written before the clip is renamed, they're moved with it.
+        self.client.on_event("ReplayBufferSaved", self.input_saver.on_replay_saved)
         self.client.on_event("ReplayBufferSaved", self.clip_finisher.on_replay_saved)
+        self.client.on_event("ReplayBufferSaved", self.clip_notices.on_replay_saved)
         self.client.on_event("InputVolumeMeters", self.mic_check.on_volume_meters)
         self.connected = True
         self.obs_crash.connected()
@@ -830,7 +874,9 @@ class TrayApp:
                 record_bytes = record_status.get("outputBytes", 0)
                 if self.recording_active and record_bytes:
                     record_text += f" ({format_size(record_bytes)})"
-                self.icon.title = f"ClipEm: Replay Buffer {replay_text}, Recording {record_text}"
+                self.input_recorder.update(self.replay_active)
+                inputs_text = ", recording the overlay's keys" if self.input_recorder.running else ""
+                self.icon.title = f"ClipEm: Replay Buffer {replay_text}{inputs_text}, Recording {record_text}"
                 use_dark_menus()  # Settings > Use Dark Mode may have changed
                 self.icon.update_menu()
 
@@ -892,6 +938,7 @@ class TrayApp:
         self.connected = False
         self.obs_plugin.forget()
         self.replay_active = self.recording_active = False
+        self.input_recorder.stop()
         if self.client:
             self.client.close()
         self.icon.icon = app_icon(dim=True)

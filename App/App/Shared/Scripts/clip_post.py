@@ -38,6 +38,7 @@ from math import cos, pi, sin, sqrt
 from operator import mul
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import clip_claim  # noqa: E402
 import clip_naming  # noqa: E402
 import clip_tracks  # noqa: E402
 import replace_file  # noqa: E402
@@ -589,6 +590,7 @@ def finish_post_save(ffmpeg, save_path, state, options, log, app_tracks=(), run=
     mark, start = span(info["duration"], state)
     pressed = datetime.datetime.fromtimestamp(float(state["pressed_at"]))
     clip_path = clip_naming.rename_clip(save_path, naming, now=pressed, log=log)
+    clip_claim.note(save_path, clip_path, clip_claim.NAMED)
     extra_path = clip_naming.extra_path(clip_path, naming)
     audio = info["audio_tracks"]
     split = audio >= len(clip_tracks.FIXED_TRACK_TITLES)
