@@ -45,6 +45,8 @@ SETTINGS_ONLY = {
     "saved_themes": "Appearance: the user's own themes, made in Settings",
     "clip_saved_window": "On by default; seen after the first clip, and turned off or timed in Settings",
     "clip_saved_window_seconds": "Likewise",
+    "clip_saved_window_muted": "Likewise: how its preview starts",
+    "clip_saved_window_autoplay": "Likewise: how its preview starts",
     "input_overlay": "Off by default; recording keys is chosen in Settings, never during Setup",
 }
 # Only in Setup's calls, not an option: name -> why.
