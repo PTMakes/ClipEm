@@ -137,7 +137,7 @@ def _widgets(widget):
         yield from _widgets(child)
 
 
-def test_clip_output_has_its_three_boxes_and_recording_its_own_tab(fake_obs_config, monkeypatch):
+def test_clip_output_has_its_three_boxes_and_recording_its_own_tab_with_the_input_overlay(fake_obs_config, monkeypatch):
     import tkinter as tk
 
     seen = {}
@@ -153,7 +153,7 @@ def test_clip_output_has_its_three_boxes_and_recording_its_own_tab(fake_obs_conf
         seen["recording"] = titles(root, "Recording/Devices")
 
     _in_settings(monkeypatch, look)
-    assert seen == {"output": ["Clip Output", "Clip Names", "Clipping Add-Ons"], "recording": ["Recording"]}
+    assert seen == {"output": ["Clip Output", "Clip Names", "Clipping Add-Ons"], "recording": ["Recording", "Input Overlay"]}
 
 
 def test_every_new_setting_in_the_release_notes_can_be_highlighted(fake_obs_config, monkeypatch):
