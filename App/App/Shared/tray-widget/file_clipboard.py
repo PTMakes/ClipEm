@@ -4,7 +4,8 @@ what Discord's paste takes - for the clip-saved window's Copy buttons
 
 - Windows: PowerShell's Set-Clipboard -LiteralPath (a CF_HDROP file list).
 - macOS: osascript's POSIX file.
-- Linux: the text/uri-list type. wl-copy, if it's installed and this is a
+- Linux: the text/uri-list type - of the file's document-portal copy when
+  there are Flatpak apps (shared_with_sandboxes()), else of the file. wl-copy, if it's installed and this is a
   Wayland session: it keeps serving the clipboard on its own. Otherwise Tk's
   clipboard (through XWayland on Wayland) - which only lasts while this
   process does, so the caller has to stay running until another app takes
@@ -22,6 +23,7 @@ import sys
 import tempfile
 
 TIMEOUT_SECONDS = 15
+DOCUMENTS_BUS, DOCUMENTS_PATH = "org.freedesktop.portal.Documents", "/org/freedesktop/portal/documents"
 DONE, KEEP_ALIVE = "done", "keep-alive"
 
 
@@ -31,6 +33,56 @@ class CopyError(Exception):
 
 def file_uri(path):
     return pathlib.Path(os.path.abspath(path)).as_uri()
+
+
+def shared_with_sandboxes(path, run=subprocess.run, which=shutil.which):
+    """Where Flatpak apps can read the file: a Flatpak app (Discord from
+    Flathub, say) can't see the user's files, so a pasted file:// of the clip
+    reaches it as an empty file ("File cannot be empty"). The document portal
+    gives one file to apps: /run/user/<uid>/doc/<id>/<name>, which every app
+    it's granted to sees at that same path - read only here, and only until
+    logout (transient). Everything outside a sandbox reads it there too.
+    Granted to every Flatpak app installed (read only), as whichever one
+    it's pasted into can't be known. The path itself if there's no Flatpak or it fails."""
+    flatpak = which("flatpak")
+    if not flatpak:
+        return path
+    try:
+        listed = run([flatpak, "list", "--app", "--columns=application"], capture_output=True, text=True,
+                     timeout=TIMEOUT_SECONDS)
+        apps = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    except (OSError, subprocess.SubprocessError):
+        return path
+    if not apps:
+        return path
+
+    try:
+        exported = run([flatpak, "document-export", "--transient", os.path.abspath(path)], capture_output=True,
+                       text=True, timeout=TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        return path
+    shared = exported.stdout.strip()
+    if exported.returncode != 0 or not shared.startswith("/"):
+        return path
+    doc_id = os.path.basename(os.path.dirname(shared))
+    # The portal's GrantPermissions adds to who may read it (flatpak
+    # document-export --app replaces them: only the last app would keep it).
+    gdbus, busctl = which("gdbus"), which("busctl")
+    granted = False
+    for app in apps:
+        if gdbus:
+            cmd = [gdbus, "call", "--session", "--dest", DOCUMENTS_BUS, "--object-path", DOCUMENTS_PATH,
+                   "--method", f"{DOCUMENTS_BUS}.GrantPermissions", doc_id, app, "['read']"]
+        elif busctl:
+            cmd = [busctl, "--user", "call", DOCUMENTS_BUS, DOCUMENTS_PATH, DOCUMENTS_BUS, "GrantPermissions",
+                   "ssas", doc_id, app, "1", "read"]
+        else:
+            break
+        try:
+            granted = run(cmd, capture_output=True, text=True, timeout=TIMEOUT_SECONDS).returncode == 0 or granted
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return shared if granted and os.path.isfile(shared) else path
 
 
 def _hidden():
@@ -61,7 +113,8 @@ def _run(cmd, path, run, stdin=None, stays=False):
         raise CopyError(detail or f"{cmd[0]} exited with code {result.returncode}")
 
 
-def copy_file(path, root=None, system=None, run=subprocess.run, which=shutil.which, environ=None):
+def copy_file(path, root=None, system=None, run=subprocess.run, which=shutil.which, environ=None,
+              share=shared_with_sandboxes):
     """Puts the file at path on the clipboard. Returns DONE, or KEEP_ALIVE if
     it's on Tk's clipboard (root, a Tk window) - see the module notes.
     Raises CopyError if it couldn't."""
@@ -76,6 +129,7 @@ def copy_file(path, root=None, system=None, run=subprocess.run, which=shutil.whi
     if system == "darwin":
         _run(["osascript", "-e", 'set the clipboard to (POSIX file (system attribute "CLIPEM_COPY"))'], path, run)
         return DONE
+    path = share(path)
     uris = f"{file_uri(path)}\r\n"
     wl_copy = environ.get("WAYLAND_DISPLAY") and which("wl-copy")
     if wl_copy:

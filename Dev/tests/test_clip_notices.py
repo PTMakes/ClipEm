@@ -85,3 +85,54 @@ def test_quitting_closes_every_window(tmp_path, monkeypatch):
     notices.show("/clips/a.mkv", 10)
     notices.stop()
     assert not procs[0].running
+
+
+def test_silence_for_minutes_skips_windows_until_its_up(tmp_path, monkeypatch):
+    notices, procs = _notices(tmp_path, monkeypatch)
+    now = [1000.0]
+    notices._clock = lambda: now[0]
+    monkeypatch.setattr(clip_notices.threading, "Thread", _Inline)
+    notices.silence("minutes 10")
+    notices.on_replay_saved({"savedReplayPath": "/clips/a.mkv"})
+    assert procs == []
+    now[0] += 10 * 60
+    notices.on_replay_saved({"savedReplayPath": "/clips/b.mkv"})
+    assert len(procs) == 1
+
+
+def test_silence_until_the_game_closes(tmp_path, monkeypatch):
+    notices, procs = _notices(tmp_path, monkeypatch)  # the tray sees Deadlock
+    notices.silence("app Deadlock")
+    notices.show("/clips/a.mkv", 5)
+    assert procs == []
+    notices._apps = lambda: ["Discord"]  # Deadlock's gone
+    notices.show("/clips/b.mkv", 5)
+    assert len(procs) == 1
+    notices._apps = lambda: ["Deadlock"]  # and silence with it
+    notices.show("/clips/c.mkv", 5)
+    assert len(procs) == 2
+
+
+def test_silence_forever_turns_the_window_off_in_settings(tmp_path, monkeypatch):
+    notices, _procs = _notices(tmp_path, monkeypatch)
+    saved = []
+    monkeypatch.setattr(clip_notices, "load_run_config", lambda: {"clip_saved_window": True, "other": 1})
+    monkeypatch.setattr(clip_notices, "save_run_config", saved.append)
+    notices.silence("forever")
+    assert saved == [{"clip_saved_window": False, "other": 1}]
+
+
+def test_the_window_asking_for_silence_is_heard(tmp_path, monkeypatch):
+    notices, _procs = _notices(tmp_path, monkeypatch, lines=["silence minutes 5\n"])
+    notices._clock = lambda: 0.0
+    notices.show("/clips/a.mkv", 5)
+    notices._follow(_procs[-1])
+    assert notices._silenced_until == 300
+
+
+class _Inline:
+    def __init__(self, target, args=(), daemon=None):
+        self.target, self.args = target, args
+
+    def start(self):
+        self.target(*self.args)

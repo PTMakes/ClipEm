@@ -144,7 +144,8 @@ function start() {
 // macOS' file URL have no Electron API, so PowerShell and osascript set them
 // (the path goes in an environment variable, never into the script). Linux
 // has the text/uri-list type - Electron's own clipboard, which on Wayland
-// only takes a write that follows a click in the window, as this one does.
+// only takes a write that follows a click in the window, as this one does -
+// of the document portal's copy, for sandboxed apps (sharedWithSandboxes).
 function copyFileToClipboard(filePath) {
   if (process.platform === "win32") {
     return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
@@ -153,8 +154,35 @@ function copyFileToClipboard(filePath) {
   if (process.platform === "darwin") {
     return run("osascript", ["-e", 'set the clipboard to (POSIX file (system attribute "CLIPEM_COPY"))'], filePath);
   }
-  const uris = `${pathToFileURL(filePath).href}\r\n`;
-  return clipboard.write([new ClipboardItem({ "text/uri-list": new Blob([uris], { type: "text/uri-list" }) })]);
+  return sharedWithSandboxes(filePath).then((shared) => {
+    const uris = `${pathToFileURL(shared).href}\r\n`;
+    return clipboard.write([new ClipboardItem({ "text/uri-list": new Blob([uris], { type: "text/uri-list" }) })]);
+  });
+}
+
+// Where Flatpak apps (Discord from Flathub, say) can read the file - as
+// file_clipboard.shared_with_sandboxes does for the clip-saved window: the
+// document portal's copy, read only and until logout, granted to every
+// Flatpak app installed. The path itself without Flatpak, or if that fails.
+async function sharedWithSandboxes(filePath) {
+  const out = (command, args) => new Promise((resolve) => {
+    execFile(command, args, { timeout: 15000 }, (err, stdout) => resolve(err ? null : String(stdout)));
+  });
+  const apps = ((await out("flatpak", ["list", "--app", "--columns=application"])) || "")
+    .split("\n").map((line) => line.trim()).filter(Boolean);
+  if (!apps.length) return filePath;
+  const shared = ((await out("flatpak", ["document-export", "--transient", filePath])) || "").trim();
+  if (!shared.startsWith("/")) return filePath;
+  const docId = path.basename(path.dirname(shared));
+  let granted = false;
+  for (const app of apps) {
+    // GrantPermissions adds to who may read it; document-export --app would replace them.
+    const done = await out("gdbus", ["call", "--session", "--dest", "org.freedesktop.portal.Documents",
+      "--object-path", "/org/freedesktop/portal/documents",
+      "--method", "org.freedesktop.portal.Documents.GrantPermissions", docId, app, "['read']"]);
+    granted = granted || done !== null;
+  }
+  return granted && fs.existsSync(shared) ? shared : filePath;
 }
 
 function run(command, args, filePath) {

@@ -12,13 +12,17 @@ script) after OBS saves it, so until that's done (clip_claim.status) the
 buttons wait: Copy once it has its name, the rest once it's finished.
 
 The window closes by itself after Settings' number of seconds once the clip
-is ready - unless the mouse goes over it or it's clicked: then it stays until
-its ✕ (or Edit Now, or Delete). On Linux a Copy can leave the clipboard to Tk (file_clipboard.py),
+is ready - not while the mouse is over it or the preview plays, and the
+countdown starts again from the top each time the mouse leaves it. Silence Notifications
+(at the top) stops these windows for a while: until the clip's game is
+closed, for some minutes, or for good - the tray keeps track (clip_notices.py,
+told "silence <for>" on stdout). On Linux a Copy can leave the clipboard to Tk (file_clipboard.py),
 which only holds it while this runs - then the window goes, but the process
 stays until another app takes the clipboard over (or for COPY_HOLD_SECONDS).
 
 At the top, the clip's first frame with a play button over it: clicked, it
-plays muted, on a loop (notice_player.py).
+plays on a loop (notice_player.py) - muted, and only once clicked, unless
+Settings has it otherwise (clip_saved_window_muted/_autoplay).
 
 Talks to the tray over its stdin/stdout: it prints "edit <path>" for Edit
 Now (the tray opens it in the editor the user chose), and reads "replace" -
@@ -64,6 +68,11 @@ DELETED_CLOSE_MS = 1500
 WIDTH = 400  # 96 DPI pixels
 MAX_APPS = 30
 GAME_LIST_ROWS = 8
+# Silence's choices: (label, what the tray is told). "Until <game> closes"
+# goes first, when the clip has a game.
+SILENCE_CHOICES = [("For 5 minutes", "minutes 5"), ("For 10 minutes", "minutes 10"),
+                   ("For 15 minutes", "minutes 15"), ("For 30 minutes", "minutes 30"),
+                   ("For 1 hour", "minutes 60"), ("Forever (Settings turns it back on)", "forever")]
 
 WAITING, NAMED, READY, GONE = "waiting", "named", "ready", "gone"
 
@@ -134,6 +143,19 @@ class ClipState:
 
     def renamed(self, new_name):
         self.path = os.path.join(self.folder, new_name)
+
+
+def preview_settings(load=None):
+    """(muted, autoplay): how Settings has the preview start."""
+    if load is None:
+        from clipem_common import load_run_config as load
+    try:
+        config = load()
+    except Exception:
+        config = {}
+    if not isinstance(config, dict):
+        config = {}
+    return bool(config.get("clip_saved_window_muted", True)), bool(config.get("clip_saved_window_autoplay", False))
 
 
 def small_copy_seconds(load_settings=None):
@@ -225,9 +247,11 @@ class NoticeWindow:
         self.log = log or (lambda message: None)
         self.small_seconds = small_copy_seconds()
         self.left_ms = seconds * 1000
-        self.touched = False  # the mouse went over it, or it was clicked: it stays
+        self.hovered = False  # the mouse is over it: no countdown
         self.hidden = False  # closed, but holding the clipboard
-        self.game_list = None  # the open game list (a Frame over the window)
+        self.game_list = None  # the open list - games, or Silence's (a Frame over the window)
+        self._list_button = None  # what opened it
+        self._list_pick = None  # (index) -> what picking does
         self.busy = False  # renaming, copying, deleting
         self.confirming = False
         self.editing = False
@@ -264,11 +288,18 @@ class NoticeWindow:
         close = tk.Label(head, text="✕", bg=theme.PANEL, fg=theme.MUTED, cursor="hand2", padx=px(4))
         close.pack(side="right")
         close.bind("<Button-1>", lambda _e: self.close())
+        self.silence_button = tk.Label(head, text="Silence Notifications ▾", bg=theme.PANEL, fg=theme.MUTED, cursor="hand2",
+                                       font=("", 9), padx=px(6))
+        self.silence_button.pack(side="right")
+        self.silence_button.bind("<Button-1>", lambda _e: self.toggle_silence())
+        self.head = head
 
         if self.with_preview:
             import notice_player
 
-            self.preview = notice_player.Preview(body, px, theme, px(WIDTH - 28), None, on_use=self._used_preview)
+            muted, autoplay = preview_settings()
+            self.preview = notice_player.Preview(body, px, theme, px(WIDTH - 28), None, on_use=self._used_preview,
+                                                 muted=muted, autoplay=autoplay)
 
         # The name: a label, an entry when clicked - and ▾ beside it, the list
         # of games to put in the name's game part.
@@ -327,7 +358,8 @@ class NoticeWindow:
         self.bar = tk.Canvas(body, height=px(3), bg=theme.PANEL, highlightthickness=0)
         self.bar.pack(fill="x", pady=(px(10), 0))
 
-        root.bind("<Enter>", lambda _e: self._touch(), add="+")
+        root.bind("<Enter>", lambda _e: self._hover(True), add="+")
+        root.bind("<Leave>", lambda _e: self._hover(False), add="+")
         root.bind("<ButtonPress>", self._on_click, add="+")
         root.bind("<Escape>", lambda _e: self.close_games(), add="+")
         root.bind("<FocusOut>", lambda _e: root.after_idle(self._focus_left), add="+")
@@ -413,7 +445,7 @@ class NoticeWindow:
         self.place()
 
     def _used_preview(self):
-        self.preview_used = True  # watching it: no closing by itself
+        self.preview_used = True
 
     def _let_go_of_clip(self):
         """Stops the preview reading the clip, before it's renamed or deleted
@@ -475,16 +507,34 @@ class NoticeWindow:
         self.message.config(text=text, fg=self.theme.ERROR if error else self.theme.MUTED)
 
     def paused(self):
-        return (self.touched or self.busy or self.confirming or self.editing or self.preview_used
+        return (self.hovered or self.busy or self.confirming or self.editing or self._preview_playing()
                 or self.clip.stage != READY)
 
-    def _touch(self):
-        if not self.touched:
-            self.touched = True
-            self._draw_bar()
+    def _preview_playing(self):
+        """Being watched: playing since it was clicked, or playing with its
+        sound on (one playing by itself and muted - Settings' autoplay -
+        doesn't hold the window open)."""
+        preview = self.preview
+        if self._preview_state != "shown" or not preview.playing or preview.poster:
+            return False
+        audible = not preview.muted and preview.volume > 0 and not preview.no_sound
+        return self.preview_used or audible
+
+    def _hover(self, inside):
+        # <Leave> also fires going into a child widget: check where the mouse is.
+        if not inside:
+            try:
+                x, y = self.root.winfo_pointerxy()
+                inside = self.root.winfo_containing(x, y) is not None
+            except (KeyError, self.tk.TclError):
+                inside = False
+        if self.hovered and not inside:
+            self.left_ms = self.seconds * 1000  # left it: the countdown starts again
+            self._last_tick = time.monotonic()
+        self.hovered = inside
+        self._draw_bar()
 
     def _on_click(self, event):
-        self._touch()
         if self.game_list is not None and not self._in_game_list(event.widget):
             self.close_games()
             if self._renaming():
@@ -505,8 +555,6 @@ class NoticeWindow:
     def _draw_bar(self):
         bar = self.bar
         bar.delete("all")
-        if self.touched:  # no countdown any more
-            return
         width = max(1, bar.winfo_width())
         fraction = 1.0 if self.clip.stage != READY else max(0.0, self.left_ms / (self.seconds * 1000))
         bar.create_rectangle(0, 0, width * fraction, self.px(3), fill=self.theme.ACCENT, width=0)
@@ -655,67 +703,101 @@ class NoticeWindow:
         self._in_background(work, done)
 
     def toggle_games(self):
-        if self.game_list is not None:
+        if self.game_list is not None and self._list_button is self.game_button:
             self.close_games()
         else:
             self.show_games()
 
     def show_games(self):
-        """The game list, drawn over the window under (or, without the room,
-        over) the name - a part of this window, not a menu of its own:
-        a popup menu needs a pointer grab to close when clicked away from,
-        and that leaves the window unclickable where grabs don't work
-        (XWayland). It closes on Escape, a click anywhere else, or another
-        app taking the focus."""
+        """The game list, under (or, without the room, over) the name."""
         import clip_browser
 
-        tk, px, theme = self.tk, self.px, self.theme
-        self.close_games()
         try:
             names = [c["name"] for c in clip_browser.list_clips(self.clip.folder)]
         except OSError:
             names = []
         choices = ["", *game_choices(self.game(), self.tray_apps, history_apps(self.clip.folder, names))]
         self._game_choices = choices
+        current = self.game().lower()
+        index = next((i for i, app in enumerate(choices) if app.lower() == current), 0)
+        self._open_list(self.name_row, self.game_button, [app or "No game" for app in choices], index,
+                        self._picked_game)
+
+    def toggle_silence(self):
+        if self.game_list is not None and self._list_button is self.silence_button:
+            self.close_games()
+        else:
+            self.show_silence()
+
+    def silence_choices(self):
+        """[(label, what the tray is told)] - the clip's game first."""
+        app = self.game() or next((a for a in self.tray_apps if a), "")
+        until = [(f"Until {app} closes", f"app {app}")] if app else []
+        return until + SILENCE_CHOICES
+
+    def show_silence(self):
+        choices = self.silence_choices()
+        self._open_list(self.head, self.silence_button, [label for label, _ in choices], None,
+                        lambda index: self.silence(choices[index][1]), width=self.px(250), align="right")
+
+    def silence(self, spec):
+        """Tells the tray, and goes."""
+        try:
+            self.out.write(f"silence {spec}\n")
+            self.out.flush()
+        except (OSError, ValueError) as exc:
+            self.say(f"Couldn't ask ClipEm to silence these: {exc}", error=True)
+            return
+        self.log(f"Silenced the clip-saved window: {spec}")
+        self.close()
+
+    def _open_list(self, anchor, button, labels, current, on_pick, width=None, align="left"):
+        """A list drawn over the window under (or, without the room, over)
+        anchor - a part of this window, not a menu of its own: a popup menu
+        needs a pointer grab to close when clicked away from, and that leaves
+        the window unclickable where grabs don't work (XWayland). It closes
+        on Escape, a click anywhere else, or another app taking the focus."""
+        tk, px, theme = self.tk, self.px, self.theme
+        self.close_games()
+        self._list_button, self._list_pick = button, on_pick
         frame = self.game_list = tk.Frame(self.root, bg=theme.LINE, borderwidth=0, highlightthickness=0)
-        rows = min(len(choices), GAME_LIST_ROWS)
+        rows = min(len(labels), GAME_LIST_ROWS)
         listbox = self.game_listbox = tk.Listbox(
             frame, height=rows, activestyle="none", exportselection=False, borderwidth=0, highlightthickness=0,
             bg=theme.PANEL, fg=theme.TEXT, selectbackground=theme.ACCENT, selectforeground="#ffffff")
-        for app in choices:
-            listbox.insert("end", app or "No game")
+        for label in labels:
+            listbox.insert("end", label)
         listbox.pack(side="left", fill="both", expand=True, padx=1, pady=1)
-        if len(choices) > rows:
+        if len(labels) > rows:
             bar = tk.Scrollbar(frame, orient="vertical", command=listbox.yview)
             listbox.config(yscrollcommand=bar.set)
             bar.pack(side="right", fill="y")
-        current = self.game().lower()
-        index = next((i for i, app in enumerate(choices) if app.lower() == current), 0)
-        listbox.selection_set(index)
-        listbox.activate(index)
-        listbox.see(index)
+        if current is not None:
+            listbox.selection_set(current)
+            listbox.activate(current)
+            listbox.see(current)
         listbox.bind("<Motion>", lambda e: self._hover_game(listbox.nearest(e.y)))
         listbox.bind("<ButtonRelease-1>", lambda e: self._pick_game(listbox.nearest(e.y)))
         listbox.bind("<Return>", lambda _e: self._pick_game(listbox.index("active")))
         listbox.bind("<Escape>", lambda _e: self.close_games())
 
         self.root.update_idletasks()
-        row = self.name_row
-        width = row.winfo_width()
+        width = min(width or anchor.winfo_width(), anchor.winfo_width())
+        x = anchor.winfo_width() - width if align == "right" else 0
         height = listbox.winfo_reqheight() + 2
-        above = row.winfo_rooty() - self.root.winfo_rooty()
-        below = self.root.winfo_height() - above - row.winfo_height()
+        above = anchor.winfo_rooty() - self.root.winfo_rooty()
+        below = self.root.winfo_height() - above - anchor.winfo_height()
         if height <= below or below >= above:
-            frame.place(in_=row, x=0, rely=1.0, y=px(1), width=width, height=min(height, below))
+            frame.place(in_=anchor, x=x, rely=1.0, y=px(1), width=width, height=min(height, below))
         else:
-            frame.place(in_=row, x=0, rely=0.0, y=-px(1), anchor="sw", width=width, height=min(height, above))
+            frame.place(in_=anchor, x=x, rely=0.0, y=-px(1), anchor="sw", width=width, height=min(height, above))
         frame.lift()
         self._allow_typing(True)  # Escape and the arrow keys need the keyboard
         listbox.focus_set()
 
     def _in_game_list(self, widget):
         while widget is not None:
-            if widget in (self.game_list, self.game_button):
+            if widget in (self.game_list, self._list_button):
                 return True
             widget = getattr(widget, "master", None)
         return False
@@ -727,10 +809,17 @@ class NoticeWindow:
         listbox.activate(index)
 
     def _pick_game(self, index):
+        """Something picked from the open list."""
+        pick = self._list_pick
+        if pick is None or not 0 <= index < self.game_listbox.size():
+            return
+        self.close_games()
+        pick(index)
+
+    def _picked_game(self, index):
         choices = getattr(self, "_game_choices", [])
         if not 0 <= index < len(choices):
             return
-        self.close_games()
         if self._renaming():
             self._game_into_typed_name(choices[index])
         else:
@@ -755,6 +844,7 @@ class NoticeWindow:
             return
         self.game_list.destroy()
         self.game_list = None
+        self._list_button = self._list_pick = None
         if self._renaming():
             self.name_entry.focus_set()
         else:

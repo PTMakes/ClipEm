@@ -154,7 +154,7 @@ def test_the_countdown_waits_for_the_clip_and_the_mouse(window):
     notice.statuses[0] = dict(notice.statuses[0], stage=clip_claim.DONE)
     notice.clip.poll()
     assert not notice.paused()
-    notice._touch()  # the mouse went over it: it stays, even once the mouse has gone
+    notice.hovered = True
     assert notice.paused()
 
 
@@ -168,16 +168,41 @@ def test_it_closes_by_itself(window):
     assert notice.closed
 
 
-def test_once_touched_it_stays(window):
-    touched = window()
-    touched.statuses[0] = dict(touched.statuses[0], stage=clip_claim.DONE)
-    touched.clip.poll()
-    touched._on_click(type("Event", (), {"widget": touched.copy_button})())
-    touched.left_ms = 1
-    touched._last_tick -= 1
-    touched._tick()
-    assert not touched.closed
+def test_leaving_it_starts_the_countdown_again(window, monkeypatch):
+    notice = window()
+    notice.statuses[0] = dict(notice.statuses[0], stage=clip_claim.DONE)
+    notice.clip.poll()
+    notice._hover(True)
+    notice.left_ms = 1
+    notice._last_tick -= 1
+    notice._tick()
+    assert not notice.closed  # not while it's under the mouse
+    monkeypatch.setattr(notice.root, "winfo_containing", lambda x, y: None)
+    notice._hover(False)
+    assert not notice.paused() and notice.left_ms == notice.seconds * 1000  # from the top again
+    notice.left_ms = 1
+    notice._last_tick -= 1
+    notice._tick()
+    assert notice.closed
 
+
+def test_silence_offers_the_game_then_times_then_forever_and_tells_the_tray(window):
+    notice = window()
+    notice.statuses[0] = dict(notice.statuses[0], stage=clip_claim.DONE)
+    notice.clip.poll()
+    notice.refresh()
+    labels = [label for label, _ in notice.silence_choices()]
+    assert labels[0] == "Until Deadlock closes"
+    assert labels[1:6] == ["For 5 minutes", "For 10 minutes", "For 15 minutes", "For 30 minutes", "For 1 hour"]
+    assert labels[-1].startswith("Forever")
+    notice.toggle_silence()
+    assert notice.game_list is not None and notice.game_listbox.size() == 7
+    notice.toggle_games()  # the game ▾ swaps it for the game list
+    assert notice._list_button is notice.game_button
+    notice.toggle_silence()
+    notice._pick_game(2)  # 10 minutes
+    assert notice.output.getvalue() == "silence minutes 10\n"
+    assert notice.closed
 
 def test_holding_the_clipboard_doesnt_stop_the_countdown_while_shown(window):
     notice = window()
@@ -320,3 +345,10 @@ def test_a_game_picked_while_renaming_goes_into_the_typed_name(window, monkeypat
     assert notice._renaming()  # still renaming
     assert renamed == []  # nothing saved yet
     assert "Deadlock" not in notice.name_var.get()
+
+
+def test_preview_settings_default_to_muted_and_waiting():
+    assert clip_notice.preview_settings(lambda: {}) == (True, False)
+    assert clip_notice.preview_settings(lambda: {"clip_saved_window_muted": False,
+                                                 "clip_saved_window_autoplay": True}) == (False, True)
+    assert clip_notice.preview_settings(lambda: 1 / 0) == (True, False)  # unreadable

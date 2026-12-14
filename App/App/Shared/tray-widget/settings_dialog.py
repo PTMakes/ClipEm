@@ -750,11 +750,28 @@ def open_dialog(start_tab=None, highlight=()):
         "the keyboard from it. It has the clip's name (click it to rename the clip, or pick another "
         "game for it from the ▾ beside it), and buttons to copy the clip - ready to paste into Discord - or its "
         "smaller copy, open it in the editor, or move it to the Trash (it asks first). It closes by "
-        "itself unless the mouse goes over it or it's clicked - then it stays until it's closed.",
+        "itself, but not while the mouse is over it or its preview plays - and the countdown starts "
+        "over when the mouse leaves it. Its Silence Notifications stops these windows for a while: until the game "
+        "is closed, for a few minutes, or for good (which turns this off).",
     ).pack(side="left", padx=(px(6), 0))
 
+    next_row += 1
+    # Its preview: how it starts.
+    clip_window_muted_var = tk.BooleanVar(value=bool(run_config.get("clip_saved_window_muted", True)))
+    clip_window_autoplay_var = tk.BooleanVar(value=bool(run_config.get("clip_saved_window_autoplay", False)))
+    clip_preview_row = tk.Frame(frame)
+    clip_preview_row.grid(row=next_row, column=0, columnspan=2, sticky="w", padx=(px(24), 0))
+    clip_window_muted = tk.Checkbutton(clip_preview_row, text="Start its preview muted",
+                                       variable=clip_window_muted_var)
+    clip_window_muted.pack(side="left")
+    clip_window_autoplay = tk.Checkbutton(clip_preview_row, text="Play the preview as soon as it opens",
+                                          variable=clip_window_autoplay_var)
+    clip_window_autoplay.pack(side="left", padx=(px(12), 0))
+
     def on_clip_window_toggle():
-        clip_window_seconds.config(state="normal" if clip_window_var.get() else "disabled")
+        state = "normal" if clip_window_var.get() else "disabled"
+        for widget in (clip_window_seconds, clip_window_muted, clip_window_autoplay):
+            widget.config(state=state)
 
     clip_window_check.config(command=on_clip_window_toggle)
     on_clip_window_toggle()
@@ -2244,6 +2261,8 @@ def open_dialog(start_tab=None, highlight=()):
             run_config["clip_saved_notification"] = bool(clip_notification_var.get())
             run_config["clip_saved_window"] = bool(clip_window_var.get())
             run_config["clip_saved_window_seconds"] = int(window_seconds_text)
+            run_config["clip_saved_window_muted"] = bool(clip_window_muted_var.get())
+            run_config["clip_saved_window_autoplay"] = bool(clip_window_autoplay_var.get())
             run_config["input_overlay"] = overlay_settings  # the tray rereads it every few seconds
             save_run_config(run_config)
         except Exception as exc:

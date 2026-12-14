@@ -151,17 +151,24 @@ class RedSlider(tk.Canvas):
     tick every tenth, a red line from the start to the thumb, and a red thumb.
     Pressing anywhere on the bar jumps the thumb there; dragging moves it.
     Takes a ttk.Scale's from_/to/variable/command, plus default (double-click
-    resets to it), plus state() and
-    configure(state=...) for enabling and disabling."""
+    resets to it), orient ("vertical": the start at the bottom, like the
+    editor's master volume), plus state() and configure(state=...) for
+    enabling and disabling."""
 
     THUMB_W = 18
     BAR_H = 16
 
-    def __init__(self, master, from_=0.0, to=1.0, variable=None, command=None, height=22, default=None, **kw):
+    def __init__(self, master, from_=0.0, to=1.0, variable=None, command=None, height=22, default=None,
+                 orient="horizontal", **kw):
         kw.setdefault("background", BG)
         kw.setdefault("highlightthickness", 0)
         kw.setdefault("borderwidth", 0)
-        super().__init__(master, height=height, cursor="hand2", **kw)
+        self._vertical = orient == "vertical"
+        if self._vertical:
+            kw.setdefault("width", height)
+        else:
+            kw["height"] = height
+        super().__init__(master, cursor="hand2", **kw)
         self._from, self._to = float(from_), float(to)
         self._variable = variable or tk.DoubleVar(master, value=self._from)
         self._command = command
@@ -188,6 +195,14 @@ class RedSlider(tk.Canvas):
         value = min(max(float(value), self._from), self._to)
         self._variable.set(round(value) if isinstance(self._variable, tk.IntVar) else value)
 
+    def set_range(self, from_, to):
+        self._from, self._to = float(from_), float(to)
+        self._draw()
+
+    @property
+    def enabled(self):
+        return self._enabled
+
     def configure(self, cnf=None, **kw):
         if "state" in kw:
             self._enabled = kw.pop("state") != "disabled"
@@ -198,9 +213,12 @@ class RedSlider(tk.Canvas):
 
     config = configure
 
+    def _length(self):
+        return self.winfo_height() if self._vertical else self.winfo_width()
+
     def _span(self):
         half = self.THUMB_W / 2
-        return half, max(self.winfo_width() - half, half + 1)
+        return half, max(self._length() - half, half + 1)
 
     def _reset(self, _event):
         if self._enabled and self._default is not None:
@@ -212,30 +230,45 @@ class RedSlider(tk.Canvas):
         if not self._enabled:
             return
         left, right = self._span()
-        fraction = min(max((event.x - left) / (right - left), 0.0), 1.0)
+        along = event.y if self._vertical else event.x
+        fraction = min(max((along - left) / (right - left), 0.0), 1.0)
+        if self._vertical:
+            fraction = 1.0 - fraction  # the top's the end
         self.set(self._from + fraction * (self._to - self._from))
         if self._command:
             self._command(self.get())
 
+    def _at(self, along, across):
+        """(x, y) of a point along the bar and across it."""
+        return (across, along) if self._vertical else (along, across)
+
     def _draw(self):
         self.delete("all")
-        width, height = self.winfo_width(), self.winfo_height()
-        if width < 2 * self.THUMB_W:
+        length = self._length()
+        thickness = self.winfo_width() if self._vertical else self.winfo_height()
+        if length < 2 * self.THUMB_W:
             return
         left, right = self._span()
-        top = (height - self.BAR_H) / 2
-        mid = height / 2
+        top = (thickness - self.BAR_H) / 2
+        mid = thickness / 2
         red = ACCENT if self._enabled else mix(ACCENT, BG, 0.55)
         red_hi, edge = mix(red, "#ffffff", 0.35), mix(red, "#000000", 0.55)
-        self._round(1, top, width - 1, top + self.BAR_H, 6, TRACK, TRACK_EDGE)
+        self._round(*self._at(1, top), *self._at(length - 1, top + self.BAR_H), 6, TRACK, TRACK_EDGE)
         for i in range(1, 10):
-            x = left + (right - left) * i / 10
-            self.create_line(x, mid - 3, x, mid + 3, fill=TICK)
-        fraction = (self.get() - self._from) / ((self._to - self._from) or 1)
-        x = left + (right - left) * min(max(fraction, 0.0), 1.0)
-        self.create_line(4, mid, x, mid, fill=red, width=2)
-        self._round(x - left, mid - 6, x + left, mid + 6, 4, red, edge)
-        self.create_line(x - left + 4, mid - 4, x + left - 4, mid - 4, fill=red_hi)
+            along = left + (right - left) * i / 10
+            self.create_line(*self._at(along, mid - 3), *self._at(along, mid + 3), fill=TICK)
+        fraction = min(max((self.get() - self._from) / ((self._to - self._from) or 1), 0.0), 1.0)
+        if self._vertical:
+            at, start = right - (right - left) * fraction, length - 4
+        else:
+            at, start = left + (right - left) * fraction, 4
+        self.create_line(*self._at(start, mid), *self._at(at, mid), fill=red, width=2)
+        # The thumb lies across the bar: 18 along it, 12 across.
+        self._round(*self._at(at - left, mid - 6), *self._at(at + left, mid + 6), 4, red, edge)
+        if self._vertical:
+            self.create_line(mid - 4, at - left + 4, mid - 4, at + left - 4, fill=red_hi)
+        else:
+            self.create_line(at - left + 4, mid - 4, at + left - 4, mid - 4, fill=red_hi)
 
     def _round(self, x1, y1, x2, y2, r, fill, outline):
         points = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2, x2 - r, y2,

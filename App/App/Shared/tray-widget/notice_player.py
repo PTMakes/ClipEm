@@ -1,7 +1,8 @@
 """The clip-saved window's preview (clip_notice.py): the clip's first frame
 with a play button over it - it plays, muted and on a loop, only once that or
-the bar's play button is clicked - with sound on/off and a scrub bar (a click
-on it jumps there).
+the bar's play button is clicked - with a speaker button (sound on/off; a
+volume slider over it while the mouse is on it) and a scrub bar - both the
+editor's slider (dark_theme.RedSlider): a click on it jumps there.
 
 ffmpeg decodes it - ClipEm's build has raw video out (rawvideo, see
 Dev/build/build-ffmpeg.sh) - into frames the size of the preview, shown
@@ -68,9 +69,10 @@ def video_command(ffmpeg, path, start, width, height, fps=FPS):
             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
 
 
-def audio_command(ffmpeg, path, start):
+def audio_command(ffmpeg, path, start, volume=1.0):
+    level = ["-af", f"volume={volume:.2f}"] if volume != 1.0 else []
     return [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-ss", f"{start:.3f}", "-i", path,
-            "-vn", "-sn", "-dn", "-ac", str(CHANNELS), "-ar", str(RATE), "-f", "s16le", "pipe:1"]
+            "-vn", "-sn", "-dn", *level, "-ac", str(CHANNELS), "-ar", str(RATE), "-f", "s16le", "pipe:1"]
 
 
 def still_command(ffmpeg, path, at, width, height):
@@ -150,10 +152,10 @@ class WaveOut:
 class Sound:
     """The clip's sound from start, until stop()."""
 
-    def __init__(self, ffmpeg, path, start, popen=subprocess.Popen, system=sys.platform):
+    def __init__(self, ffmpeg, path, start, popen=subprocess.Popen, system=sys.platform, volume=1.0):
         self.procs = []
         self.stopped = False
-        decoder = popen(audio_command(ffmpeg, path, start), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        decoder = popen(audio_command(ffmpeg, path, start, volume), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                         stdin=subprocess.DEVNULL, **_no_window())
         self.procs.append(decoder)
         if system == "win32":
@@ -242,7 +244,7 @@ class Preview:
     """The preview in the clip-saved window: a picture, the controls under it."""
 
     def __init__(self, parent, px, theme, width, ffmpeg, max_height=None, on_use=None, popen=subprocess.Popen,
-                 frames=Frames, sound=Sound):
+                 frames=Frames, sound=Sound, muted=True, autoplay=False):
         import tkinter as tk
 
         self.tk, self.px, self.theme = tk, px, theme
@@ -256,7 +258,12 @@ class Preview:
         self.frames = None
         self.audio = None
         self.playing = False
-        self.muted = True
+        self.muted = bool(muted)  # Settings: start muted
+        self.autoplay = bool(autoplay)  # Settings: play as soon as it's loaded
+        self.volume = 1.0  # 0-1, while not muted
+        self._volume_restart = None  # after() id: the sound restarts once the slider stops
+        self._volume_hide = None  # after() id: the slider goes once the mouse has left it
+        self.no_sound = False
         self.position = 0.0  # seconds, where the frames being shown started from ...
         self.started_at = None  # ... at this time.monotonic(), when playing
         self.shown = 0  # frames shown since then
@@ -270,29 +277,44 @@ class Preview:
         self.frame = tk.Frame(parent, bg=theme.PANEL)
         # The play button over the picture: Tk draws a label's text over its image.
         self.picture = tk.Label(self.frame, bg="#000000", fg="#ffffff", text="", cursor="hand2",
-                                font=("", 28), compound="center",
+                                font=("", 44), compound="center",
                                 width=self.size[0], height=self.size[1], borderwidth=0, highlightthickness=0,
                                 image=self._blank())
         self.picture.pack()
         self.picture.bind("<Button-1>", lambda _e: self.toggle_play(by_user=True))
         controls = self.controls = tk.Frame(self.frame, bg=theme.PANEL)
         controls.pack(fill="x", pady=(px(4), 0))
-        self.play_button = tk.Button(controls, text="▶", width=3, command=lambda: self.toggle_play(by_user=True))
+        self.play_button = tk.Button(controls, text="▶", width=3, font=("", 13),
+                                     command=lambda: self.toggle_play(by_user=True))
         self.play_button.pack(side="left")
-        self.sound_button = tk.Button(controls, text="Unmute", command=self.toggle_sound)
+        # A speaker (crossed out while muted) - drawn, as emoji fonts vary.
+        self.sound_button = tk.Canvas(controls, width=px(28), height=px(22), bg=theme.PANEL, highlightthickness=0,
+                                      cursor="hand2")
         self.sound_button.pack(side="right")
+        self.sound_button.bind("<Button-1>", lambda _e: self.toggle_sound())
+        self.sound_button.bind("<Enter>", lambda _e: self._show_volume())
+        self.sound_button.bind("<Leave>", lambda _e: self._hide_volume_soon())
+        # Over the picture, above the speaker, while the mouse is on either.
+        self.volume_box = tk.Frame(self.frame, bg=theme.PANEL, highlightthickness=1, highlightbackground=theme.LINE)
+        self.volume_var = tk.IntVar(value=100)
+        self.volume_scale = theme.RedSlider(self.volume_box, from_=0, to=100, variable=self.volume_var,
+                                            command=self._volume_moved, orient="vertical", background=theme.PANEL)
+        self.volume_scale.config(height=px(96))
+        self.volume_scale.pack(padx=px(3), pady=px(4))
+        for widget in (self.volume_box, self.volume_scale):
+            widget.bind("<Enter>", lambda _e: self._show_volume(), add="+")
+            widget.bind("<Leave>", lambda _e: self._hide_volume_soon(), add="+")
+        self._draw_speaker()
         self.time_label = tk.Label(controls, text="0:00", bg=theme.PANEL, fg=theme.MUTED, width=5)
         self.time_label.pack(side="right", padx=(px(4), px(4)))
         self.scrub_var = tk.DoubleVar(value=0.0)
-        self.scrub = tk.Scale(controls, from_=0, to=1, resolution=0.01, orient="horizontal", showvalue=False,
-                              variable=self.scrub_var, bg=theme.PANEL, troughcolor=theme.TRACK,
-                              highlightthickness=0, borderwidth=0, sliderlength=px(12), width=px(10))
+        # The editor's slider: a press jumps it there, a drag moves it - this
+        # pauses for the drag and plays on (or shows that frame) once let go.
+        self.scrub = theme.RedSlider(controls, from_=0, to=1, variable=self.scrub_var, background=theme.PANEL,
+                                     command=lambda _value: self._dragged())
         self.scrub.pack(side="left", fill="x", expand=True, padx=(px(6), 0))
-        # Tk's own click on the trough only steps the slider towards it: a
-        # click (or drag) puts it where the mouse is instead.
-        self.scrub.bind("<ButtonPress-1>", lambda e: self._drag(True, e.x, e.y))
-        self.scrub.bind("<B1-Motion>", lambda e: self._drag_to(e.x, e.y))
-        self.scrub.bind("<ButtonRelease-1>", lambda e: self._drag(False, e.x, e.y))
+        self.scrub.bind("<Button-1>", lambda _e: self._drag(True), add="+")
+        self.scrub.bind("<ButtonRelease-1>", lambda _e: self._drag(False), add="+")
         self._set_controls("disabled")
 
     def _blank(self):
@@ -300,8 +322,90 @@ class Preview:
         return self.photo
 
     def _set_controls(self, state):
-        for widget in (self.play_button, self.sound_button, self.scrub):
+        for widget in (self.play_button, self.scrub):
             widget.config(state=state)
+        self.sound_button.config(state=state)
+        self._draw_speaker()
+
+    # -- the speaker and its volume ------------------------------------------------
+
+    def _sound_usable(self):
+        return not self.no_sound and str(self.sound_button.cget("state")) != "disabled"
+
+    def _draw_speaker(self):
+        icon, px = self.sound_button, self.px
+        icon.delete("all")
+        color = self.theme.TEXT if self._sound_usable() else self.theme.MUTED
+        w, h = int(icon.cget("width")), int(icon.cget("height"))
+        mid, unit, left = h / 2, h / 11, px(3)
+        line = max(1, px(2))
+        # The speaker: a box and its cone.
+        icon.create_polygon(left, mid - 2 * unit, left + 3 * unit, mid - 2 * unit, left + 6 * unit, mid - 4.5 * unit,
+                            left + 6 * unit, mid + 4.5 * unit, left + 3 * unit, mid + 2 * unit, left, mid + 2 * unit,
+                            fill=color, outline=color)
+        x = left + 7.5 * unit
+        if self.muted or self.volume <= 0:
+            # The slash through it, in red.
+            icon.create_line(px(2), h - px(2), w - px(2), px(2), fill=self.theme.ERROR, width=line)
+            return
+        waves = 1 if self.volume < 0.34 else 2 if self.volume < 0.67 else 3
+        for wave in range(waves):
+            r = (wave + 1) * 2.2 * unit
+            icon.create_arc(x - r, mid - r, x + r, mid + r, start=-50, extent=100, style="arc", outline=color,
+                            width=line)
+
+    def _show_volume(self):
+        if self._volume_hide is not None:
+            self.frame.after_cancel(self._volume_hide)
+            self._volume_hide = None
+        if not self._sound_usable() or self.volume_box.winfo_manager():
+            return
+        self.volume_var.set(0 if self.muted else round(self.volume * 100))
+        self.volume_box.place(in_=self.sound_button, relx=0.5, rely=0.0, y=-self.px(2), anchor="s")
+        self.volume_box.lift()
+
+    def _hide_volume_soon(self):
+        if self._volume_hide is not None:
+            self.frame.after_cancel(self._volume_hide)
+        self._volume_hide = self.frame.after(300, self._hide_volume_if_left)
+
+    def _hide_volume_if_left(self):
+        self._volume_hide = None
+        try:
+            x, y = self.frame.winfo_pointerxy()
+            under = self.frame.winfo_containing(x, y)
+        except (KeyError, self.tk.TclError):
+            under = None
+        if under in (self.sound_button, self.volume_box, self.volume_scale):
+            return
+        self.volume_box.place_forget()
+
+    def _volume_moved(self, value):
+        level = max(0, min(100, int(float(value)))) / 100
+        if level == (0 if self.muted else self.volume):
+            return  # set from here, not moved
+        self.on_use()
+        was_muted = self.muted
+        self.volume = level
+        self.muted = level == 0
+        self._draw_speaker()
+        if self.muted:
+            self._stop_sound()
+        elif self.playing and not self.poster:
+            if self._volume_restart is not None:
+                self.frame.after_cancel(self._volume_restart)
+            # Once it stops moving: restarting the sound for every step stutters.
+            self._volume_restart = self.frame.after(0 if was_muted else 250, self._sound_at_new_volume)
+
+    def _sound_at_new_volume(self):
+        self._volume_restart = None
+        if self.playing and not self.poster and not self.muted:
+            self.play(self.now())  # restarted, so the sound starts in step
+
+    def _stop_sound(self):
+        if self.audio:
+            self.audio.stop()
+            self.audio = None
 
     def pack(self, **options):
         self.frame.pack(**options)
@@ -314,12 +418,15 @@ class Preview:
         self.duration = float(info.get("duration") or 0.0)
         self.size = preview_size(info.get("width"), info.get("height"), self.box_width, self.max_height)
         self.picture.config(width=self.size[0], height=self.size[1], image=self._blank())
-        self.scrub.config(to=max(0.01, self.duration))
+        self.scrub.set_range(0, max(0.01, self.duration))
         if self.can_play is None:
             self.can_play = can_play(self.ffmpeg)
         if self.can_play:
             self._set_controls("normal")
-            self.show_at(0.0)
+            if self.autoplay:
+                self.play(0.0)
+            else:
+                self.show_at(0.0)
         else:
             self.still()
 
@@ -399,57 +506,48 @@ class Preview:
             self.play(self.position if self.position < self.duration - 0.05 else 0.0)
 
     def toggle_sound(self):
+        if not self._sound_usable():
+            return
         self.on_use()
         self.muted = not self.muted
-        self.sound_button.config(text="Unmute" if self.muted else "Mute")
+        if not self.muted and self.volume <= 0:
+            self.volume = 1.0
+        self.volume_var.set(0 if self.muted else round(self.volume * 100))
+        self._draw_speaker()
         if self.muted:
-            if self.audio:
-                self.audio.stop()
-                self.audio = None
-        elif self.playing:
+            self._stop_sound()
+        elif self.playing and not self.poster:
             self.play(self.now())  # restarted, so the sound starts in step
 
     def _start_sound(self):
         try:
-            self.audio = self.make_sound(self.ffmpeg, self.path, self.position, popen=self.popen)
+            self.audio = self.make_sound(self.ffmpeg, self.path, self.position, popen=self.popen, volume=self.volume)
         except OSError:
             self.audio = None
             self.muted = True
-            self.sound_button.config(text="No Sound", state="disabled")
+            self.no_sound = True  # no player for it: the speaker stays crossed out
+            self.volume_box.place_forget()
+            self._draw_speaker()
 
-    def _at(self, x, y):
-        """The scrub bar's value under the mouse."""
-        try:
-            return max(0.0, min(self.duration, float(self.scrub.tk.call(self.scrub._w, "get", x, y))))
-        except (self.tk.TclError, ValueError):
-            return self.scrub_var.get()
+    def _dragged(self):
+        """The scrub bar moved under the mouse (it sets scrub_var itself)."""
+        self.time_label.config(text=_clock(self.scrub_var.get()))
 
-    def _drag_to(self, x, y):
-        if self.dragging:
-            self.scrub_var.set(self._at(x, y))
-            self.time_label.config(text=_clock(self.scrub_var.get()))
-        return "break"
-
-    def _drag(self, down, x=None, y=None):
-        if str(self.scrub.cget("state")) == "disabled":
-            return "break"
+    def _drag(self, down):
+        if not self.scrub.enabled:
+            return
         self.on_use()
         if down:
             self.dragging = True
             self.was_playing = self.playing and not self.poster
             self.pause()
-            if x is not None:
-                self._drag_to(x, y)
         elif self.dragging:
-            if x is not None:
-                self._drag_to(x, y)
             self.dragging = False
             target = self.scrub_var.get()
             if self.was_playing:
                 self.play(target)
             else:
                 self.show_at(target)  # a frame of where it was let go
-        return "break"
 
     def _next(self):
         if not self.playing or self.closed or self.frames is None:

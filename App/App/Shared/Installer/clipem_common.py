@@ -37,10 +37,12 @@ RUN_CONFIG_PATH = os.path.join(SHARED_DIR, "run_config.json")
 # show_recording_item, show_save_clip_item, show_replay_item, show_obs_item,
 # show_clip_editor_item: whether the tray menu has that item.
 # clip_saved_window, clip_saved_window_seconds: the clip-saved window
-# (tray-widget/clip_notice.py) after every save, and how long it stays.
+# (tray-widget/clip_notice.py) after every save, and how long it stays;
+# clip_saved_window_muted/_autoplay: how its preview starts.
 DEFAULT_RUN_CONFIG = {"autostart_obs": True, "autostart_tray": True, "custom_editor_path": "",
                       "clip_saved_notification": True, "clip_saved_window": True,
-                      "clip_saved_window_seconds": 5, "show_recording_item": True,
+                      "clip_saved_window_seconds": 5, "clip_saved_window_muted": True,
+                      "clip_saved_window_autoplay": False, "show_recording_item": True,
                       "show_save_clip_item": True, "show_replay_item": True, "show_obs_item": True,
                       "show_clip_editor_item": True}
 

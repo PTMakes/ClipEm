@@ -112,8 +112,8 @@ class _FakeFrames:
 class _FakeSound:
     made = []
 
-    def __init__(self, ffmpeg, path, start, popen=None):
-        self.start, self.stopped = start, False
+    def __init__(self, ffmpeg, path, start, popen=None, volume=1.0):
+        self.start, self.stopped, self.volume = start, False, volume
         _FakeSound.made.append(self)
 
     def stop(self):
@@ -173,6 +173,7 @@ def test_clicking_the_picture_plays_it_muted_and_it_loops(preview):
 
 def test_sound_starts_where_the_picture_is_and_stops_with_mute(preview):
     preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    preview.toggle_play(by_user=True)
     preview.position = 2.0
     preview.started_at = time.monotonic()
     preview.toggle_sound()
@@ -292,12 +293,25 @@ def test_elsewhere_it_plays_as_soon_as_obs_has_saved_it(window, monkeypatch):
     assert window.loaded == [window.clip.path] and window._preview_state == "shown"
 
 
-def test_using_the_preview_keeps_the_window_open(window):
+def test_the_preview_playing_keeps_the_window_open(window):
     window.statuses[0] = dict(window.statuses[0], stage=clip_claim.DONE)
     window.clip.poll()
     assert not window.paused()
-    window._used_preview()
+    window._preview_state = "shown"
+    window.preview.playing, window.preview.poster = True, False  # playing by itself (autoplay), muted
+    assert not window.paused()
+    window.preview.muted = False  # with its sound: it's being listened to
     assert window.paused()
+    window.preview.volume = 0  # turned all the way down: as good as muted
+    assert not window.paused()
+    window.preview.volume, window.preview.muted = 1.0, True
+    window._used_preview()  # clicked
+    window.preview.playing, window.preview.poster = True, True  # just its first frame
+    assert not window.paused()
+    window.preview.poster = False  # playing
+    assert window.paused()
+    window.preview.playing = False  # paused again: the countdown goes on
+    assert not window.paused()
 
 
 def test_renaming_lets_go_of_the_clip_then_plays_on(window, monkeypatch):
@@ -332,8 +346,9 @@ def test_a_click_on_the_scrub_bar_jumps_to_that_spot(preview):
     _run(preview.root, 0.1)
     width = preview.scrub.winfo_width()
     x = int(width * 0.75)
-    expected = float(preview.scrub.tk.call(preview.scrub._w, "get", x, 5))
-    assert 6.0 < expected < 9.0  # well past one step from the start
+    half = preview.scrub.THUMB_W / 2  # the thumb's middle runs from half in to half from the end
+    expected = (x - half) / (width - 2 * half) * 10.0
+    assert 6.0 < expected < 9.0
     preview.scrub.event_generate("<ButtonPress-1>", x=x, y=5)
     preview.scrub.event_generate("<ButtonRelease-1>", x=x, y=5)
     assert preview.scrub_var.get() == pytest.approx(expected, abs=0.02)
@@ -352,3 +367,94 @@ def test_seeking_while_playing_carries_on_playing(preview):
     preview.scrub.event_generate("<ButtonPress-1>", x=x, y=5)
     preview.scrub.event_generate("<ButtonRelease-1>", x=x, y=5)
     assert preview.playing and not preview.poster
+
+
+def test_the_speaker_is_crossed_out_while_muted_and_the_slider_sets_the_volume(preview):
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    icon = preview.sound_button
+
+    def drawn(kind):
+        return len([item for item in icon.find_all() if icon.type(item) == kind])
+
+    def lines():
+        return drawn("line")
+
+    def arcs():
+        return drawn("arc")
+    assert preview.muted and lines() == 1 and arcs() == 0  # the slash
+    preview.toggle_play(by_user=True)
+    preview.toggle_sound()
+    assert not preview.muted and lines() == 0 and arcs() == 3
+    preview._volume_moved("30")
+    assert preview.volume == 0.3 and arcs() == 1
+    _run(preview.root, 0.4)  # the sound restarts once the slider rests
+    assert _FakeSound.made[-1].volume == 0.3 and not _FakeSound.made[-1].stopped
+    preview._volume_moved("0")
+    assert preview.muted and lines() == 1 and _FakeSound.made[-1].stopped
+    preview.toggle_sound()  # back on from nothing: full volume
+    assert not preview.muted and preview.volume == 1.0
+
+
+def test_the_volume_slider_shows_over_the_speaker_while_hovered(preview, monkeypatch):
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    preview.pack(fill="x")
+    preview._show_volume()
+    assert preview.volume_box.winfo_manager() == "place"
+    monkeypatch.setattr(preview.frame, "winfo_containing", lambda x, y: None)  # the mouse went elsewhere
+    preview._hide_volume_if_left()
+    assert preview.volume_box.winfo_manager() == ""
+
+
+def test_the_volume_goes_to_ffmpeg():
+    assert notice_player.audio_command("ff", "/c.mkv", 1.0)[-8:-6] != ["-af", "volume=1.00"]
+    assert "volume=0.40" in notice_player.audio_command("ff", "/c.mkv", 1.0, 0.4)
+
+
+def test_the_bars_are_the_editors_slider_and_the_volume_one_stands_up(preview):
+    import dark_theme
+
+    assert isinstance(preview.scrub, dark_theme.RedSlider)
+    assert isinstance(preview.volume_scale, dark_theme.RedSlider) and preview.volume_scale._vertical
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    preview.pack(fill="x")
+    preview.root.deiconify()
+    preview.root.geometry("400x200")
+    preview._show_volume()
+    _run(preview.root, 0.1)
+    scale = preview.volume_scale
+    top_y = scale.THUMB_W / 2
+    scale.event_generate("<Button-1>", x=5, y=int(top_y))  # the top: all the way up
+    assert preview.volume_var.get() == 100
+    scale.event_generate("<Button-1>", x=5, y=scale.winfo_height() - 1)  # the bottom: nothing
+    assert preview.volume_var.get() == 0 and preview.muted
+
+
+def test_the_slash_is_red(preview):
+    import dark_theme
+
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    icon = preview.sound_button
+    (slash,) = [item for item in icon.find_all() if icon.type(item) == "line"]
+    assert icon.itemcget(slash, "fill") == dark_theme.ERROR
+
+
+def test_settings_can_start_it_playing_and_with_sound(monkeypatch):
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    import dark_theme
+
+    monkeypatch.setattr(notice_player, "can_play", lambda ffmpeg: True)
+    _FakeFrames.made, _FakeSound.made = [], []
+    try:
+        player = notice_player.Preview(root, lambda v: v, dark_theme, 160, "ff", frames=_FakeFrames,
+                                       sound=_FakeSound, muted=False, autoplay=True)
+        player.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+        assert player.playing and not player.poster and not player.muted
+        assert _FakeSound.made  # with its sound
+        player.close()
+    finally:
+        root.destroy()
