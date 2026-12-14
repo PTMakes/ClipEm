@@ -93,6 +93,7 @@ def _flatpak(apps="com.discordapp.Discord\norg.example.Other\n", exported=None, 
     return calls, run
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the document portal and its /run/user paths are Linux's")
 def test_flatpak_apps_get_the_document_portals_copy_to_read(clip, tmp_path):
     shared = tmp_path / "doc" / "AbC123" / "Best Play.mkv"
     shared.parent.mkdir(parents=True)
@@ -117,6 +118,7 @@ def test_without_flatpak_or_a_grant_its_the_file_itself(clip, tmp_path):
     assert file_clipboard.shared_with_sandboxes(clip, run=run, which=lambda n: f"/usr/bin/{n}") == clip
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the document portal and its /run/user paths are Linux's")
 def test_linux_puts_the_shared_path_on_the_clipboard(clip):
     calls = []
     file_clipboard.copy_file(clip, system="linux", run=_runner(calls), which=lambda _n: "/usr/bin/wl-copy",
