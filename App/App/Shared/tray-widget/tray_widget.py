@@ -51,6 +51,7 @@ else:
 import autostart  # noqa: E402 - from App/Shared/Installer, see sys.path above
 import editor_install  # noqa: E402
 import editor_window  # noqa: E402
+import file_manager  # noqa: E402
 import obs_config  # noqa: E402
 import obs_process  # noqa: E402
 import obs_window  # noqa: E402
@@ -615,12 +616,7 @@ class TrayApp:
                 self._notify(f"The clips folder {clips_dir} isn't available.")
                 return
             os.makedirs(clips_dir, exist_ok=True)
-        if sys.platform == "win32":
-            os.startfile(clips_dir)  # noqa: S606 - user-initiated, opens own folder
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", clips_dir])
-        else:
-            subprocess.Popen(["xdg-open", clips_dir])
+        file_manager.open_folder(clips_dir)
 
     def _obs_window_label(self, item):
         return "Hide OBS" if self.obs_window.visible else "Show OBS"

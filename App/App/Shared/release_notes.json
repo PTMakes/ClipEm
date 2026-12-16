@@ -1,5 +1,40 @@
 [
   {
+    "version": "1.5.4",
+    "date": "2026-12-16",
+    "sections": {
+      "New Features": [
+        "Input Overlay: record the keys, mouse buttons and controller you press, and show them over your clips in the editor and in exports. It's off until you turn it on in Settings > Input Overlay, and only sees the keys your overlay uses.",
+        "Overlay Editor: start from a preset (WASD+, FPS, MOBA, Mouse, Arrows, Controller, Racing) or build your own, and set its position, size and opacity.",
+        "Input Overlay's i button shows what it can see right now and checks ClipEm's files against the signed release.",
+        "Clip-Saved Window: shown in the corner after each clip without taking focus from your game. You can rename the clip, change its game, Copy, Edit Now or Delete it, and preview it, with sound and fullscreen.",
+        "Silence Notifications stops that window until the game closes, for a while, or for good."
+      ],
+      "Improvements": [
+        "Show in Folder and Open Clips Folder always bring File Explorer to the front.",
+        "Linux: Copy works with Flatpak apps, such as Discord from Flathub."
+      ],
+      "Fixes": [
+        "Linux: ClipEm recovers when KDE leaves OBS's screen capture paused on the last frame.",
+        "Linux: if the desktop's screen-sharing service wasn't running when OBS started, ClipEm now tells you how to fix it."
+      ]
+    },
+    "new_settings": [
+      {
+        "key": "clip_saved_window",
+        "name": "Clip-Saved Window"
+      },
+      {
+        "key": "input_overlay",
+        "name": "Input Overlay"
+      },
+      {
+        "key": "overlay_editor",
+        "name": "Overlay Editor"
+      }
+    ]
+  },
+  {
     "version": "1.5.3",
     "date": "2026-12-09",
     "sections": {

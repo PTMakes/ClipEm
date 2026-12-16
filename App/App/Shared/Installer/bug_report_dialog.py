@@ -13,7 +13,6 @@ it closes."""
 
 import os
 import queue
-import subprocess
 import sys
 import threading
 import tkinter as tk
@@ -27,19 +26,15 @@ if SCRIPT_DIR not in sys.path:
 import bug_report  # noqa: E402
 import dark_theme  # noqa: E402
 import file_dialogs  # noqa: E402
+import file_manager  # noqa: E402
 import popups  # noqa: E402
 
 TITLE = "Send Bug Report"
 
 
 def reveal_file(path):
-    """Shows path in the system's file manager (its folder, on Linux)."""
-    if sys.platform == "win32":
-        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", "-R", path])
-    else:
-        subprocess.Popen(["xdg-open", os.path.dirname(path)])
+    """Shows path in the system's file manager (its folder, on Linux), in front."""
+    file_manager.reveal(path)
 
 
 def _in_background(widget, work, on_done):

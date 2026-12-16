@@ -458,3 +458,82 @@ def test_settings_can_start_it_playing_and_with_sound(monkeypatch):
         player.close()
     finally:
         root.destroy()
+
+
+def test_fullscreen_decodes_at_the_screens_size_and_leaving_goes_back(preview):
+    preview.load("/c.mkv", {"width": 1920, "height": 1080, "duration": 10.0})
+    _run(preview.root, 0.1)
+    small = preview.size
+    preview.toggle_play(by_user=True)
+    preview.enter_fullscreen()
+    assert preview.fullscreen is not None and preview.used
+    preview.fs_picture.update_idletasks()
+    preview.fs_picture.winfo_width = lambda: 1280
+    preview.fs_picture.winfo_height = lambda: 720
+    preview._fit_fullscreen()
+    assert preview.size == (1280, 720) and _FakeFrames.made[-1].args[2:] == (1280, 720)
+    assert preview.playing  # it plays on, at the new size
+    assert preview.fs_play.cget("text") == "❚❚"
+    preview.leave_fullscreen()
+    assert preview.fullscreen is None and preview.size == small
+    assert _FakeFrames.made[-1].args[2:] == small
+
+
+def test_fullscreen_shares_the_scrub_bar_and_goes_with_the_preview(preview):
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    _run(preview.root, 0.1)
+    preview.enter_fullscreen()
+    top = preview.fullscreen
+    preview.scrub_var.set(4.0)
+    assert preview.fs_scrub.get() == 4.0
+    preview._jump(5)
+    assert _FakeFrames.made[-1].args[1] == pytest.approx(5.0, abs=0.2)
+    preview.close()
+    assert preview.fullscreen is None and not top.winfo_exists()
+
+
+def test_fullscreen_waits_for_something_to_play(preview):
+    preview.enter_fullscreen()  # nothing loaded yet
+    assert preview.fullscreen is None
+
+
+def test_leaving_fullscreen_draws_the_small_picture_again_even_at_the_same_size(preview):
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    _run(preview.root, 0.1)
+    preview.enter_fullscreen()  # left before it was ever fitted to the screen
+    made = len(_FakeFrames.made)
+    preview.leave_fullscreen()
+    assert len(_FakeFrames.made) == made + 1  # its frame went with the fullscreen picture's
+
+
+def test_the_notice_is_hidden_while_fullscreen_and_back_after(preview):
+    preview.root.deiconify()
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    _run(preview.root, 0.1)
+    preview.enter_fullscreen()
+    preview.root.update()
+    assert preview.root.state() == "withdrawn"
+    preview.leave_fullscreen()
+    preview.root.update()
+    assert preview.root.state() == "normal"
+
+
+def test_a_double_click_leaves_fullscreen_as_it_was_playing(preview):
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    _run(preview.root, 0.1)
+    preview.toggle_play(by_user=True)
+    preview.enter_fullscreen()
+    preview.toggle_play(by_user=True)  # a double-click's first click (the picture's Button-1): paused
+    assert not preview.playing
+    preview._fs_double_click()  # its second (Tk won't make up a double-click)
+    assert preview.fullscreen is None and preview.playing
+
+
+def test_closed_while_fullscreen_doesnt_show_the_notice_again(preview):
+    preview.root.deiconify()
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    _run(preview.root, 0.1)
+    preview.enter_fullscreen()
+    preview.close()
+    preview.root.update()
+    assert preview.fullscreen is None and preview.root.state() == "withdrawn"

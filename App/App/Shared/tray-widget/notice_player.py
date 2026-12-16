@@ -1,8 +1,11 @@
 """The clip-saved window's preview (clip_notice.py): the clip's first frame
 with a play button over it - it plays, muted and on a loop, only once that or
 the bar's play button is clicked - with a speaker button (sound on/off; a
-volume slider over it while the mouse is on it) and a scrub bar - both the
-editor's slider (dark_theme.RedSlider): a click on it jumps there.
+volume slider over it while the mouse is on it), a scrub bar - both the
+editor's slider (dark_theme.RedSlider): a click on it jumps there - and a
+fullscreen button: the clip fills the screen, decoded at that size, with a
+play button, the scrub bar and the time under it (Esc, F or a double-click
+leaves it; Space plays/pauses; ← → jump 5 s).
 
 ffmpeg decodes it - ClipEm's build has raw video out (rawvideo, see
 Dev/build/build-ffmpeg.sh) - into frames the size of the preview, shown
@@ -254,6 +257,7 @@ class Preview:
         self.on_use = on_use or (lambda: None)
         self.path = None
         self.duration = 0.0
+        self.video_size = (16, 9)
         self.size = preview_size(16, 9, width, self.max_height)
         self.frames = None
         self.audio = None
@@ -273,6 +277,10 @@ class Preview:
         self.photo = None
         self.closed = False
         self.can_play = None
+        self.fullscreen = None  # the fullscreen Toplevel, while it's up
+        self.fs_picture = self.fs_play = self.fs_time = self.fs_scrub = None
+        self._fs_resize = None  # after() id: decoding at the new size, once it stops changing
+        self._owner = None  # the notice's window, hidden while fullscreen
 
         self.frame = tk.Frame(parent, bg=theme.PANEL)
         # The play button over the picture: Tk draws a label's text over its image.
@@ -288,6 +296,11 @@ class Preview:
                                      command=lambda: self.toggle_play(by_user=True))
         self.play_button.pack(side="left")
         # A speaker (crossed out while muted) - drawn, as emoji fonts vary.
+        # Fullscreen: four corners, drawn like the speaker.
+        self.fullscreen_button = tk.Canvas(controls, width=px(24), height=px(22), bg=theme.PANEL,
+                                           highlightthickness=0, cursor="hand2")
+        self.fullscreen_button.pack(side="right")
+        self.fullscreen_button.bind("<Button-1>", lambda _e: self.toggle_fullscreen())
         self.sound_button = tk.Canvas(controls, width=px(28), height=px(22), bg=theme.PANEL, highlightthickness=0,
                                       cursor="hand2")
         self.sound_button.pack(side="right")
@@ -322,10 +335,170 @@ class Preview:
         return self.photo
 
     def _set_controls(self, state):
-        for widget in (self.play_button, self.scrub):
-            widget.config(state=state)
+        for widget in (self.play_button, self.scrub, self.fs_play, self.fs_scrub):
+            if widget is not None:
+                widget.config(state=state)
         self.sound_button.config(state=state)
+        self.fullscreen_button.config(state=state)
         self._draw_speaker()
+        self._draw_fullscreen_icon(self.fullscreen_button, self.theme.TEXT if state != "disabled" else self.theme.MUTED)
+
+    def _draw_fullscreen_icon(self, icon, color, leave=False):
+        """Four corners pointing out - or, to leave fullscreen, in."""
+        icon.delete("all")
+        w, h = int(icon.cget("width")), int(icon.cget("height"))
+        side = min(w, h) - 2 * self.px(5)
+        left, top = (w - side) / 2, (h - side) / 2
+        arm, line = side * 0.38, max(1, self.px(2))
+        for x, dx in ((left, 1), (left + side, -1)):
+            for y, dy in ((top, 1), (top + side, -1)):
+                if leave:  # the corner's point at the inside
+                    cx, cy = x + dx * arm, y + dy * arm
+                    points = (cx - dx * arm, cy, cx, cy, cx, cy - dy * arm)
+                else:
+                    points = (x + dx * arm, y, x, y, x, y + dy * arm)
+                icon.create_line(*points, fill=color, width=line, capstyle="projecting", joinstyle="miter")
+
+    def _set_time(self, seconds):
+        for label in (self.time_label, self.fs_time):
+            if label is not None:
+                label.config(text=_clock(seconds))
+
+    def _set_play_text(self, text):
+        for button in (self.play_button, self.fs_play):
+            if button is not None:
+                button.config(text=text)
+
+    def _set_picture_text(self, text):
+        for picture in (self.picture, self.fs_picture):
+            if picture is not None:
+                picture.config(text=text)
+
+    # -- fullscreen ------------------------------------------------------------
+
+    def toggle_fullscreen(self):
+        if self.fullscreen is not None:
+            self.leave_fullscreen()
+        else:
+            self.enter_fullscreen()
+
+    def enter_fullscreen(self):
+        if self.fullscreen is not None or self.closed or not self.can_play or not self.path:
+            return
+        if str(self.fullscreen_button.cget("state")) == "disabled":
+            return
+        self.on_use()
+        tk, theme, px = self.tk, self.theme, self.px
+        top = self.fullscreen = tk.Toplevel(self.frame, bg="#000000")
+        top.title("ClipEm preview")
+        # On the notice's screen.
+        top.geometry(f"+{self.frame.winfo_rootx()}+{self.frame.winfo_rooty()}")
+        bar = tk.Frame(top, bg=theme.PANEL)
+        bar.pack(side="bottom", fill="x")
+        self.fs_picture = tk.Label(top, bg="#000000", fg="#ffffff", text=self.picture.cget("text"),
+                                   font=("", 64), compound="center", cursor="hand2", borderwidth=0,
+                                   highlightthickness=0)
+        self.fs_picture.pack(fill="both", expand=True)
+        self.fs_picture.bind("<Button-1>", lambda _e: self.toggle_play(by_user=True))
+        self.fs_picture.bind("<Double-Button-1>", lambda _e: self._fs_double_click())
+        self.fs_play = tk.Button(bar, text=self.play_button.cget("text"), width=3, font=("", 13),
+                                 command=lambda: self.toggle_play(by_user=True))
+        self.fs_play.pack(side="left", padx=px(8), pady=px(6))
+        leave = tk.Canvas(bar, width=px(28), height=px(26), bg=theme.PANEL, highlightthickness=0, cursor="hand2")
+        leave.pack(side="right", padx=(0, px(8)))
+        leave.bind("<Button-1>", lambda _e: self.leave_fullscreen())
+        self._draw_fullscreen_icon(leave, theme.TEXT, leave=True)
+        self.fs_time = tk.Label(bar, text=self.time_label.cget("text"), bg=theme.PANEL, fg=theme.MUTED, width=5)
+        self.fs_time.pack(side="right", padx=px(6))
+        # The same variable as the small one: they move together.
+        self.fs_scrub = theme.RedSlider(bar, from_=0, to=max(0.01, self.duration), variable=self.scrub_var,
+                                        background=theme.PANEL, command=lambda _value: self._dragged())
+        self.fs_scrub.pack(side="left", fill="x", expand=True, padx=(px(6), 0))
+        self.fs_scrub.bind("<Button-1>", lambda _e: self._drag(True), add="+")
+        self.fs_scrub.bind("<ButtonRelease-1>", lambda _e: self._drag(False), add="+")
+        for key in ("<Escape>", "<f>", "<F>"):
+            top.bind(key, lambda _e: self.leave_fullscreen())
+        top.bind("<space>", lambda _e: self.toggle_play(by_user=True))
+        top.bind("<Left>", lambda _e: self._jump(-5))
+        top.bind("<Right>", lambda _e: self._jump(5))
+        top.protocol("WM_DELETE_WINDOW", self.leave_fullscreen)
+        self.fs_picture.bind("<Configure>", lambda _e: self._fs_resized())
+        try:
+            top.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        top.attributes("-fullscreen", True)
+        # The notice itself is always on top (and override-redirect on Linux,
+        # which a window manager's fullscreen window can't cover): hidden till back.
+        self._owner = self.frame.winfo_toplevel()
+        self._owner.withdraw()
+        top.focus_force()
+
+    def _fs_double_click(self):
+        """Leaves fullscreen as it was playing (or not) before: the double
+        click's first click played or paused it."""
+        self.toggle_play(by_user=True)
+        self.leave_fullscreen()
+
+    def _fs_resized(self):
+        if self._fs_resize is not None:
+            self.frame.after_cancel(self._fs_resize)
+        self._fs_resize = self.frame.after(60, self._fit_fullscreen)
+
+    def _fit_fullscreen(self):
+        self._fs_resize = None
+        if self.fullscreen is None or self.closed:
+            return
+        width, height = self.fs_picture.winfo_width(), self.fs_picture.winfo_height()
+        if width > 1 and height > 1:
+            # Forced: the fullscreen picture has nothing in it until a frame is decoded for it.
+            self._resize_to(preview_size(*self.video_size, width, height), force=True)
+
+    def leave_fullscreen(self):
+        if self.fullscreen is None:
+            return
+        if self._fs_resize is not None:
+            self.frame.after_cancel(self._fs_resize)
+            self._fs_resize = None
+        top, self.fullscreen = self.fullscreen, None
+        owner, self._owner = self._owner, None
+        self.fs_picture = self.fs_play = self.fs_time = self.fs_scrub = None
+        try:
+            top.destroy()
+        except self.tk.TclError:
+            pass
+        if not self.closed:
+            try:
+                owner.deiconify()
+            except self.tk.TclError:
+                pass
+            # Always drawn again: the small picture's frame went with the
+            # fullscreen one's PhotoImage, even if the size is the same.
+            self._resize_to(preview_size(*self.video_size, self.box_width, self.max_height), force=True)
+
+    def _resize_to(self, size, force=False):
+        """Frames this size from here on: decoding restarts at the same place."""
+        if size == self.size and not force:
+            return
+        was_playing = self.playing and not self.poster
+        at = self.now()
+        self.size = size
+        if self.fullscreen is None:
+            self.picture.config(width=size[0], height=size[1], image=self._blank())
+        if was_playing:
+            self.play(at)
+        else:
+            self.show_at(at)
+
+    def _jump(self, seconds):
+        if not self.can_play or not self.path:
+            return
+        self.on_use()
+        at = max(0.0, min(self.duration, self.now() + seconds))
+        if self.playing and not self.poster:
+            self.play(at)
+        else:
+            self.show_at(at)
 
     # -- the speaker and its volume ------------------------------------------------
 
@@ -416,9 +589,12 @@ class Preview:
         """Shows path (clip_edit.probe's info: width, height, duration)."""
         self.path = path
         self.duration = float(info.get("duration") or 0.0)
-        self.size = preview_size(info.get("width"), info.get("height"), self.box_width, self.max_height)
+        self.video_size = (info.get("width") or 16, info.get("height") or 9)
+        self.size = preview_size(*self.video_size, self.box_width, self.max_height)
         self.picture.config(width=self.size[0], height=self.size[1], image=self._blank())
-        self.scrub.set_range(0, max(0.01, self.duration))
+        for scrub in (self.scrub, self.fs_scrub):
+            if scrub is not None:
+                scrub.set_range(0, max(0.01, self.duration))
         if self.can_play is None:
             self.can_play = can_play(self.ffmpeg)
         if self.can_play:
@@ -478,8 +654,8 @@ class Preview:
         self.started_at = None  # set by the first frame
         self.shown = 0
         self.poster = False
-        self.play_button.config(text="❚❚")
-        self.picture.config(text="")
+        self._set_play_text("❚❚")
+        self._set_picture_text("")
         if not self.muted:
             self._start_sound()
         self.picture.after(5, self._next)
@@ -492,8 +668,8 @@ class Preview:
         self._paused_look()
 
     def _paused_look(self):
-        self.play_button.config(text="▶")
-        self.picture.config(text="▶")
+        self._set_play_text("▶")
+        self._set_picture_text("▶")
 
     def toggle_play(self, by_user=False):
         if by_user:
@@ -531,10 +707,10 @@ class Preview:
 
     def _dragged(self):
         """The scrub bar moved under the mouse (it sets scrub_var itself)."""
-        self.time_label.config(text=_clock(self.scrub_var.get()))
+        self._set_time(self.scrub_var.get())
 
     def _drag(self, down):
-        if not self.scrub.enabled:
+        if not self.scrub.enabled or not self.can_play:
             return
         self.on_use()
         if down:
@@ -576,13 +752,13 @@ class Preview:
             self.show_frame(frame)
             if self.poster:  # only that frame was wanted
                 self.scrub_var.set(round(self.position, 2))
-                self.time_label.config(text=_clock(self.position))
+                self._set_time(self.position)
                 self.stop_streams()
                 self.playing = self.poster = False
                 return
         if not self.dragging:
             self.scrub_var.set(round(self.now(), 2))
-        self.time_label.config(text=_clock(self.now()))
+        self._set_time(self.now())
         self.picture.after(max(1, int(1000 / FPS / 2)), self._next)
 
     def show_frame(self, data):
@@ -595,8 +771,9 @@ class Preview:
 
         if image is None:
             return
-        self.photo = ImageTk.PhotoImage(image, master=self.picture)
-        self.picture.config(image=self.photo)
+        target = self.fs_picture if self.fullscreen is not None else self.picture
+        self.photo = ImageTk.PhotoImage(image, master=target)
+        target.config(image=self.photo)
 
     def stop_streams(self):
         if self.frames:
@@ -610,6 +787,7 @@ class Preview:
         self.closed = True
         self.playing = False
         self.stop_streams()
+        self.leave_fullscreen()
 
 
 def _image(data):

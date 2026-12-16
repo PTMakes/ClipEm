@@ -73,6 +73,7 @@ import clip_tags  # noqa: E402
 import editor_install  # noqa: E402
 import editor_window  # noqa: E402
 import encoders  # noqa: E402
+import file_manager  # noqa: E402 - Installer/file_manager.py
 import input_capture  # noqa: E402
 import input_overlays  # noqa: E402
 import key_overlay  # noqa: E402
@@ -1585,14 +1586,7 @@ class MoveJob:
 
 
 def reveal_in_file_manager(path):
-    if _SYSTEM == "Windows":
-        # A single quoted "/select,<path>" arg (paths with spaces) makes Explorer
-        # ignore it and open Documents, so pass "/select," separately.
-        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
-    elif _SYSTEM == "Darwin":
-        subprocess.Popen(["open", "-R", path])
-    else:
-        subprocess.Popen(["xdg-open", os.path.dirname(path)])
+    file_manager.reveal(path)
 
 
 def open_with_default_app(path):

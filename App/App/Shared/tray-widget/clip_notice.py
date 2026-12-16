@@ -508,7 +508,7 @@ class NoticeWindow:
 
     def paused(self):
         return (self.hovered or self.busy or self.confirming or self.editing or self._preview_playing()
-                or self.clip.stage != READY)
+                or (self.preview is not None and self.preview.fullscreen is not None) or self.clip.stage != READY)
 
     def _preview_playing(self):
         """Being watched: playing since it was clicked, or playing with its

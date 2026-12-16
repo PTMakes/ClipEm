@@ -15,7 +15,6 @@ before it next starts OBS.
 
 import os
 import queue
-import subprocess
 import sys
 import threading
 import time
@@ -54,6 +53,7 @@ import dark_theme  # noqa: E402
 import detection_help  # noqa: E402
 import editor_install  # noqa: E402
 import file_dialogs  # noqa: E402
+import file_manager  # noqa: E402
 import input_capture  # noqa: E402
 import input_overlay_editor  # noqa: E402
 import input_overlay_form  # noqa: E402
@@ -182,13 +182,8 @@ def restart_clipem_in_background(root, on_done, pending_message=UPDATE_PENDING_M
 
 
 def open_folder(path):
-    """Opens a folder in the system's file manager."""
-    if sys.platform == "win32":
-        os.startfile(path)  # noqa: S606 - a folder of ours
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", path])
-    else:
-        subprocess.Popen(["xdg-open", path])
+    """Opens a folder in the system's file manager, in front."""
+    file_manager.open_folder(path)
 
 
 UNINSTALL_FOLDER_MESSAGE = (
@@ -734,8 +729,14 @@ def open_dialog(start_tab=None, highlight=()):
     # The clip-saved window (clip_notice.py): Copy, Edit Now, Delete, rename.
     clip_window_var = tk.BooleanVar(value=bool(run_config.get("clip_saved_window", True)))
     clip_window_seconds_var = tk.StringVar(value=str(run_config.get("clip_saved_window_seconds", 5)))
-    clip_window_row = tk.Frame(frame)
-    clip_window_row.grid(row=next_row, column=0, columnspan=2, sticky="w")
+    # Both rows in one box, outlined together when highlighted (release notes' new_settings).
+    clip_window_outer = tk.Frame(frame)
+    clip_window_outer.grid(row=next_row, column=0, columnspan=2, sticky="w")
+    clip_window_box = tk.Frame(clip_window_outer)
+    clip_window_box.pack(side="left")
+    highlightable("clip_saved_window", clip_window_box, TAB_BASIC)
+    clip_window_row = tk.Frame(clip_window_box)
+    clip_window_row.pack(anchor="w")
     clip_window_check = tk.Checkbutton(
         clip_window_row, text="Show the clip-saved window after each clip, closing after",
         variable=clip_window_var,
@@ -755,12 +756,11 @@ def open_dialog(start_tab=None, highlight=()):
         "is closed, for a few minutes, or for good (which turns this off).",
     ).pack(side="left", padx=(px(6), 0))
 
-    next_row += 1
     # Its preview: how it starts.
     clip_window_muted_var = tk.BooleanVar(value=bool(run_config.get("clip_saved_window_muted", True)))
     clip_window_autoplay_var = tk.BooleanVar(value=bool(run_config.get("clip_saved_window_autoplay", False)))
-    clip_preview_row = tk.Frame(frame)
-    clip_preview_row.grid(row=next_row, column=0, columnspan=2, sticky="w", padx=(px(24), 0))
+    clip_preview_row = tk.Frame(clip_window_box)
+    clip_preview_row.pack(anchor="w", padx=(px(24), 0))
     clip_window_muted = tk.Checkbutton(clip_preview_row, text="Start its preview muted",
                                        variable=clip_window_muted_var)
     clip_window_muted.pack(side="left")
@@ -1134,17 +1134,23 @@ def open_dialog(start_tab=None, highlight=()):
         overlay = overlay_editor.current
         return input_overlays.overlay_keys(overlay), input_overlays.overlay_uses_pad(overlay)
 
+    overlay_form_row = tk.Frame(frame)
+    overlay_form_row.grid(row=next_row, column=0, columnspan=2, sticky="w")
     overlay_form = input_overlay_form.InputOverlayForm(
-        frame, run_config.get("input_overlay"), px=px,
+        overlay_form_row, run_config.get("input_overlay"), px=px,
         confirm=lambda title, text: popups.askyesno(title, text, parent=root), info_button=overlay_info_button,
         overlay_needs=lambda: overlay_needs())
-    overlay_form.grid(row=next_row, column=0, columnspan=2, sticky="w")
+    overlay_form.pack(side="left")
+    highlightable("input_overlay", overlay_form, TAB_OVERLAY)
     next_row += 1
 
     section("Overlay Editor", TAB_OVERLAY)
-    overlay_editor = input_overlay_editor.OverlayEditor(frame, run_config.get("input_overlay"), px=px)
+    overlay_editor_row = tk.Frame(frame)
+    overlay_editor_row.grid(row=next_row, column=0, columnspan=2, sticky="w")
+    overlay_editor = input_overlay_editor.OverlayEditor(overlay_editor_row, run_config.get("input_overlay"), px=px)
     overlay_editor.keys_source = lambda: list(overlay_form.keys)
-    overlay_editor.grid(row=next_row, column=0, columnspan=2, sticky="w")
+    overlay_editor.pack(side="left")
+    highlightable("overlay_editor", overlay_editor, TAB_OVERLAY)
     next_row += 1
 
     # --- Which editor the tray's editor item opens: ClipEm's own, the user's
