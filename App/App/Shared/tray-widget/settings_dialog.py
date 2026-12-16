@@ -1857,7 +1857,10 @@ def open_dialog(start_tab=None, highlight=()):
 
         def on_check_for_updates():
             check_button.config(state="disabled", text="Checking...")
-            run_in_background(root, updater.check_for_update, on_update_checked)
+            # The user is waiting: longer than a launch's check, and a timeout is tried again.
+            run_in_background(root, lambda: updater.check_for_update(timeout=updater.USER_CHECK_TIMEOUT_SECONDS,
+                                                                     attempts=updater.USER_CHECK_ATTEMPTS),
+                              on_update_checked)
 
         def on_update_checked(result, error):
             check_button.config(state="normal", text="Check for Updates")

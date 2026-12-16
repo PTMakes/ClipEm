@@ -155,7 +155,7 @@ def _release(tag, draft=False, assets=("install-manifest.json", "install-manifes
 def _serve_releases(monkeypatch, releases):
     asked = []
 
-    def read_url(url, timeout, max_bytes):
+    def read_url(url, timeout, max_bytes, attempts=1):
         asked.append(url)
         assert max_bytes == updater.MAX_RELEASES_API_BYTES
         return json.dumps(releases).encode()
@@ -199,7 +199,7 @@ def test_the_latest_channel_with_nothing_to_offer_is_an_update_error(monkeypatch
 
 
 def test_github_refusing_the_release_list_is_an_update_error(monkeypatch):
-    def refused(url, timeout, max_bytes):
+    def refused(url, timeout, max_bytes, attempts=1):
         raise urllib.error.HTTPError(url, 403, "rate limit exceeded", {}, None)
 
     monkeypatch.setattr(updater, "_read_url", refused)
@@ -235,7 +235,7 @@ def test_check_for_update_channel_switch(tmp_path, monkeypatch, channel, local, 
     monkeypatch.setattr(updater, "UPDATE_CONFIG_PATH", str(tmp_path / "update_config.json"))
     updater.change_update_config(update_channel=channel)
     monkeypatch.setattr(updater, "get_local_version", lambda: local)
-    monkeypatch.setattr(updater, "fetch_manifest", lambda config=None: {"version": remote})
+    monkeypatch.setattr(updater, "fetch_manifest", lambda config=None, **_kw: {"version": remote})
     monkeypatch.setattr(components, "check", lambda manifest: {})
     result = updater.check_for_update()
     assert result["shared_update"] is expected
@@ -252,7 +252,7 @@ def test_check_for_update_release_notes(tmp_path, monkeypatch, local, manifest, 
 
     monkeypatch.setattr(updater, "UPDATE_CONFIG_PATH", str(tmp_path / "update_config.json"))
     monkeypatch.setattr(updater, "get_local_version", lambda: local)
-    monkeypatch.setattr(updater, "fetch_manifest", lambda config=None: manifest)
+    monkeypatch.setattr(updater, "fetch_manifest", lambda config=None, **_kw: manifest)
     monkeypatch.setattr(components, "check", lambda manifest: {})
     assert updater.check_for_update()["release_notes"] == expected
 
@@ -307,7 +307,7 @@ def test_the_manifest_comes_with_its_signature(monkeypatch, signing_key):
     served = {updater.manifest_url({}): body, updater.manifest_url({}) + ".sig": signing_key.sign(body).encode()}
     limits = {}
 
-    def read_url(url, timeout, max_bytes):
+    def read_url(url, timeout, max_bytes, attempts=1):
         limits[url.rpartition(".")[2]] = max_bytes
         return served[url]
 
@@ -398,7 +398,7 @@ def test_remote_version_reports_failure_as_a_value(monkeypatch):
 
 
 def test_a_failed_check_is_no_update(tmp_path, monkeypatch):
-    def offline(config=None):
+    def offline(config=None, **_kw):
         raise OSError("offline")
 
     monkeypatch.setattr(updater, "UPDATE_CONFIG_PATH", str(tmp_path / "update_config.json"))
@@ -415,7 +415,7 @@ def test_outdated_components_alone_are_an_update(tmp_path, monkeypatch):
 
     monkeypatch.setattr(updater, "UPDATE_CONFIG_PATH", str(tmp_path / "update_config.json"))
     monkeypatch.setattr(updater, "get_local_version", lambda: "1.0.0")
-    monkeypatch.setattr(updater, "fetch_manifest", lambda config=None: {"version": "1.0.0"})
+    monkeypatch.setattr(updater, "fetch_manifest", lambda config=None, **_kw: {"version": "1.0.0"})
     monkeypatch.setattr(components, "check", lambda manifest: {"obs": ("1", "2")})
     result = updater.check_for_update()
     assert result["shared_update"] is False and result["update_available"] is True
@@ -606,3 +606,86 @@ def test_the_users_input_overlays_are_kept_as_settings_are():
     import input_overlays
 
     assert _os.path.relpath(input_overlays.USER_DIR, input_overlays.SHARED_DIR) == "input-overlays"
+
+
+class _Slow:
+    """_open_url's stand-in: times out (as a read, or a connect) this many times, then answers."""
+
+    def __init__(self, failures, error=None):
+        self.failures, self.calls = failures, []
+        self.error = error or TimeoutError("The read operation timed out")
+
+    def __call__(self, url, timeout):
+        self.calls.append(timeout)
+        if len(self.calls) <= self.failures:
+            raise self.error
+        return io.BytesIO(b"payload")
+
+
+@pytest.mark.parametrize("error", [TimeoutError("The read operation timed out"),
+                                   urllib.error.URLError(TimeoutError("timed out"))])
+def test_a_timed_out_request_is_tried_again(monkeypatch, error):
+    slow = _Slow(1, error)
+    monkeypatch.setattr(updater, "_open_url", slow)
+    assert updater._read_url("https://x/y", 30, 100, attempts=2) == b"payload"
+    assert slow.calls == [30, 30]
+
+
+def test_a_request_is_tried_only_once_by_default(monkeypatch):
+    slow = _Slow(1)
+    monkeypatch.setattr(updater, "_open_url", slow)
+    with pytest.raises(TimeoutError):
+        updater._read_url("https://x/y", 5, 100)
+    assert len(slow.calls) == 1
+
+
+def test_other_failures_arent_tried_again(monkeypatch):
+    slow = _Slow(1, urllib.error.HTTPError("https://x/y", 404, "Not Found", {}, None))
+    monkeypatch.setattr(updater, "_open_url", slow)
+    with pytest.raises(urllib.error.HTTPError):
+        updater._read_url("https://x/y", 30, 100, attempts=2)
+    assert len(slow.calls) == 1
+
+
+def test_timeouts_are_told_apart_even_wrapped():
+    wrapped = updater.UpdateError("Couldn't list me/fork's releases on GitHub: timed out")
+    wrapped.__cause__ = urllib.error.URLError(TimeoutError())
+    assert updater.is_timeout(wrapped) and updater.is_timeout(TimeoutError())
+    assert not updater.is_timeout(OSError("no network")) and not updater.is_timeout(urllib.error.URLError("refused"))
+
+
+def test_a_timed_out_check_says_so_plainly(tmp_path, monkeypatch):
+    asked = {}
+
+    def slow(config=None, **kw):
+        asked.update(kw)
+        raise TimeoutError("The read operation timed out")
+
+    monkeypatch.setattr(updater, "UPDATE_CONFIG_PATH", str(tmp_path / "update_config.json"))
+    monkeypatch.setattr(updater, "fetch_manifest", slow)
+    result = updater.check_for_update(timeout=30, attempts=2)
+    assert result["error"] == updater.TIMED_OUT_MESSAGE and not result["update_available"]
+    assert asked == {"timeout": 30, "attempts": 2}
+
+
+def test_the_launch_check_keeps_its_short_timeout(tmp_path, monkeypatch):
+    asked = {}
+    monkeypatch.setattr(updater, "UPDATE_CONFIG_PATH", str(tmp_path / "update_config.json"))
+    monkeypatch.setattr(updater, "fetch_manifest", lambda config=None, **kw: asked.update(kw) or {"version": "0"})
+    updater.check_for_update()
+    assert asked == {"timeout": updater.REQUEST_TIMEOUT_SECONDS, "attempts": 1}
+
+
+def test_fetching_the_manifest_passes_its_timeout_to_every_request(monkeypatch):
+    seen = []
+
+    def read_url(url, timeout, max_bytes, attempts=1):
+        seen.append((url.rpartition("/")[2], timeout, attempts))
+        if "api.github.com" in url:
+            return json.dumps([_release("v1.2.3")]).encode()
+        raise TimeoutError("stop here")
+
+    monkeypatch.setattr(updater, "_read_url", read_url)
+    with pytest.raises(TimeoutError):
+        updater.fetch_manifest({"source_repo": "me/fork", "update_channel": "latest"}, timeout=30, attempts=2)
+    assert [(timeout, attempts) for _name, timeout, attempts in seen] == [(30, 2), (30, 2)]

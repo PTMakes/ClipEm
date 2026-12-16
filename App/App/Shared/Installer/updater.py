@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -74,6 +75,12 @@ _REPO_URL_RE = re.compile(r"^https://(?:www\.)?github\.com/([A-Za-z0-9_.-]+/[A-Z
 # Short timeout: this may run on every launch of run.py, so a hung or slow
 # network shouldn't noticeably delay starting OBS.
 REQUEST_TIMEOUT_SECONDS = 5
+# Settings' Check for Updates: the user is waiting for the answer, and GitHub's
+# release downloads sometimes take ~10 s to start (seen 2026-12-16) - so a
+# longer wait, and a request that still times out is tried once more.
+USER_CHECK_TIMEOUT_SECONDS = 30
+USER_CHECK_ATTEMPTS = 2
+TIMED_OUT_MESSAGE = "GitHub didn't answer in time. It's sometimes slow for a moment - try again in a minute."
 DOWNLOAD_TIMEOUT_SECONDS = 60
 MAX_MANIFEST_BYTES = 256 * 1024
 
@@ -173,7 +180,7 @@ def repo_from_url(text):
     return repo if is_valid_repo(repo) else None
 
 
-def manifest_url(config=None):
+def manifest_url(config=None, timeout=REQUEST_TIMEOUT_SECONDS, attempts=1):
     """Where the signed install manifest lives for the configured source repo
     and channel. GitHub's /releases/latest/ never points at a prerelease, so
     the "releases" channel can't pick up a dev build; the "latest" channel
@@ -183,20 +190,20 @@ def manifest_url(config=None):
     if not is_valid_repo(repo):
         raise UpdateError(f"The update source repo {repo!r} isn't a GitHub \"owner/name\".")
     if config.get("update_channel") == CHANNEL_LATEST:
-        return f"https://github.com/{repo}/releases/download/{newest_release_tag(repo)}/{MANIFEST_NAME}"
+        return f"https://github.com/{repo}/releases/download/{newest_release_tag(repo, timeout, attempts)}/{MANIFEST_NAME}"
     return f"https://github.com/{repo}/releases/latest/download/{MANIFEST_NAME}"
 
 
 _RELEASE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
 
 
-def newest_release_tag(repo):
+def newest_release_tag(repo, timeout=REQUEST_TIMEOUT_SECONDS, attempts=1):
     """The tag (v<version>) of the newest published release or prerelease of
     repo that has a signed manifest - by version, not publish order. Only
     which manifest to fetch comes from here: it's trusted for its signature."""
     url = f"https://api.github.com/repos/{repo}/releases?per_page={RELEASES_API_PAGE}"
     try:
-        releases = json.loads(_read_url(url, REQUEST_TIMEOUT_SECONDS, MAX_RELEASES_API_BYTES))
+        releases = json.loads(_read_url(url, timeout, MAX_RELEASES_API_BYTES, attempts))
     except (OSError, ValueError) as exc:  # HTTP errors (403: rate limited), bad JSON
         raise UpdateError(f"Couldn't list {repo}'s releases on GitHub: {exc}") from exc
     tags = []
@@ -240,9 +247,33 @@ def _open_url(url, timeout):
     return _opener.open(request, timeout=timeout)
 
 
-def _read_url(url, timeout, max_bytes):
-    with _open_url(url, timeout) as res:
-        data = res.read(max_bytes + 1)
+def is_timeout(exc):
+    """Whether exc is (or was caused by) a request timing out: urllib raises
+    TimeoutError for a read, URLError(TimeoutError) for a connect, and this
+    module wraps some in UpdateError."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, TimeoutError):
+            return True
+        reason = getattr(exc, "reason", None)
+        if isinstance(exc, urllib.error.URLError) and isinstance(reason, TimeoutError):
+            return True
+        exc = exc.__cause__
+    return False
+
+
+def _read_url(url, timeout, max_bytes, attempts=1):
+    """url's body. A timeout is tried again, up to attempts in all - other
+    failures (404, no network) aren't: they'd only fail the same way."""
+    for attempt in range(1, attempts + 1):
+        try:
+            with _open_url(url, timeout) as res:
+                data = res.read(max_bytes + 1)
+            break
+        except OSError as exc:
+            if attempt == attempts or not is_timeout(exc):
+                raise
     if len(data) > max_bytes:
         raise UpdateError(f"Response from {url} is larger than expected.")
     return data
@@ -287,11 +318,12 @@ def parse_signed_manifest(manifest_bytes, signature_text, public_key=None):
     return manifest
 
 
-def fetch_manifest(config=None):
-    """The install manifest, only after its Ed25519 signature checks out."""
-    url = manifest_url(config)
-    manifest_bytes = _read_url(url, REQUEST_TIMEOUT_SECONDS, MAX_MANIFEST_BYTES)
-    signature = _read_url(url + ".sig", REQUEST_TIMEOUT_SECONDS, 1024)
+def fetch_manifest(config=None, timeout=REQUEST_TIMEOUT_SECONDS, attempts=1):
+    """The install manifest, only after its Ed25519 signature checks out.
+    timeout is each request's; attempts, how many times one that times out is made."""
+    url = manifest_url(config, timeout, attempts)
+    manifest_bytes = _read_url(url, timeout, MAX_MANIFEST_BYTES, attempts)
+    signature = _read_url(url + ".sig", timeout, 1024, attempts)
     return parse_signed_manifest(manifest_bytes, signature.decode("ascii", "replace"))
 
 
@@ -355,7 +387,7 @@ def is_newer(remote_version, local_version):
     return _parse_version(remote_version) > _parse_version(local_version)
 
 
-def check_for_update():
+def check_for_update(timeout=REQUEST_TIMEOUT_SECONDS, attempts=1):
     """Returns {"local_version", "remote_version", "shared_update",
     "channel_switch", "components", "update_available", "release_notes",
     "error"}: shared_update is a newer ClipEm (App/Shared), components what
@@ -363,7 +395,8 @@ def check_for_update():
     the tray's packages). channel_switch: a dev build on the "releases"
     channel is offered the current release even when that's older, so
     switching back from "latest" gets off the dev build. release_notes:
-    the remote version's, or "" if this isn't an update to it."""
+    the remote version's, or "" if this isn't an update to it. timeout and
+    attempts: fetch_manifest's (Settings' button waits longer than a launch)."""
     local_version = get_local_version()
     result = {
         "local_version": local_version, "remote_version": None, "shared_update": False,
@@ -372,9 +405,9 @@ def check_for_update():
     }
     try:
         config = load_update_config()
-        manifest = fetch_manifest(config)
+        manifest = fetch_manifest(config, timeout=timeout, attempts=attempts)
     except Exception as exc:
-        result["error"] = str(exc)
+        result["error"] = TIMED_OUT_MESSAGE if is_timeout(exc) else str(exc)
         return result
     remote_version = result["remote_version"] = manifest.get("version", "unknown")
     result["channel_switch"] = (
