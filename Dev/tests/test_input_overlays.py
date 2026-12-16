@@ -1,6 +1,6 @@
-"""tray-widget/input_overlays.py: input overlays as .json files - the shipped
-presets (Controller and Racing among them), the user's own, and what a file
-may say."""
+"""tray-widget/input_overlays.py: input overlays - the one preset (All
+Selected Keys: the keyboard, mouse and controller), the user's own .json
+files, what a file may say, and the theme's colours."""
 
 import json
 import os
@@ -27,69 +27,100 @@ def _apart(a, b):
 # ---------------------------------------------------------------------------
 
 
-def test_every_preset_ships_as_a_json_file_and_is_listed_in_order():
-    listed = input_overlays.list_overlays(user_dir="/nonexistent")
-    assert [o["id"] for o in listed] == input_overlays.PRESET_ORDER
-    assert all(o["preset"] for o in listed)
-    for name in input_overlays.PRESET_SOURCES:
-        path = os.path.join(input_overlays.PRESETS_DIR, f"{name}.json")
-        with open(path, encoding="utf-8") as f:
-            assert json.load(f)["format"] == input_overlays.FORMAT
+WASD = input_capture.QUICK_SELECTIONS["wasd"][1]
 
 
-@pytest.mark.parametrize("name", sorted(input_overlays.PRESET_SOURCES))
-def test_the_shipped_presets_are_what_their_sources_make(name):
-    # The files are the presets: this keeps them and the code that made them in step.
-    assert input_overlays.load_overlay(f"preset:{name}")["elements"] == input_overlays.preset_overlay(name)["elements"]
+def _ids(overlay):
+    return {e["id"]: e for e in overlay["elements"]}
 
 
-@pytest.mark.parametrize("name", sorted(input_overlays.PRESET_SOURCES))
-def test_no_preset_has_overlapping_elements(name):
-    elements = input_overlays.load_overlay(f"preset:{name}")["elements"]
-    for i, a in enumerate(elements):
-        for b in elements[i + 1:]:
+def test_the_preset_is_listed_first_and_isnt_a_file(tmp_path):
+    listed = input_overlays.list_overlays(user_dir=str(tmp_path))
+    assert listed == [{"id": "preset:all", "name": "All Selected Keys", "preset": True}]
+    assert input_overlays.path_of("preset:all") is None
+
+
+def test_the_preset_is_the_allowed_keys_on_a_keyboard_then_the_mouse():
+    overlay = input_overlays.load_overlay("preset:all", settings={"keys": WASD, "controller": False})
+    boxes = _ids(overlay)
+    assert input_overlays.overlay_keys(overlay) == WASD  # every allowed key, nothing else
+    assert boxes["A"]["y"] == boxes["S"]["y"] == boxes["D"]["y"] > boxes["W"]["y"]
+    assert boxes["A"]["x"] < boxes["S"]["x"] < boxes["D"]["x"]
+    keyboard = [e for e in overlay["elements"] if e["id"] in input_capture.KEYS and not e["id"].startswith("Mouse")]
+    mouse = [e for e in overlay["elements"] if e["id"].startswith("Mouse")]
+    assert min(e["x"] for e in keyboard) == 0  # trimmed to the keys used
+    assert min(e["x"] for e in mouse) > max(e["x"] + e["w"] for e in keyboard)  # to its right
+    for i, a in enumerate(keyboard):
+        for b in keyboard[i + 1:]:
             assert _apart(a, b), (a["id"], b["id"])
-
-
-@pytest.mark.parametrize("name", ["wasd", "fps", "moba", "mouse", "arrows"])
-def test_the_keyboard_presets_have_their_allowed_keys_where_they_are_on_a_keyboard(name):
-    overlay = input_overlays.load_overlay(f"preset:{name}")
-    assert input_overlays.overlay_keys(overlay) == input_capture.PRESETS[name]
     assert not input_overlays.overlay_uses_pad(overlay)
 
 
-def test_a_keyboard_is_laid_out_like_one_with_the_mouse_to_its_right():
-    boxes = {e["id"]: e for e in input_overlays.keyboard_elements(["W", "A", "S", "D", "Mouse1", "Mouse2"])}
-    assert boxes["A"]["y"] == boxes["S"]["y"] == boxes["D"]["y"] > boxes["W"]["y"] == 0
-    assert boxes["A"]["x"] < boxes["S"]["x"] < boxes["D"]["x"]
-    assert min(b["x"] for b in boxes.values()) == 0  # trimmed to the keys used
-    assert boxes["Mouse1"]["x"] > boxes["D"]["x"] + boxes["D"]["w"] and boxes["Mouse2"]["x"] > boxes["Mouse1"]["x"]
+def test_the_mouse_has_both_side_buttons_lit_only_if_allowed():
+    boxes = {e["id"]: e for e in input_overlays.mouse_elements(["Mouse1", "Mouse4"])}
+    assert set(boxes) == {"Mouse1", "Mouse2", "Mouse3", "Mouse4", "Mouse5", "MouseBody"}
+    assert boxes["Mouse1"]["inputs"] == ["Mouse1"] and boxes["Mouse4"]["inputs"] == ["Mouse4"]
+    assert boxes["Mouse2"]["inputs"] == [] and boxes["Mouse5"]["inputs"] == []  # drawn, never lit
+    assert boxes["MouseBody"]["kind"] == "panel"
+    side = [boxes["Mouse4"], boxes["Mouse5"]]
+    assert all(e["x"] + e["w"] < boxes["MouseBody"]["w"] / 2 for e in side)  # on its left side
+    assert all(e["y"] > boxes["Mouse1"]["y"] + boxes["Mouse1"]["h"] for e in side)  # below the buttons
+    assert boxes["Mouse1"]["corners"][0] > boxes["Mouse1"]["corners"][1]  # its outer corner rounded
 
 
-def test_the_controller_preset_has_every_button_and_both_sticks():
-    overlay = input_overlays.load_overlay("preset:controller")
-    shown = {name[4:] for e in overlay["elements"] for name in e["inputs"]}
+def test_no_mouse_without_a_mouse_button():
+    overlay = input_overlays.all_keys_overlay(["W", "A"], False)
+    assert not any(e["id"].startswith("Mouse") for e in overlay["elements"])
+
+
+def test_the_controller_has_every_button_both_sticks_and_its_body():
+    overlay = input_overlays.load_overlay("preset:all", settings={"keys": ["W", "Mouse1"], "controller": True})
+    shown = {name[4:] for e in overlay["elements"] for name in e["inputs"] if name.startswith("pad:")}
     assert set(input_capture.PAD_BUTTONS) <= shown and {"LT", "RT"} <= shown
     sticks = {tuple(e["axes"]) for e in overlay["elements"] if e["kind"] == "stick"}
     assert sticks == {("LX", "LY"), ("RX", "RY")}
-    assert input_overlays.overlay_uses_pad(overlay) and input_overlays.overlay_keys(overlay) == []
+    body = _ids(overlay)["Body"]
+    assert body["kind"] == "panel" and body["shape"] == "gamepad"
+    mouse_right = max(e["x"] + e["w"] for e in overlay["elements"] if e["id"].startswith("Mouse"))
+    assert body["x"] > mouse_right  # the controller is right of the mouse
+    for e in overlay["elements"]:
+        if e["inputs"] and e["inputs"][0].startswith("pad:") and e["id"] not in ("LT", "RT", "LB", "RB"):
+            assert body["x"] <= e["x"] and e["x"] + e["w"] <= body["x"] + body["w"], e["id"]  # on the body
 
 
-def test_the_racing_preset_is_four_bars_from_keys_and_a_controller():
-    overlay = input_overlays.load_overlay("preset:racing")
-    bars = {e["id"]: e for e in overlay["elements"]}
-    assert set(bars) == {"accelerate", "brake", "left", "right"} and all(e["kind"] == "bar" for e in bars.values())
-    assert bars["accelerate"]["inputs"] == ["Up", "W", "pad:RT", "pad:A"] and bars["left"]["direction"] == "left"
-    assert set(input_overlays.overlay_keys(overlay)) <= set(input_capture.PRESETS["racing"])
+def test_the_preset_has_an_outline_and_no_keys_means_empty():
+    overlay = input_overlays.all_keys_overlay([], False)
+    assert overlay["elements"] == [] and overlay["style"]["outline_width"] > 0
 
 
-def test_a_missing_or_broken_overlay_falls_back_to_the_default(tmp_path):
+def test_a_missing_or_broken_overlay_falls_back_to_the_preset(tmp_path):
     (tmp_path / "Broken.json").write_text("{nope")
-    for overlay_id in ("user:Gone", "user:Broken", "nonsense", None):
-        assert input_overlays.load_overlay(overlay_id, user_dir=str(tmp_path))["id"] == input_overlays.DEFAULT_ID
-    # And with no presets at all, still a keyboard.
-    built_in = input_overlays.load_overlay("preset:x", presets_dir=str(tmp_path / "none"), user_dir=str(tmp_path))
-    assert input_overlays.overlay_keys(built_in) == input_capture.PRESETS["wasd"]
+    for overlay_id in ("user:Gone", "user:Broken", "nonsense", None, "preset:wasd", "preset:racing"):
+        loaded = input_overlays.load_overlay(overlay_id, user_dir=str(tmp_path),
+                                             settings={"keys": ["Q"], "controller": False})
+        assert loaded["id"] == input_overlays.DEFAULT_ID and input_overlays.overlay_keys(loaded) == ["Q"]
+
+
+def test_every_overlay_is_drawn_in_the_themes_colours():
+    overlay = input_overlays.normalize_overlay({"style": {"key": "#123456", "pressed": "#654321"},
+                                                "elements": [{"kind": "button", "inputs": ["W"],
+                                                              "colors": {"key": "#abcdef"}}]})
+    colors = {"key": "#111111", "pressed": "#222222", "text": "#333333", "outline": "#444444",
+              "background": "#555555"}
+    themed = input_overlays.themed(overlay, colors)
+    assert {k: themed["style"][k] for k in colors} == colors
+    assert themed["elements"][0]["colors"] == {"key": "#abcdef"}  # an element's own still win
+    assert overlay["style"]["key"] == "#123456"  # the overlay itself is left as it was
+
+
+def test_corners_and_outlines_are_checked():
+    overlay = input_overlays.normalize_overlay({"style": {"outline_width": 9, "outline": "#ff0000"}, "elements": [
+        {"kind": "button", "corners": [1, 0.5, 0, 0.25]}, {"kind": "button", "corners": [1, 2]},
+        {"kind": "panel", "inputs": ["W"], "shape": "gamepad"}]})
+    assert overlay["style"]["outline_width"] == input_overlays.MAX_OUTLINE and overlay["style"]["outline"] == "#ff0000"
+    first, second, panel = overlay["elements"]
+    assert first["corners"] == [1.0, 0.5, 0.0, 0.25] and second["corners"] is None
+    assert panel["inputs"] == [] and panel["shape"] == "gamepad"  # a panel never lights
 
 
 # ---------------------------------------------------------------------------
@@ -175,12 +206,12 @@ def test_saving_listing_and_deleting_the_users_overlays(tmp_path):
     assert not os.listdir(tmp_path)
 
 
-def test_presets_cant_be_saved_over_or_deleted(tmp_path):
-    overlay = input_overlays.load_overlay("preset:racing")
+def test_the_preset_cant_be_saved_over_or_deleted(tmp_path):
+    overlay = input_overlays.load_overlay("preset:all")
     with pytest.raises(input_overlays.OverlayError):
-        input_overlays.save_user_overlay("preset:racing", overlay, str(tmp_path))
+        input_overlays.save_user_overlay("preset:all", overlay, str(tmp_path))
     with pytest.raises(input_overlays.OverlayError):
-        input_overlays.delete_user_overlay("preset:racing", str(tmp_path))
+        input_overlays.delete_user_overlay("preset:all", str(tmp_path))
 
 
 @pytest.mark.parametrize("overlay_id", ["user:../x", "user:", "preset:a/b", "other:x", "user:.hidden", 7])

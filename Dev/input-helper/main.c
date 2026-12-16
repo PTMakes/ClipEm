@@ -52,7 +52,7 @@
 #define ALLOW_DIR "/etc/clipem"
 #define ALLOW_PATH ALLOW_DIR "/keys.allow"
 #define INPUT_DIR "/dev/input"
-#define MAX_ALLOWED 64
+#define MAX_ALLOWED 96
 #define MAX_DEVICES 64
 #define EXIT_REPLUG 75
 #define EXIT_REFUSED 2

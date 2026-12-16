@@ -33,13 +33,16 @@ ARROWS = {"↑": "up", "↓": "down", "←": "left", "→": "right",
 def layout(overlay):
     """{"boxes", "width", "height", "style"} - the overlay's elements moved
     so the top left one is at 0, 0, in units; an arrow label as "arrow"
-    (drawn as a triangle: fonts don't all have them)."""
+    (drawn as a triangle: fonts don't all have them); a "gamepad" shape's
+    parts as "parts" (input_overlays.GAMEPAD_PARTS), for inputs.js too."""
     left, top, width, height = input_overlays.bounds(overlay)
     boxes = []
     for element in overlay["elements"]:
         box = dict(element, x=round(element["x"] - left, 3), y=round(element["y"] - top, 3))
         if box["label"] in ARROWS:
             box["arrow"], box["label"] = ARROWS[box["label"]], ""
+        if box["shape"] == "gamepad":
+            box["parts"] = [list(part) for part in input_overlays.GAMEPAD_PARTS]
         boxes.append(box)
     return {"boxes": boxes, "width": width, "height": height, "style": dict(overlay["style"])}
 
@@ -225,15 +228,66 @@ class Images:
 
 
 def _mask(size, shape, radius):
+    """A whole-box mask: the overlay's backing."""
+    return _shape_mask(size, {"shape": shape, "corners": None}, 0, {"radius": 0}, radius_px=radius)
+
+
+def corner_radii(box, unit, style):
+    """Each corner's radius in pixels (top left, top right, bottom right, bottom left)."""
+    if box["shape"] == "rect":
+        return [0, 0, 0, 0]
+    if box.get("corners"):
+        return [r * unit for r in box["corners"]]
+    return [unit * style["radius"]] * 4
+
+
+def _rounded(canvas, x0, y0, x1, y1, radii, fill):
+    w, h = x1 - x0, y1 - y0
+    radii = [max(0.0, min(r, w / 2, h / 2)) for r in radii]
+    if max(radii) - min(radii) < 0.5:
+        canvas.rounded_rectangle([x0, y0, x1, y1], radius=round(radii[0]), fill=fill)
+        return
+    import math
+
+    points = []
+    # Clockwise from the top left: each corner's arc, around its centre.
+    for (cx, cy, start), r in zip(((x0, y0, 180), (x1, y0, 270), (x1, y1, 0), (x0, y1, 90)), radii, strict=True):
+        ox = cx + (r if cx == x0 else -r)
+        oy = cy + (r if cy == y0 else -r)
+        steps = max(1, int(r / 2))
+        for n in range(steps + 1):
+            angle = math.radians(start + 90 * n / steps)
+            points.append((ox + r * math.cos(angle), oy + r * math.sin(angle)))
+    canvas.polygon(points, fill=fill)
+
+
+def _shape_mask(size, box, unit, style, inset=0, radius_px=None):
+    """The element's shape as a mask - inset pixels smaller all round (for
+    its outline: the shape in the outline colour, then this in its own)."""
     from PIL import Image, ImageDraw
 
+    w, h = size
     mask = Image.new("L", size, 0)
     canvas = ImageDraw.Draw(mask)
-    box = [0, 0, size[0] - 1, size[1] - 1]
+    i = inset
+    if w - 1 - 2 * i <= 0 or h - 1 - 2 * i <= 0:
+        return mask
+    shape = box["shape"]
     if shape == "circle":
-        canvas.ellipse(box, fill=255)
+        canvas.ellipse([i, i, w - 1 - i, h - 1 - i], fill=255)
+    elif shape == "gamepad":
+        for kind, *n in input_overlays.GAMEPAD_PARTS:
+            if kind == "rrect":
+                x0, y0, x1, y1, r = n
+                _rounded(canvas, x0 * (w - 1) + i, y0 * (h - 1) + i, x1 * (w - 1) - i, y1 * (h - 1) - i,
+                         [max(0.0, r * h - i)] * 4, 255)
+            else:
+                cx, cy, rx, ry = n
+                canvas.ellipse([cx * (w - 1) - rx * w + i, cy * (h - 1) - ry * h + i,
+                                cx * (w - 1) + rx * w - i, cy * (h - 1) + ry * h - i], fill=255)
     else:
-        canvas.rounded_rectangle(box, radius=max(0, min(radius, size[0] // 2, size[1] // 2)), fill=255)
+        radii = [radius_px] * 4 if radius_px is not None else corner_radii(box, unit, style)
+        _rounded(canvas, i, i, w - 1 - i, h - 1 - i, [max(0.0, r - i) for r in radii], 255)
     return mask
 
 
@@ -302,23 +356,35 @@ def _label(canvas, text, w, h, fill, size):
     canvas.text((w / 2, h / 2), text, fill=fill, font=font, anchor="mm")
 
 
+def outline_px(style, unit):
+    """The outline's width in pixels (0: none)."""
+    width = style.get("outline_width") or 0
+    return max(1, round(unit * width)) if width > 0 else 0
+
+
 def draw_element(box, size, state, style, unit, images):
     """One element, as an RGBA picture of size (its box, in pixels)."""
     from PIL import Image, ImageDraw
 
     w, h = size
     colors = {key: _rgb(box["colors"].get(key) or style[key]) for key in ("key", "pressed", "text")}
-    radius = 0 if box["shape"] == "rect" else round(unit * style["radius"])
-    mask = _mask(size, box["shape"], radius)
+    colors["outline"] = _rgb(style.get("outline") or style["text"])
     value = lit(box, state)
     image = images.get(box["image"], size) if images else None
     pressed_image = images.get(box["pressed_image"], size) if images else None
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
     kind = box["kind"]
+    line = outline_px(style, unit) if image is None and kind != "label" else 0
+    full = _shape_mask(size, box, unit, style)
+    mask = _shape_mask(size, box, unit, style, line) if line else full
+    if line:
+        layer.alpha_composite(_solid(size, colors["outline"], full))
 
     if kind == "label":
         if image is not None:
             layer.alpha_composite(image)
+    elif kind == "panel":
+        layer.alpha_composite(image if image is not None else _solid(size, colors["key"], mask))
     elif kind in ("button", "stick"):
         if image is not None:
             layer.alpha_composite(image)

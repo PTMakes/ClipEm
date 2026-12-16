@@ -24,7 +24,7 @@ HELPER=/usr/local/libexec/clipem-keys
 ALLOW_DIR=/etc/clipem
 ALLOW_FILE=$ALLOW_DIR/keys.allow
 RULE=/etc/udev/rules.d/70-clipem-input.rules
-MAX_KEYS=64
+MAX_KEYS=96
 
 fail() { echo "clipem-input-setup: $*" >&2; exit 1; }
 

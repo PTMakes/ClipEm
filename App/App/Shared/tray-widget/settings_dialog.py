@@ -570,7 +570,8 @@ def open_dialog(start_tab=None, highlight=()):
     frame = None
     next_row = 0
 
-    def section(title, tab):
+    def section(title, tab, info=None):
+        """A new card on tab. info: (parent) -> a widget beside the title (an "i")."""
         nonlocal frame, next_row
         card = dark_theme.Card(page, pad=px(14), radius=px(10))
         cards.append((card, tab))
@@ -579,7 +580,11 @@ def open_dialog(start_tab=None, highlight=()):
         # Port/Password; give that extra width to the field column so the labels
         # and fields stay flush left instead of being spread apart.
         frame.columnconfigure(1, weight=1)
-        tk.Label(frame, text=title, font=("", 10, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
+        heading = tk.Frame(frame)
+        heading.grid(row=0, column=0, columnspan=2, sticky="w")
+        tk.Label(heading, text=title, font=("", 10, "bold")).pack(side="left")
+        if info:
+            info(heading).pack(side="left", padx=(px(6), 0))
         next_row = 1
 
     info_button_image = root.info_button_image = tk.PhotoImage(width=1, height=1)  # on root: Tk drops unreferenced ones
@@ -1115,8 +1120,6 @@ def open_dialog(start_tab=None, highlight=()):
     # --- The editor's input overlay (input_overlay_form.py): off until turned
     # on, and the allowed keys are all it can see. Its "i": input_privacy.py.
     # Below it, what the overlay looks like (input_overlay_editor.py).
-    section("Input Overlay", TAB_OVERLAY)
-
     def overlay_info_button(parent):
         def show():
             import input_privacy
@@ -1134,12 +1137,13 @@ def open_dialog(start_tab=None, highlight=()):
         overlay = overlay_editor.current
         return input_overlays.overlay_keys(overlay), input_overlays.overlay_uses_pad(overlay)
 
+    section("Input Overlay", TAB_OVERLAY, info=overlay_info_button)
     overlay_form_row = tk.Frame(frame)
     overlay_form_row.grid(row=next_row, column=0, columnspan=2, sticky="w")
     overlay_form = input_overlay_form.InputOverlayForm(
         overlay_form_row, run_config.get("input_overlay"), px=px,
-        confirm=lambda title, text: popups.askyesno(title, text, parent=root), info_button=overlay_info_button,
-        overlay_needs=lambda: overlay_needs())
+        confirm=lambda title, text: popups.askyesno(title, text, parent=root),
+        overlay_needs=lambda: overlay_needs(), on_change=lambda: overlay_editor.keys_changed())
     overlay_form.pack(side="left")
     highlightable("input_overlay", overlay_form, TAB_OVERLAY)
     next_row += 1
@@ -1149,6 +1153,9 @@ def open_dialog(start_tab=None, highlight=()):
     overlay_editor_row.grid(row=next_row, column=0, columnspan=2, sticky="w")
     overlay_editor = input_overlay_editor.OverlayEditor(overlay_editor_row, run_config.get("input_overlay"), px=px)
     overlay_editor.keys_source = lambda: list(overlay_form.keys)
+    overlay_editor.controller_source = lambda: overlay_form.controller_var.get()
+    overlay_editor.bind("<Destroy>", lambda e: overlay_editor.stop_test() if e.widget is overlay_editor else None,
+                        add="+")
     overlay_editor.pack(side="left")
     highlightable("overlay_editor", overlay_editor, TAB_OVERLAY)
     next_row += 1
@@ -1357,11 +1364,21 @@ def open_dialog(start_tab=None, highlight=()):
     def shown_colors():
         return theme_colors(current_theme["id"])
 
+    overlay_editor.colors_source = lambda: {style: shown_colors()[key]
+                                            for style, key in ui_colors.OVERLAY_COLORS.items()}
+
     def show_color(key):
         color = shown_colors()[key]
         color_swatches[key].configure(background=color)
         if color_vars[key].get() != color:
             color_vars[key].set(color)
+        overlay_color_changed(key)
+
+    def overlay_color_changed(key):
+        """The input overlay's colors are these: its preview shows them as they're picked."""
+        if key in ui_colors.OVERLAY_COLORS.values():
+            overlay_editor.redraw()
+            overlay_editor._test_refresh()
 
     def show_colors():
         if not color_vars:
@@ -1378,6 +1395,7 @@ def open_dialog(start_tab=None, highlight=()):
         if color:
             shown_colors()[key] = color
             color_swatches[key].configure(background=color)
+            overlay_color_changed(key)
 
     def pick_color(key, label):
         color = color_picker.ask_color(root, shown_colors()[key], f"{label} - ClipEm", px)

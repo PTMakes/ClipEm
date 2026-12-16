@@ -188,7 +188,7 @@ def float_wav_bytes(tag, typecode, bits, samples, channels=1):
 SERIAL_GROUPS = {
     "test_editor_page.py": "editor",
     **dict.fromkeys((
-        "test_app_window.py", "test_bug_report.py", "test_file_manager.py", "test_clip_naming.py", "test_clip_notice.py",
+        "test_app_window.py", "test_bug_report.py", "test_file_manager.py", "test_input_overlay_test.py", "test_clip_naming.py", "test_clip_notice.py",
         "test_file_clipboard.py", "test_input_overlay_editor.py", "test_input_privacy.py", "test_notice_player.py",
         "test_obs_scripts.py", "test_obs_settings_sync.py", "test_popups.py", "test_settings_dialog.py",
         "test_clip_sound_windows.py", "test_autostart.py", "test_instance_lock.py", "test_run.py",

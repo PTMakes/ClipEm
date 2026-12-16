@@ -3,13 +3,20 @@ exports draw, where on the video it goes, and the overlays themselves -
 each a .json file (input_overlays.py) of buttons, bars, sticks and labels,
 their inputs, positions, sizes, images and colours.
 
-The picture in the middle is drawn by key_overlay.py, as exports draw it.
-Click an element to choose it; drag it to move it, its corner square to
-size it (both snap to SNAP units; hold Alt not to); the arrow keys move it
-too (Shift: a whole unit), Delete removes it, Ctrl+D copies it. Its
-settings are on the right.
+At the top, where the overlay goes on the video (Corner, Size, Opacity,
+Backing); then the overlay itself (Preset: All Selected Keys, or the user's
+own) and Test It (input_overlay_test.py: the overlay on the screen, lit as
+keys are pressed - nothing kept). Its colours are UI Customization's
+(themed() - colors_source, the page's colours as they're picked).
 
-Presets can't be changed: the first change to one makes the user's own copy
+The picture is drawn by key_overlay.py, as exports draw it. Click an
+element to choose it - Copy and Remove show over it; drag it to move it,
+its corner square to size it (both snap to SNAP units; hold Alt not to);
+the arrow keys move it too (Shift: a whole unit), Delete removes it, Ctrl+D
+copies it. A click or right-click on an empty spot, or Add, offers what to
+add there. Its settings are in Element Settings, below - closed until opened.
+
+The preset can't be changed: the first change makes the user's own copy
 ("<name> (edited)"), which is what's then changed. Nothing is written until
 Settings' Save (save_files()); Cancel forgets it all.
 
@@ -18,21 +25,23 @@ OverlayEditor(parent, saved run_config["input_overlay"], ...).value() is
 
 import copy
 import os
+import sys
 import tkinter as tk
 from tkinter import ttk
 
 import input_capture
+import input_overlay_test
 import input_overlays
 import key_overlay
 
 POSITION_LABELS = {"top-left": "Top left", "top-right": "Top right", "bottom-left": "Bottom left",
                    "bottom-right": "Bottom right"}
-KIND_LABELS = {"button": "Button", "bar": "Bar", "stick": "Stick", "label": "Label"}
-SHAPE_LABELS = {"rounded": "Rounded", "rect": "Square corners", "circle": "Circle"}
+KIND_LABELS = {"button": "Button", "bar": "Bar", "stick": "Stick", "label": "Label", "panel": "Shape"}
+SHAPE_LABELS = {"rounded": "Rounded", "rect": "Square corners", "circle": "Circle", "gamepad": "Controller"}
 DIRECTION_LABELS = {"up": "Fills up", "down": "Fills down", "left": "Fills left", "right": "Fills right"}
 STICK_LABELS = {("LX", "LY"): "Left stick", ("RX", "RY"): "Right stick"}
 IMAGE_LABELS = (("image", "Image"), ("pressed_image", "Pressed"), ("knob_image", "Knob"))
-STYLE_COLORS = (("key", "Key"), ("pressed", "Pressed"), ("text", "Text"), ("background", "Background"))
+ELEMENT_COLORS = (("key", "Key"), ("pressed", "Pressed"), ("text", "Text"))
 SNAP = 0.05
 NUDGE, BIG_NUDGE = 0.05, 1.0
 CANVAS_W, CANVAS_H = 430, 205  # 96 DPI pixels
@@ -47,13 +56,22 @@ def snap(value, free=False):
     return round(value, 3) if free else round(round(value / SNAP) * SNAP, 3)
 
 
-def pressed_state():
-    """Everything held: what "Show pressed" draws."""
-    return {"keys": set(input_capture.KEYS), "buttons": set(input_capture.PAD_BUTTONS),
-            "axes": {"LT": 1.0, "RT": 1.0, "LX": 0.6, "LY": 0.6, "RX": 0.6, "RY": 0.6}}
-
-
 IDLE = {"keys": set(), "buttons": set(), "axes": {}}
+
+
+def popup_menu(menu, x, y):
+    """Shows menu at screen x, y; a click anywhere else closes it. (Its grab
+    isn't let go here: on X11 that left it on the screen whatever was clicked.)"""
+    menu.tk_popup(x, y)
+
+
+def _muted():
+    try:
+        import dark_theme
+
+        return dark_theme.MUTED or "#9a9aa6"
+    except ImportError:
+        return "#9a9aa6"
 
 
 class Dialogs:
@@ -97,15 +115,22 @@ class Dialogs:
 
 
 class OverlayEditor(tk.Frame):
-    def __init__(self, parent, saved, px=lambda n: n, dialogs=None, on_change=None, presets_dir=None,
-                 user_dir=None):
+    def __init__(self, parent, saved, px=lambda n: n, dialogs=None, on_change=None, user_dir=None,
+                 colors_source=None, tester=None):
         super().__init__(parent)
         self.settings = input_capture.normalize_settings(saved)
         self._px = px
         self.dialogs = dialogs or Dialogs(self.winfo_toplevel(), px)
         self.on_change = on_change or (lambda: None)
-        self.presets_dir, self.user_dir = presets_dir, user_dir
-        self.entries = input_overlays.list_overlays(presets_dir, user_dir)  # [{"id", "name", "preset"}]
+        self.user_dir = user_dir
+        # The input overlay colours: () -> {"key", "pressed", ...}, else the saved theme's.
+        self.colors_source = colors_source
+        # The allowed keys and whether controllers are recorded - the preset shows them
+        # (settings_dialog wires them to the Input Overlay section).
+        self.keys_source = lambda: list(self.settings["keys"])
+        self.controller_source = lambda: self.settings["controller"]
+        self.tester = tester or input_overlay_test.OverlayTest(self.winfo_toplevel(), px, on_stop=self._test_stopped)
+        self.entries = input_overlays.list_overlays(user_dir)  # [{"id", "name", "preset"}]
         self.overlays = {}  # id -> the overlay as it is in this window
         self.changed = set()  # user overlays to write on Save
         self.deleted = set()  # user overlays to remove on Save
@@ -124,7 +149,7 @@ class OverlayEditor(tk.Frame):
         self.position_var = tk.StringVar(value=POSITION_LABELS[s["position"]])
         self.scale_var = tk.StringVar(value=str(round(s["scale"] * 100)))
         self.opacity_var = tk.StringVar(value=str(round(s["opacity"] * 100)))
-        self.pressed_var = tk.BooleanVar(value=False)
+        self.details_open = False
         self._build()
         self.show_overlay(self.current_id)
 
@@ -132,9 +157,29 @@ class OverlayEditor(tk.Frame):
 
     def _build(self):
         px = self._px
+        place = tk.Frame(self)
+        place.pack(anchor="w")
+        tk.Label(place, text="Corner:").pack(side="left")
+        ttk.Combobox(place, textvariable=self.position_var, values=list(POSITION_LABELS.values()), state="readonly",
+                     width=12).pack(side="left", padx=(px(4), 0))
+        tk.Label(place, text="Size:").pack(side="left", padx=(px(10), 0))
+        tk.Spinbox(place, from_=25, to=400, increment=5, textvariable=self.scale_var, width=4,
+                   command=self._test_refresh).pack(side="left")
+        tk.Label(place, text="%  Opacity:").pack(side="left")
+        tk.Spinbox(place, from_=10, to=100, increment=5, textvariable=self.opacity_var, width=4,
+                   command=self.redraw).pack(side="left")
+        tk.Label(place, text="%  Backing:").pack(side="left")
+        self.backing_var = tk.StringVar()
+        backing = tk.Spinbox(place, from_=0, to=100, increment=5, textvariable=self.backing_var, width=4,
+                             command=self._on_backing)
+        backing.pack(side="left")
+        backing.bind("<Return>", lambda _e: self._on_backing())
+        backing.bind("<FocusOut>", lambda _e: self._on_backing())
+        tk.Label(place, text="%").pack(side="left")
+
         top = tk.Frame(self)
-        top.pack(anchor="w", fill="x")
-        tk.Label(top, text="Overlay:").pack(side="left")
+        top.pack(anchor="w", fill="x", pady=(px(6), 0))
+        tk.Label(top, text="Preset:").pack(side="left")
         self.overlay_combo = ttk.Combobox(top, textvariable=self.overlay_var, state="readonly", width=22)
         self.overlay_combo.pack(side="left", padx=(px(4), 0))
         self.overlay_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_pick())
@@ -150,31 +195,18 @@ class OverlayEditor(tk.Frame):
         self.delete_overlay_button.pack(side="left", padx=(px(4), 0))
         tk.Button(top, text="Import...", command=self.import_overlay).pack(side="left", padx=(px(4), 0))
         tk.Button(top, text="Export...", command=self.export_overlay).pack(side="left", padx=(px(4), 0))
+        self.test_button = tk.Button(top, text="Test It", command=self.toggle_test)
+        self.test_button.pack(side="left", padx=(px(12), 0))
 
-        place = tk.Frame(self)
-        place.pack(anchor="w", pady=(px(6), 0))
-        tk.Label(place, text="Corner:").pack(side="left")
-        ttk.Combobox(place, textvariable=self.position_var, values=list(POSITION_LABELS.values()), state="readonly",
-                     width=12).pack(side="left", padx=(px(4), 0))
-        tk.Label(place, text="Size:").pack(side="left", padx=(px(10), 0))
-        tk.Spinbox(place, from_=25, to=400, increment=5, textvariable=self.scale_var, width=4).pack(side="left")
-        tk.Label(place, text="%  Opacity:").pack(side="left")
-        tk.Spinbox(place, from_=10, to=100, increment=5, textvariable=self.opacity_var, width=4,
-                   command=self.redraw).pack(side="left")
-        tk.Label(place, text="%").pack(side="left")
-        tk.Checkbutton(place, text="Show pressed", variable=self.pressed_var, command=self.redraw).pack(
-            side="left", padx=(px(12), 0))
-
-        work = tk.Frame(self)
-        work.pack(anchor="w", fill="x", pady=(px(6), 0))
-        left = tk.Frame(work)
-        left.pack(side="left", anchor="n")
-        self.canvas = tk.Canvas(left, width=px(CANVAS_W), height=px(CANVAS_H), background=EDITOR_BACKGROUND,
+        self.canvas = tk.Canvas(self, width=px(CANVAS_W), height=px(CANVAS_H), background=EDITOR_BACKGROUND,
                                 highlightthickness=1, highlightbackground=GRID, takefocus=True, cursor="arrow")
-        self.canvas.pack(anchor="w")
+        self.canvas.pack(anchor="w", pady=(px(6), 0))
         self.canvas.bind("<ButtonPress-1>", self._press)
         self.canvas.bind("<B1-Motion>", self._motion)
         self.canvas.bind("<ButtonRelease-1>", self._release)
+        for button in ("<ButtonPress-3>", "<ButtonPress-2>" if sys.platform == "darwin" else None):
+            if button:
+                self.canvas.bind(button, self._right_press)
         for key, dx, dy in (("Left", -1, 0), ("Right", 1, 0), ("Up", 0, -1), ("Down", 0, 1)):
             self.canvas.bind(f"<{key}>", lambda _e, x=dx, y=dy: self.nudge(x * NUDGE, y * NUDGE) or "break")
             self.canvas.bind(f"<Shift-{key}>", lambda _e, x=dx, y=dy: self.nudge(x * BIG_NUDGE, y * BIG_NUDGE)
@@ -182,37 +214,29 @@ class OverlayEditor(tk.Frame):
         self.canvas.bind("<Delete>", lambda _e: self.delete_element())
         self.canvas.bind("<BackSpace>", lambda _e: self.delete_element())
         self.canvas.bind("<Control-d>", lambda _e: self.duplicate_element() or "break")
-
-        tools = tk.Frame(left)
-        tools.pack(anchor="w", pady=(px(4), 0))
-        tk.Label(tools, text="Add:").pack(side="left")
-        for kind, label in KIND_LABELS.items():
-            tk.Button(tools, text=label, command=lambda k=kind: self.add_element(k)).pack(side="left",
-                                                                                         padx=(px(3), 0))
-        self.duplicate_button = tk.Button(tools, text="Copy", command=self.duplicate_element)
-        self.duplicate_button.pack(side="left", padx=(px(10), 0))
-        self.remove_button = tk.Button(tools, text="Remove", command=self.delete_element)
+        # Over the chosen element: Copy and Remove (placed by redraw()).
+        self.element_tools = tk.Frame(self.canvas, background=EDITOR_BACKGROUND)
+        self.duplicate_button = tk.Button(self.element_tools, text="Copy", padx=px(4), pady=0,
+                                          command=self.duplicate_element)
+        self.duplicate_button.pack(side="left")
+        self.remove_button = tk.Button(self.element_tools, text="Remove", padx=px(4), pady=0,
+                                       command=self.delete_element)
         self.remove_button.pack(side="left", padx=(px(3), 0))
+        self.add_menu = tk.Menu(self, tearoff=False)
+        for kind, label in KIND_LABELS.items():
+            self.add_menu.add_command(label=label, command=lambda k=kind: self.add_element(k, self._add_at))
+        self._add_at = None  # where on the picture the menu was asked for, in units
 
-        look = tk.Frame(left)
-        look.pack(anchor="w", pady=(px(4), 0))
-        tk.Label(look, text="Colours:").pack(side="left")
-        self.style_buttons = {}
-        for key, label in STYLE_COLORS:
-            button = tk.Button(look, text=label, command=lambda k=key, t=label: self.pick_style_color(k, t))
-            button.pack(side="left", padx=(px(3), 0))
-            self.style_buttons[key] = button
-        tk.Label(look, text="Backing:").pack(side="left", padx=(px(8), 0))
-        self.backing_var = tk.StringVar()
-        backing = tk.Spinbox(look, from_=0, to=100, increment=5, textvariable=self.backing_var, width=4,
-                             command=self._on_backing)
-        backing.pack(side="left")
-        backing.bind("<Return>", lambda _e: self._on_backing())
-        backing.bind("<FocusOut>", lambda _e: self._on_backing())
-        tk.Label(look, text="%").pack(side="left")
+        tools = tk.Frame(self)
+        tools.pack(anchor="w", fill="x", pady=(px(4), 0))
+        self.add_button = tk.Button(tools, text="Add ▾", command=self._show_add_menu_below)
+        self.add_button.pack(side="left")
+        tk.Label(tools, text="or click an empty spot in the picture", fg=_muted()).pack(side="left", padx=(px(6), 0))
+        self.details_button = tk.Button(tools, text="▸ Element Settings", relief="flat", cursor="hand2",
+                                        command=self.toggle_details)
+        self.details_button.pack(side="right")
 
-        self.props = tk.Frame(work)
-        self.props.pack(side="left", anchor="n", fill="x", expand=True, padx=(px(8), 0))
+        self.props = tk.Frame(self)  # packed by toggle_details()
         self._build_props()
         self.status_label = tk.Label(self, justify="left", anchor="w", wraplength=px(720))
         self.status_label.pack(anchor="w", fill="x", pady=(px(4), 0))
@@ -298,7 +322,7 @@ class OverlayEditor(tk.Frame):
         colours = put(tk.Frame(frame), 0, columnspan=4)
         tk.Label(colours, text="Own colours:").pack(side="left")
         self.element_color_buttons = {}
-        for key, text in STYLE_COLORS[:3]:
+        for key, text in ELEMENT_COLORS:
             button = tk.Button(colours, text=text, command=lambda k=key, t=text: self.pick_element_color(k, t))
             button.pack(side="left", padx=(px(3), 0))
             self.element_color_buttons[key] = button
@@ -309,9 +333,33 @@ class OverlayEditor(tk.Frame):
     def overlay(self, overlay_id=None):
         overlay_id = overlay_id or self.current_id
         if overlay_id not in self.overlays:
-            loaded = input_overlays.load_overlay(overlay_id, self.presets_dir, self.user_dir)
+            loaded = input_overlays.load_overlay(overlay_id, self.user_dir, settings=self.capture_settings())
             self.overlays[overlay_id] = input_overlays.embedded(loaded)
         return self.overlays[overlay_id]
+
+    def capture_settings(self):
+        """input_capture's settings as this window has them: the allowed keys
+        and controllers from the Input Overlay section, the rest from here."""
+        settings = dict(self.settings, keys=list(self.keys_source()), controller=bool(self.controller_source()))
+        try:
+            settings.update(self.value())
+        except ValueError:
+            pass
+        return settings
+
+    def keys_changed(self):
+        """The allowed keys or controllers changed: the preset shows them."""
+        self.overlays.pop(input_overlays.DEFAULT_ID, None)
+        if self.is_preset():
+            self.selected = None
+            self._view = None
+            self.redraw()
+            self._show_props()
+            self.set_status(None)
+        self._test_refresh()
+
+    def colors(self):
+        return self.colors_source() if self.colors_source else None
 
     @property
     def current(self):
@@ -345,11 +393,52 @@ class OverlayEditor(tk.Frame):
             self.show_overlay(self.entries[index]["id"])
 
     def _show_new_menu(self):
-        x, y = self.new_button.winfo_rootx(), self.new_button.winfo_rooty() + self.new_button.winfo_height()
-        try:
-            self.new_menu.tk_popup(x, y)
-        finally:
-            self.new_menu.grab_release()
+        popup_menu(self.new_menu, self.new_button.winfo_rootx(),
+                   self.new_button.winfo_rooty() + self.new_button.winfo_height())
+
+    def _show_add_menu_below(self):
+        self._add_at = None
+        popup_menu(self.add_menu, self.add_button.winfo_rootx(),
+                   self.add_button.winfo_rooty() + self.add_button.winfo_height())
+
+    def show_add_menu(self, x, y):
+        """The Add menu at canvas point x, y - what's picked goes there."""
+        unit, ox, oy = self._view or self._fit()
+        self._add_at = (max(0.0, snap((x - ox) / unit)), max(0.0, snap((y - oy) / unit)))
+        popup_menu(self.add_menu, self.canvas.winfo_rootx() + x, self.canvas.winfo_rooty() + y)
+
+    def toggle_details(self, open_=None):
+        """Element Settings, under the picture: closed until opened."""
+        self.details_open = not self.details_open if open_ is None else bool(open_)
+        if self.details_open:
+            self.props.pack(anchor="w", fill="x", pady=(self._px(4), 0), before=self.status_label)
+        else:
+            self.props.pack_forget()
+        self.details_button.config(text=("▾ " if self.details_open else "▸ ") + "Element Settings")
+
+    # --- Test It ------------------------------------------------------------
+
+    def toggle_test(self):
+        if self.tester.running:
+            self.stop_test()
+            self.set_status(None)
+            return
+        self.tester.start(self._themed(), self.capture_settings())
+        self.test_button.config(text="Stop Test")
+        self.set_status(self.tester.unavailable() or "Testing: press the allowed keys - the overlay on your screen "
+                        "lights up. Nothing is recorded. Click it or Stop Test to end.")
+
+    def _test_stopped(self):
+        self.test_button.config(text="Test It")
+        self.set_status(None)
+
+    def _test_refresh(self):
+        if self.tester.running:
+            self.tester.refresh(self._themed(), self.capture_settings())
+
+    def stop_test(self):
+        self.tester.stop(quiet=True)
+        self.test_button.config(text="Test It")
 
     def _add_user_overlay(self, overlay, name):
         overlay = input_overlays.normalize_overlay(dict(overlay, name=name))
@@ -375,7 +464,7 @@ class OverlayEditor(tk.Frame):
         if how == "blank":
             overlay = input_overlays.normalize_overlay({"name": name, "elements": []})
         elif how == "keys":
-            keys = self.allowed_keys() or input_capture.PRESETS["wasd"]
+            keys = self.allowed_keys() or input_capture.QUICK_SELECTIONS["wasd"][1]
             overlay = input_overlays.keyboard_overlay(keys, name)
         else:
             overlay = copy.deepcopy(self.current)
@@ -451,7 +540,7 @@ class OverlayEditor(tk.Frame):
         overlay_id = self._add_user_overlay(copy.deepcopy(preset), f"{preset['name']} (edited)")
         self.show_overlay(overlay_id)
         self.selected = selected
-        self.set_status(f"Presets stay as they are: your changes are in \"{self.current['name']}\".")
+        self.set_status(f"Your changes are in \"{self.current['name']}\".")
         return self.current
 
     # --- elements ---------------------------------------------------------
@@ -465,10 +554,13 @@ class OverlayEditor(tk.Frame):
         self.redraw()
         self._show_props()
 
-    def add_element(self, kind):
+    def add_element(self, kind, at=None):
+        """A new element - at (x, y) units, else below the rest."""
         overlay = self._editable()
-        _left, _top, _width, height = input_overlays.bounds(overlay)
-        element = input_overlays.new_element(kind, overlay, 0.0, snap(height + 0.12) if overlay["elements"] else 0.0)
+        if at is None:
+            _left, _top, _width, height = input_overlays.bounds(overlay)
+            at = (0.0, snap(height + 0.12) if overlay["elements"] else 0.0)
+        element = input_overlays.new_element(kind, overlay, *at)
         overlay["elements"].append(element)
         self._view = None
         self.select(element["id"])
@@ -515,7 +607,7 @@ class OverlayEditor(tk.Frame):
         element = self._editable() and self.element()
         element[key] = value
         if key == "kind":
-            if value == "label":
+            if value in ("label", "panel"):
                 element["inputs"] = []
             if value == "stick" and element["shape"] == "rounded":
                 element["shape"] = "circle"
@@ -555,7 +647,7 @@ class OverlayEditor(tk.Frame):
         name = self._input_choices.get(self.prop_vars["add_input"].get())
         self.prop_vars["add_input"].set("")
         element = self.element()
-        if name and element and element["kind"] != "label":
+        if name and element and element["kind"] not in ("label", "panel"):
             self.set_inputs(element["inputs"] + [name])
 
     def _set_from_combo(self, key, labels):
@@ -640,17 +732,12 @@ class OverlayEditor(tk.Frame):
             return
         self.set_property(key, name)
 
-    def pick_style_color(self, key, label):
-        color = self.dialogs.color(self.current["style"][key], f"{label} - Input Overlay")
-        if color:
-            self._editable()["style"][key] = color.lower()
-            self.redraw()
-
     def pick_element_color(self, key, label):
         element = self.element()
         if not element:
             return
-        color = self.dialogs.color(element["colors"].get(key) or self.current["style"][key], f"{label} - {element['id']}")
+        color = self.dialogs.color(element["colors"].get(key) or self._themed()["style"][key],
+                                   f"{label} - {element['id']}")
         if color:
             colors = dict(element["colors"], **{key: color.lower()})
             self.set_property("colors", colors)
@@ -703,25 +790,62 @@ class OverlayEditor(tk.Frame):
                 canvas.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline=SELECTED, width=2, dash=(4, 2))
                 h = self._px(HANDLE)
                 canvas.create_rectangle(x1 - h / 2, y1 - h / 2, x1 + h / 2, y1 + h / 2, fill=SELECTED, outline="")
+                x, y = self._tools_spot((x0, y0, x1, y1), unit, ox, oy, width, height)
+                canvas.create_window(x, y, window=self.element_tools, anchor="nw", tags="tools")
             elif picture is None:
                 canvas.create_rectangle(x0, y0, x1, y1, outline="#888888")
         if not self.current["elements"]:
             canvas.create_text(width / 2, height / 2, fill="#bbbbbb",
-                               text="Empty - add a button, bar, stick or label below.")
+                               text="Empty - click here, or Add, to put a button, bar, stick or label in.")
+
+    def _tools_spot(self, box, unit, ox, oy, width, height):
+        """Where Copy and Remove go for the selected element's box: next to it
+        where they cover no other element, else just outside the overlay, else
+        above (or below) it - always inside the canvas."""
+        tw, th = self.element_tools.winfo_reqwidth(), self.element_tools.winfo_reqheight()
+        gap = self._px(4)
+        x0, y0, x1, y1 = box
+        others = [(ox + e["x"] * unit, oy + e["y"] * unit, ox + (e["x"] + e["w"]) * unit, oy + (e["y"] + e["h"]) * unit)
+                  for e in self.current["elements"] if e["id"] != self.selected]
+
+        def fits(x, y):
+            return 0 <= x and x + tw <= width and 0 <= y and y + th <= height
+
+        def clear(x, y):
+            return not any(x < b[2] and b[0] < x + tw and y < b[3] and b[1] < y + th for b in others)
+
+        def clamp_x(x):
+            return max(2, min(x, width - tw - 2))
+
+        near = [(clamp_x(x0), y0 - gap - th), (clamp_x(x0), y1 + gap), (x1 + gap, y0), (x0 - gap - tw, y0)]
+        for x, y in near:
+            if fits(x, y) and clear(x, y):
+                return x, y
+        if others:
+            left, top = min(b[0] for b in others + [box]), min(b[1] for b in others + [box])
+            right, bottom = max(b[2] for b in others + [box]), max(b[3] for b in others + [box])
+            outside = [(clamp_x(x0), top - gap - th), (clamp_x(x0), bottom + gap), (right + gap, y0), (left - gap - tw, y0)]
+            for x, y in outside:
+                if fits(x, y):
+                    return x, y
+        x, y = near[0]
+        return x, (y if y >= 0 else y1 + gap)
 
     def render(self, unit):
         """(picture, left, top): the overlay as exports draw it, at this unit,
         and where its top left element's corner is from the origin."""
-        overlay = self.current
+        overlay = self._themed()
         if not overlay["elements"]:
             return None
         box_layout = key_overlay.layout(overlay)
         left, top, _w, _h = input_overlays.bounds(overlay)
         settings = {"opacity": self._opacity()}
-        picture = key_overlay.draw(box_layout, pressed_state() if self.pressed_var.get() else IDLE, settings, unit,
-                                   key_overlay.Images(overlay))
+        picture = key_overlay.draw(box_layout, IDLE, settings, unit, key_overlay.Images(overlay))
         pad = round(unit * overlay["style"]["padding"])
         return picture, round(left * unit) - pad, round(top * unit) - pad
+
+    def _themed(self):
+        return input_overlays.themed(self.current, self.colors())
 
     def _opacity(self):
         try:
@@ -753,6 +877,19 @@ class OverlayEditor(tk.Frame):
         if element:
             self._drag = {"x": event.x, "y": event.y, "resize": resize, "moved": False,
                           "start": (element["x"], element["y"], element["w"], element["h"])}
+        else:
+            self.show_add_menu(event.x, event.y)
+
+    def _right_press(self, event):
+        """A right-click: chooses what's there - or on an empty spot, offers what to add."""
+        self.canvas.focus_set()
+        found, _resize = self._at(event.x, event.y)
+        if found:
+            if found != self.selected:
+                self.select(found)
+        else:
+            self.select(None)
+            self.show_add_menu(event.x, event.y)
 
     def _motion(self, event):
         if not self._drag or not self.element():
@@ -820,10 +957,8 @@ class OverlayEditor(tk.Frame):
                         child.config(state=state)
                 except tk.TclError:
                     pass
-        for button in (self.duplicate_button, self.remove_button):
-            button.config(state=state)
         if not element:
-            self.props_title.config(text="Click an element to change it")
+            self.props_title.config(text="Click an element in the picture to change it")
             for var in self.prop_vars.values():
                 var.set("")
             for label in self.image_labels.values():
@@ -859,7 +994,8 @@ class OverlayEditor(tk.Frame):
             text = (f"{len(overlay['elements'])} element{'s' if len(overlay['elements']) != 1 else ''}"
                     + (f"; keys: {', '.join(keys[:12])}{'...' if len(keys) > 12 else ''}" if keys else "")
                     + ("; uses a controller" if input_overlays.overlay_uses_pad(overlay) else "")
-                    + (" - a preset: changing it makes your own copy." if self.is_preset() else "."))
+                    + (" - the allowed keys, and the mouse or controller: changing it makes your own copy."
+                       if self.is_preset() else "."))
         self.status_label.config(text=text, foreground="#e06060" if error else self._status_color)
 
     def value(self):

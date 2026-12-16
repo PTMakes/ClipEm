@@ -227,21 +227,28 @@ def test_settings_are_cleaned():
     settings = input_capture.normalize_settings({"record": "yes", "keys": ["W", "W", "Nope", 5], "scale": 99,
                                                  "overlay": "user:../../etc/passwd", "position": "middle"})
     assert settings["record"] is False and settings["keys"] == ["W"] and settings["scale"] == 4.0
-    assert settings["overlay"] == "preset:wasd" and settings["position"] == "bottom-left"
+    assert settings["overlay"] == "preset:all" and settings["position"] == "bottom-left"
     assert input_capture.normalize_settings({"overlay": "user:My Pad (2)"})["overlay"] == "user:My Pad (2)"
 
 
 @pytest.mark.parametrize("old, overlay", [
-    ({"layout": "racing"}, "preset:racing"), ({"layout": "controller"}, "preset:controller"),
-    ({"layout": "keys", "keys": input_capture.PRESETS["fps"]}, "preset:fps"),
-    ({"layout": "keys", "keys": ["Q"]}, "preset:wasd"),
+    ({"layout": "racing"}, "preset:all"), ({"layout": "keys", "keys": ["Q"]}, "preset:all"),
+    ({"overlay": "preset:wasd"}, "preset:all"), ({"overlay": "preset:controller"}, "preset:all"),
     ({"layout": "racing", "overlay": "user:Mine"}, "user:Mine"),
 ])
-def test_the_old_layouts_become_their_presets(old, overlay):
-    # Before overlays were .json files, Settings chose a layout.
+def test_the_old_presets_and_layouts_are_all_selected_keys_now(old, overlay):
     settings = input_capture.normalize_settings(old)
     assert settings["overlay"] == overlay
     assert not {"layout", "style", "racing_map"} & set(settings)
+
+
+def test_quick_selections():
+    assert input_capture.QUICK_SELECTIONS["all"][1] == list(input_capture.KEYS)
+    assert len(input_capture.KEYS) <= input_capture.MAX_KEYS  # ALL fits the allow list
+    assert "Tab" in input_capture.QUICK_SELECTIONS["wasd"][1]
+    assert input_capture.normalize_settings(None)["keys"] == input_capture.QUICK_SELECTIONS["wasd"][1]
+    for _label, keys in input_capture.QUICK_SELECTIONS.values():
+        assert input_capture.clean_keys(keys) == keys
 
 
 class Snapshots:

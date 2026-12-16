@@ -44,6 +44,24 @@ class FakeDialogs:
         return self.answers["color"]
 
 
+class FakeTester:
+    def __init__(self):
+        self.running, self.started = False, []
+
+    def start(self, overlay, settings):
+        self.running = True
+        self.started.append((overlay, settings))
+
+    def refresh(self, overlay, settings):
+        pass
+
+    def unavailable(self):
+        return None
+
+    def stop(self, quiet=False):
+        self.running = False
+
+
 @pytest.fixture
 def editor(tmp_path):
     tk = pytest.importorskip("tkinter")
@@ -54,8 +72,8 @@ def editor(tmp_path):
     root.withdraw()
     dialogs = FakeDialogs()
     user_dir = tmp_path / "input-overlays"
-    made = input_overlay_editor.OverlayEditor(root, {"overlay": "preset:racing", "scale": 1.5}, dialogs=dialogs,
-                                              user_dir=str(user_dir))
+    made = input_overlay_editor.OverlayEditor(root, {"overlay": "preset:racing", "scale": 1.5, "keys": ["W", "A"]},
+                                              dialogs=dialogs, user_dir=str(user_dir), tester=FakeTester())
     made.pack()
     made.dialogs_fake, made.user_path = dialogs, user_dir
     root.update()
@@ -67,27 +85,32 @@ def editor(tmp_path):
 
 
 def test_it_opens_on_settings_overlay_and_saves_what_it_shows(editor):
-    assert editor.current_id == "preset:racing" and editor.overlay_var.get() == "Racing (preset)"
-    assert editor.value() == {"overlay": "preset:racing", "position": "bottom-left", "scale": 1.5, "opacity": 0.85}
+    # An old preset (Racing) is All Selected Keys now.
+    assert editor.current_id == "preset:all" and editor.overlay_var.get() == "All Selected Keys (preset)"
+    assert editor.value() == {"overlay": "preset:all", "position": "bottom-left", "scale": 1.5, "opacity": 0.85}
+    editor.new_overlay("blank", "Mine")
+    assert editor.value()["overlay"] == "user:Mine"
     editor.overlay_combo.current(0)
     editor._on_pick()
-    assert editor.value()["overlay"] == "preset:wasd"
+    assert editor.value()["overlay"] == "preset:all"
     editor.scale_var.set("9000")
     with pytest.raises(ValueError, match="Size"):
         editor.value()
 
 
 def test_changing_a_preset_changes_the_users_own_copy(editor):
-    editor.select("accelerate")
+    editor.select("W")
     editor.set_property("label", "GO")
-    assert editor.current_id == "user:Racing (edited)" and editor.selected == "accelerate"
+    assert editor.current_id == "user:All Selected Keys (edited)" and editor.selected == "W"
     assert editor.element()["label"] == "GO"
-    assert input_overlays.load_overlay("preset:racing")["elements"][0]["label"] == "▲"  # the preset as it was
-    assert editor.changed == {"user:Racing (edited)"}
+    assert input_overlays.load_overlay("preset:all", settings={"keys": ["W"], "controller": False})[
+        "elements"][0]["label"] == "W"  # the preset as it was
+    assert editor.changed == {"user:All Selected Keys (edited)"}
+    assert "Presets stay" not in editor.status_label.cget("text")
     assert not editor.user_path.exists()  # nothing written before Save
     editor.save_files()
-    saved = input_overlays.load_overlay("user:Racing (edited)", user_dir=str(editor.user_path))
-    assert saved["elements"][0]["label"] == "GO" and saved["name"] == "Racing (edited)"
+    saved = input_overlays.load_overlay("user:All Selected Keys (edited)", user_dir=str(editor.user_path))
+    assert saved["elements"][0]["label"] == "GO" and saved["name"] == "All Selected Keys (edited)"
 
 
 def test_elements_are_added_copied_moved_sized_and_removed(editor):
@@ -180,7 +203,7 @@ def test_new_from_the_allowed_keys(editor):
 def test_renaming_deleting_and_presets_that_cant_be(editor):
     editor.rename_overlay("Nope")
     editor.delete_overlay(ask=False)
-    assert editor.current_id == "preset:racing" and editor.current["name"] == "Racing"  # presets stay
+    assert editor.current_id == "preset:all" and editor.current["name"] == "All Selected Keys"  # the preset stays
     assert str(editor.rename_button.cget("state")) == "disabled"
     editor.new_overlay("blank", "Old")
     editor.save_files()
@@ -238,14 +261,75 @@ def test_a_drag_moves_and_its_corner_sizes(editor):
     assert editor.selected is None
 
 
-def test_the_picture_is_drawn_as_exports_draw_it(editor):
-    editor.pressed_var.set(True)
+def test_the_picture_is_drawn_in_ui_customizations_colours(editor):
+    colors = {"key": "#ff0000", "pressed": "#00ff00", "text": "#0000ff", "outline": "#ffff00",
+              "background": "#000000"}
+    editor.colors_source = lambda: colors
     editor.redraw()
-    unit = editor._view[0]
-    picture, _left, _top = editor.render(unit)
-    pressed = tuple(int(editor.current["style"]["pressed"][i:i + 2], 16) for i in (1, 3, 5))
+    picture, _left, _top = editor.render(editor._view[0])
     data = picture.tobytes()
-    assert any(tuple(data[i:i + 3]) == pressed for i in range(0, len(data), 4))
+    pixels = {tuple(data[i:i + 3]) for i in range(0, len(data), 4)}
+    assert (255, 0, 0) in pixels and (255, 255, 0) in pixels  # its keys, outlined
+
+
+def test_the_preset_follows_the_allowed_keys(editor):
+    editor.keys_source = lambda: ["W", "A", "Mouse1"]
+    editor.controller_source = lambda: True
+    editor.keys_changed()
+    ids = {e["id"] for e in editor.current["elements"]}
+    assert {"W", "A", "Mouse1", "MouseBody", "Body", "LT"} <= ids
+
+
+def test_an_empty_spot_offers_what_to_add_there(editor, monkeypatch):
+    shown = []
+    monkeypatch.setattr(input_overlay_editor, "popup_menu", lambda menu, x, y: shown.append(menu))
+    editor.new_overlay("blank", "Mine")
+    editor.redraw()
+    unit, ox, oy = editor._view
+    editor.show_add_menu(ox + 2 * unit, oy + unit)
+    assert shown == [editor.add_menu] and editor._add_at == (2.0, 1.0)
+    element = editor.add_element("button", editor._add_at)
+    assert (element["x"], element["y"]) == (2.0, 1.0) and editor.selected == element["id"]
+    # Right-click on an empty spot too; on an element it chooses it.
+    event = type("E", (), {"x": ox + 10 * unit, "y": oy + 10 * unit})()
+    editor._right_press(event)
+    assert len(shown) == 2 and editor.selected is None
+    event.x, event.y = ox + 2.2 * unit, oy + 1.2 * unit
+    editor._right_press(event)
+    assert editor.selected == element["id"] and len(shown) == 2
+
+
+def test_copy_and_remove_show_over_the_chosen_element(editor):
+    editor.select("W")
+    editor.update()
+    assert editor.canvas.find_withtag("tools")
+    editor.select(None)
+    assert not editor.canvas.find_withtag("tools")
+
+
+def test_element_settings_are_closed_until_opened(editor):
+    assert not editor.props.winfo_manager() and not editor.details_open
+    editor.toggle_details()
+    assert editor.props.winfo_manager() == "pack" and editor.details_button.cget("text").startswith("▾")
+    editor.toggle_details()
+    assert not editor.details_open
+
+
+def test_test_it_starts_and_stops_the_on_screen_overlay(editor):
+    editor.toggle_test()
+    started = editor.tester.started
+    assert started and started[0][1]["keys"] == ["W", "A"] and editor.test_button.cget("text") == "Stop Test"
+    editor.toggle_test()
+    assert not editor.tester.running and editor.test_button.cget("text") == "Test It"
+
+
+def test_the_new_menu_isnt_left_holding_no_grab(editor, monkeypatch):
+    # The New menu used to let go of its grab straight away - and then stayed on the screen.
+    calls = []
+    monkeypatch.setattr(editor.new_menu, "tk_popup", lambda x, y: calls.append("popup"))
+    monkeypatch.setattr(editor.new_menu, "grab_release", lambda: calls.append("release"))
+    editor._show_new_menu()
+    assert calls == ["popup"]
 
 
 def test_settings_save_writes_the_overlays_and_the_tray_reads_the_choice(editor, tmp_path, monkeypatch):

@@ -5,22 +5,29 @@ clip_browser/inputs.js in the editor.
 
 Where they are:
 
-- Presets, shipped: tray-widget/overlays/<name>.json - ids "preset:<name>".
-  WASD+, FPS, MOBA, Mouse and Arrows are keyboards; Controller and Racing
-  are just presets too.
+- The one preset, "preset:all" - All Selected Keys: made here, not a file
+  (all_keys_overlay): the allowed keys where they are on a keyboard, and to
+  their right the mouse (if a mouse button is allowed) and the controller
+  (if controllers are recorded). The presets before it (WASD+, FPS,
+  Controller...) are this one now.
 - The user's own: App/Shared/input-overlays/<name>.json - ids "user:<name>"
   (kept by updates, as Settings are).
+
+Colors: what a file's style says is only kept - every overlay is drawn in
+Settings > UI Customization's input overlay colors (themed(): the theme's,
+ui_colors.overlay_style()), and an element's own "colors" on top.
 
 A file (FORMAT, VERSION):
 
     {"format": "clipem-input-overlay", "version": 1, "name": "Racing",
      "style": {"background": "#000000", "background_opacity": 0.55,
                "key": "#2b2b33", "pressed": "#2080ec", "text": "#ffffff",
-               "radius": 0.15, "padding": 0.3},
+               "radius": 0.15, "padding": 0.3,
+               "outline": "#f4f4f6", "outline_width": 0.05},
      "elements": [
        {"id": "accelerate", "kind": "bar", "inputs": ["Up", "W", "pad:RT"],
         "label": "▲", "x": 1, "y": 0, "w": 0.88, "h": 1.23,
-        "direction": "up", "shape": "rounded",
+        "direction": "up", "shape": "rounded", "corners": [0.5, 0.1, 0.1, 0.1],
         "image": "pedal.png", "pressed_image": null,
         "colors": {"pressed": "#20c060"}}],
      "images": {"pedal.png": "data:image/png;base64,..."}}
@@ -37,6 +44,14 @@ Element kinds:
   stick  - a controller stick: its dot moves with `axes` (["LX", "LY"] or
            ["RX", "RY"]); lit while its inputs are (its click, "pad:LS")
   label  - text or a picture that never lights
+  panel  - a filled, outlined shape that never lights (a mouse's body, a
+           controller's): drawn in the key colour
+
+Shapes: "rounded" (style's radius - or "corners", each corner's own radius
+in units: top left, top right, bottom right, bottom left), "rect", "circle",
+or "gamepad" (a controller's outline: GAMEPAD_PARTS). With an
+outline_width, each is drawn in the outline colour and again that much
+smaller in its own.
 
 Inputs: a key's ID (input_capture.KEYS: "W", "Space", "Mouse1"), or a
 controller's "pad:<button>" (input_capture.PAD_BUTTONS: "pad:A"),
@@ -60,14 +75,20 @@ import input_capture
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SHARED_DIR = os.path.dirname(SCRIPT_DIR)
-PRESETS_DIR = os.path.join(SCRIPT_DIR, "overlays")
 USER_DIR = os.path.join(SHARED_DIR, "input-overlays")
 
 FORMAT = "clipem-input-overlay"
 VERSION = 1
-DEFAULT_ID = "preset:wasd"
-KINDS = ("button", "bar", "stick", "label")
-SHAPES = ("rounded", "rect", "circle")
+DEFAULT_ID = input_capture.ALL_KEYS_OVERLAY
+ALL_KEYS_NAME = "All Selected Keys"
+KINDS = ("button", "bar", "stick", "label", "panel")
+SHAPES = ("rounded", "rect", "circle", "gamepad")
+# The "gamepad" shape: the union of these, in fractions of the element's box -
+# ("rrect", left, top, right, bottom, radius of the height) and ("ellipse",
+# centre x, centre y, x radius, y radius). key_overlay.py and inputs.js draw them.
+GAMEPAD_PARTS = (("rrect", 0.07, 0.0, 0.93, 0.64, 0.22),
+                 ("ellipse", 0.2, 0.6, 0.19, 0.4),
+                 ("ellipse", 0.8, 0.6, 0.19, 0.4))
 DIRECTIONS = ("up", "down", "left", "right")
 STICK_AXES = (("LX", "LY"), ("RX", "RY"))
 IMAGE_KEYS = ("image", "pressed_image", "knob_image")
@@ -84,7 +105,9 @@ MAX_NAME = 48
 MAX_UNITS = 64.0  # how far an element can be from the overlay's top left
 MIN_SIZE = 0.1
 DEFAULT_STYLE = {"background": "#000000", "background_opacity": 0.55, "key": "#2b2b33", "pressed": "#2080ec",
-                 "text": "#ffffff", "radius": 0.15, "padding": 0.3}
+                 "text": "#ffffff", "outline": "#f4f4f6", "radius": 0.15, "padding": 0.3, "outline_width": 0.0}
+STYLE_COLORS = ("background", "key", "pressed", "text", "outline")
+MAX_OUTLINE = 0.3
 GAP = 0.12  # between keys, in units (key_overlay draws a key 1 - GAP wide)
 ID_RE = re.compile(r"^(preset|user):([A-Za-z0-9][A-Za-z0-9 _.()+-]{0,63})$")
 
@@ -200,6 +223,14 @@ def data_url(raw, name):
     return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
+def _corners(value):
+    """Four corner radii in units (top left, top right, bottom right, bottom left), or None."""
+    if not isinstance(value, list) or len(value) != 4:
+        return None
+    radii = [_number(r, None, 0.0, MAX_UNITS) for r in value]
+    return None if None in radii else radii
+
+
 def _element(item, number, taken):
     if not isinstance(item, dict):
         return None
@@ -216,7 +247,7 @@ def _element(item, number, taken):
             inputs.append(name)
     label = item.get("label") if isinstance(item.get("label"), str) else ""
     element = {
-        "id": ident, "kind": kind, "inputs": inputs[:MAX_INPUTS] if kind != "label" else [],
+        "id": ident, "kind": kind, "inputs": inputs[:MAX_INPUTS] if kind not in ("label", "panel") else [],
         "label": label[:MAX_LABEL],
         "x": _number(item.get("x"), 0.0, 0.0, MAX_UNITS), "y": _number(item.get("y"), 0.0, 0.0, MAX_UNITS),
         "w": _number(item.get("w"), 1.0 - GAP, MIN_SIZE, MAX_UNITS),
@@ -226,6 +257,7 @@ def _element(item, number, taken):
         "axes": list(item["axes"]) if isinstance(item.get("axes"), list) and tuple(item["axes"]) in STICK_AXES
         else list(STICK_AXES[0]),
         "font_size": _number(item.get("font_size"), None, 0.1, 4.0),
+        "corners": _corners(item.get("corners")),
         "colors": {},
     }
     for key in IMAGE_KEYS:
@@ -247,12 +279,13 @@ def normalize_overlay(data, name=None):
     if isinstance(data.get("version"), int) and data["version"] > VERSION:
         raise OverlayError("That overlay was made by a newer ClipEm - update ClipEm to use it.")
     style_in = data.get("style") if isinstance(data.get("style"), dict) else {}
-    style = {key: _color(style_in.get(key), DEFAULT_STYLE[key])
-             for key in ("background", "key", "pressed", "text")}
+    style = {key: _color(style_in.get(key), DEFAULT_STYLE[key]) for key in STYLE_COLORS}
     style["background_opacity"] = _number(style_in.get("background_opacity"), DEFAULT_STYLE["background_opacity"],
                                           0.0, 1.0)
     style["radius"] = _number(style_in.get("radius"), DEFAULT_STYLE["radius"], 0.0, 0.5)
     style["padding"] = _number(style_in.get("padding"), DEFAULT_STYLE["padding"], 0.0, 2.0)
+    style["outline_width"] = _number(style_in.get("outline_width"), DEFAULT_STYLE["outline_width"], 0.0,
+                                     MAX_OUTLINE)
     taken = set()
     elements = [e for e in (_element(item, n, taken) for n, item in enumerate(data["elements"][:MAX_ELEMENTS])) if e]
     title = data.get("name") if isinstance(data.get("name"), str) and data["name"].strip() else (name or "Overlay")
@@ -278,7 +311,7 @@ def _file_element(element):
         out["shape"] = element["shape"]
     if element["kind"] == "stick":
         out["axes"] = element["axes"]
-    for key in ("font_size", *IMAGE_KEYS):
+    for key in ("font_size", "corners", *IMAGE_KEYS):
         if element.get(key) is not None:
             out[key] = element[key]
     if element.get("colors"):
@@ -307,12 +340,12 @@ def _stem_of(overlay_id):
     return (match.group(1), match.group(2)) if match else (None, None)
 
 
-def path_of(overlay_id, presets_dir=None, user_dir=None):
+def path_of(overlay_id, user_dir=None):
+    """A user overlay's file (the preset has none)."""
     where, stem = _stem_of(overlay_id)
-    if not where:
+    if where != "user":
         return None
-    folder = (presets_dir or PRESETS_DIR) if where == "preset" else (user_dir or USER_DIR)
-    return os.path.join(folder, f"{stem}.json")
+    return os.path.join(user_dir or USER_DIR, f"{stem}.json")
 
 
 def read_file(path, name=None):
@@ -332,52 +365,56 @@ def read_file(path, name=None):
     return overlay
 
 
-def list_overlays(presets_dir=None, user_dir=None):
-    """[{"id", "name", "preset"}] - the presets in their own order, then the
-    user's by name."""
+def list_overlays(user_dir=None):
+    """[{"id", "name", "preset"}] - the preset, then the user's by name."""
     found = []
-    for where, folder in (("preset", presets_dir or PRESETS_DIR), ("user", user_dir or USER_DIR)):
-        try:
-            names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
-        except OSError:
+    folder = user_dir or USER_DIR
+    try:
+        names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
+    except OSError:
+        names = []
+    for name in names:
+        overlay_id = f"user:{name[:-5]}"
+        if not ID_RE.match(overlay_id):
             continue
-        entries = []
-        for name in names:
-            overlay_id = f"{where}:{name[:-5]}"
-            if not ID_RE.match(overlay_id):
-                continue
-            try:
-                overlay = read_file(os.path.join(folder, name))
-            except OverlayError:
-                continue
-            entries.append({"id": overlay_id, "name": overlay["name"], "preset": where == "preset"})
-        if where == "preset":
-            entries.sort(key=lambda e: (PRESET_ORDER.index(e["id"]) if e["id"] in PRESET_ORDER else 99, e["name"]))
-        else:
-            entries.sort(key=lambda e: e["name"].lower())
-        found += entries
-    return found
+        try:
+            overlay = read_file(os.path.join(folder, name))
+        except OverlayError:
+            continue
+        found.append({"id": overlay_id, "name": overlay["name"], "preset": False})
+    found.sort(key=lambda e: e["name"].lower())
+    return [{"id": DEFAULT_ID, "name": ALL_KEYS_NAME, "preset": True}] + found
 
 
-PRESET_ORDER = ["preset:wasd", "preset:fps", "preset:moba", "preset:mouse", "preset:arrows", "preset:controller",
-                "preset:racing"]
-
-
-def load_overlay(overlay_id, presets_dir=None, user_dir=None):
-    """The overlay with this id - else the default preset (an overlay that's
-    gone or broken still shows something)."""
-    for candidate in (overlay_id, DEFAULT_ID):
-        path = path_of(candidate, presets_dir, user_dir)
-        if path and os.path.isfile(path):
-            try:
-                overlay = read_file(path)
-                overlay["id"] = candidate
-                return overlay
-            except OverlayError:
-                continue
-    overlay = normalize_overlay({"name": "WASD+", "elements": keyboard_elements(input_capture.PRESETS["wasd"])})
+def load_overlay(overlay_id, user_dir=None, settings=None):
+    """The overlay with this id - else the preset (an overlay that's gone or
+    broken still shows something). settings: input_capture's, for the
+    preset's keys and controller (else Settings' saved ones)."""
+    path = path_of(overlay_id, user_dir=user_dir) if str(overlay_id).startswith("user:") else None
+    if path and os.path.isfile(path):
+        try:
+            overlay = read_file(path)
+            overlay["id"] = overlay_id
+            return overlay
+        except OverlayError:
+            pass
+    settings = settings or input_capture.load_settings()
+    overlay = all_keys_overlay(settings["keys"], settings["controller"])
     overlay["id"] = DEFAULT_ID
     return overlay
+
+
+def themed(overlay, colors=None):
+    """The overlay in the input overlay colors ({"key", "pressed", "text",
+    "outline", "background"} - else the chosen theme's,
+    ui_colors.configured_overlay_style())."""
+    if colors is None:
+        import ui_colors
+
+        colors = ui_colors.configured_overlay_style()
+    style = dict(overlay["style"])
+    style.update({key: colors[key] for key in STYLE_COLORS if _color(colors.get(key), None)})
+    return dict(overlay, style=style)
 
 
 def image_bytes(overlay, name):
@@ -484,9 +521,11 @@ for _y, _names, _widths in _ROWS:
         KEY_SPOTS[_name] = (_x, _y, _width)
         _x += _width
 KEY_SPOTS.update({"Up": (12.2, 3, 1), "Left": (11.2, 4, 1), "Down": (12.2, 4, 1), "Right": (13.2, 4, 1)})
-MOUSE_SPOTS = {"Mouse1": (0, 0, 1.3, 1.6), "Mouse3": (1.3, 0, 0.9, 1.6), "Mouse2": (2.2, 0, 1.3, 1.6),
-               "Mouse4": (0, 1.75, 1.3, 0.8), "Mouse5": (2.2, 1.75, 1.3, 0.8)}
+MOUSE_BUTTONS = ("Mouse1", "Mouse2", "Mouse3", "Mouse4", "Mouse5")
 del _x, _y, _names, _widths, _name, _width
+SECTION_GAP = 0.6  # between the keyboard, the mouse and the controller
+# The preset's look (its colours are the theme's - themed()).
+ALL_KEYS_STYLE = {"background_opacity": 0.55, "radius": 0.16, "padding": 0.3, "outline_width": 0.06}
 
 
 def _el(kind, ident, label, x, y, w, h, inputs=(), **extra):
@@ -495,8 +534,8 @@ def _el(kind, ident, label, x, y, w, h, inputs=(), **extra):
 
 
 def keyboard_elements(keys):
-    """Buttons for keys where they are on a keyboard, mouse buttons to their
-    right - trimmed to the keys used."""
+    """Buttons for the keys where they are on a keyboard (QWERTY), trimmed
+    to the keys used - mouse buttons aren't keys here (mouse_elements)."""
     elements = []
     board = [k for k in keys if k in KEY_SPOTS]
     if board:
@@ -505,77 +544,90 @@ def keyboard_elements(keys):
         for key in board:
             x, y, w = KEY_SPOTS[key]
             elements.append(_el("button", key, input_capture.KEYS[key][0], x - left, y - top, w - GAP, 1 - GAP, [key]))
-    mouse = [k for k in keys if k in MOUSE_SPOTS]
-    if mouse:
-        right = max((e["x"] + e["w"] for e in elements), default=-GAP) + GAP + (0.4 if elements else 0)
-        top = min(MOUSE_SPOTS[k][1] for k in mouse)
-        for key in mouse:
-            x, y, w, h = MOUSE_SPOTS[key]
-            elements.append(_el("button", key, input_capture.KEYS[key][0], right + x, y - top, w - GAP, h - GAP, [key]))
     return elements
 
 
 def keyboard_overlay(keys, name="Keyboard"):
-    return normalize_overlay({"name": name, "elements": keyboard_elements(keys)})
+    """The allowed keys' keyboard, and the mouse if a mouse button is one."""
+    return all_keys_overlay(keys, False, name)
 
 
-def controller_elements():
-    s = 1.0 - GAP
+def mouse_elements(keys, left=0.0, top=0.0):
+    """A mouse: its two buttons, the wheel between them, its body and two
+    side buttons (back, forward) - each lit by its button if that's allowed,
+    else just drawn."""
+    allowed = set(keys)
+
+    def button(ident, x, y, w, h, corners):
+        return _el("button", ident, "", left + x, top + y, w, h, [ident] if ident in allowed else [], corners=corners)
+
     return [
-        _el("bar", "LT", "LT", 0, 0, 1.6, 0.7, ["pad:LT"], direction="right"),
-        _el("bar", "RT", "RT", 5.4, 0, 1.6, 0.7, ["pad:RT"], direction="left"),
-        _el("button", "LB", "LB", 0, 0.8, 1.6, 0.6, ["pad:LB"]),
-        _el("button", "RB", "RB", 5.4, 0.8, 1.6, 0.6, ["pad:RB"]),
-        _el("stick", "L", "", 0, 1.6, 2, 2, ["pad:LS"], axes=["LX", "LY"], shape="circle"),
-        _el("stick", "R", "", 4.4, 4.0, 2, 2, ["pad:RS"], axes=["RX", "RY"], shape="circle"),
-        _el("button", "Back", "Back", 2.4, 1.6, 1.0, 0.6, ["pad:Back"]),
-        _el("button", "Start", "Start", 3.5, 1.6, 1.0, 0.6, ["pad:Start"]),
-        _el("button", "DUp", "↑", 2.1, 3.0, s, s, ["pad:DUp"]),
-        _el("button", "DLeft", "←", 1.1, 4.0, s, s, ["pad:DLeft"]),
-        _el("button", "DRight", "→", 3.1, 4.0, s, s, ["pad:DRight"]),
-        _el("button", "DDown", "↓", 2.1, 5.0, s, s, ["pad:DDown"]),
-        _el("button", "Y", "Y", 5.1, 1.5, s, s, ["pad:Y"]),
-        _el("button", "X", "X", 4.1, 2.2, s, s, ["pad:X"]),
-        _el("button", "B", "B", 6.1, 2.2, s, s, ["pad:B"]),
-        _el("button", "A", "A", 5.1, 2.9, s, s, ["pad:A"]),
+        button("Mouse1", 0, 0, 1.34, 1.75, [1.0, 0.12, 0.12, 0.12]),
+        button("Mouse2", 1.46, 0, 1.34, 1.75, [0.12, 1.0, 0.12, 0.12]),
+        _el("panel", "MouseBody", "", left, top + 1.87, 2.8, 2.33, corners=[0.12, 0.12, 1.3, 1.3]),
+        button("Mouse3", 1.1, 0.35, 0.6, 1.05, [0.3] * 4),
+        button("Mouse5", 0.16, 2.12, 0.36, 0.56, [0.12] * 4),
+        button("Mouse4", 0.16, 2.8, 0.36, 0.56, [0.12] * 4),
     ]
 
 
-def racing_elements():
-    s = 1.0 - GAP
+def gamepad_elements(left=0.0, top=0.0):
+    """A controller: its body, triggers (bars), bumpers, sticks, d-pad,
+    face buttons, Back and Start."""
+    def at(kind, ident, label, x, y, w, h, inputs, **extra):
+        return _el(kind, ident, label, left + x, top + y, w, h, inputs, **extra)
+
+    s = 0.6  # a face button or d-pad key
+    pad_x, pad_y = 2.55, 4.1  # the d-pad's centre
+    face_x, face_y = 5.95, 2.7  # the face buttons' centre
     return [
-        _el("bar", "accelerate", "▲", 1, 0, s, s * 1.4, ["Up", "W", "pad:RT", "pad:A"], direction="up"),
-        _el("bar", "left", "◀", 0, 1.5, s, s, ["Left", "A", "pad:LX-"], direction="left"),
-        _el("bar", "brake", "▼", 1, 1.5, s, s, ["Down", "S", "pad:LT", "pad:X"], direction="down"),
-        _el("bar", "right", "▶", 2, 1.5, s, s, ["Right", "D", "pad:LX+"], direction="right"),
+        at("panel", "Body", "", 0, 1.2, 7.6, 4.45, [], shape="gamepad"),
+        at("bar", "LT", "LT", 0.95, 0, 1.45, 0.52, ["pad:LT"], direction="up", corners=[0.22, 0.22, 0.06, 0.06]),
+        at("bar", "RT", "RT", 5.2, 0, 1.45, 0.52, ["pad:RT"], direction="up", corners=[0.22, 0.22, 0.06, 0.06]),
+        at("button", "LB", "LB", 0.75, 0.6, 1.85, 0.52, ["pad:LB"], corners=[0.2, 0.2, 0.05, 0.05]),
+        at("button", "RB", "RB", 5.0, 0.6, 1.85, 0.52, ["pad:RB"], corners=[0.2, 0.2, 0.05, 0.05]),
+        at("stick", "L", "", 0.95, 1.8, 1.55, 1.55, ["pad:LS"], axes=["LX", "LY"], shape="circle"),
+        at("stick", "R", "", 4.4, 3.4, 1.55, 1.55, ["pad:RS"], axes=["RX", "RY"], shape="circle"),
+        at("button", "Back", "", 3.0, 2.2, 0.62, 0.32, ["pad:Back"], corners=[0.16] * 4),
+        at("button", "Start", "", 3.98, 2.2, 0.62, 0.32, ["pad:Start"], corners=[0.16] * 4),
+        at("button", "DUp", "↑", pad_x - s / 2, pad_y - 1.5 * s, s, s, ["pad:DUp"], corners=[0.12] * 4),
+        at("button", "DDown", "↓", pad_x - s / 2, pad_y + 0.5 * s, s, s, ["pad:DDown"], corners=[0.12] * 4),
+        at("button", "DLeft", "←", pad_x - 1.5 * s, pad_y - s / 2, s, s, ["pad:DLeft"], corners=[0.12] * 4),
+        at("button", "DRight", "→", pad_x + 0.5 * s, pad_y - s / 2, s, s, ["pad:DRight"], corners=[0.12] * 4),
+        at("button", "Y", "Y", face_x - s / 2, face_y - 1.55 * s, s, s, ["pad:Y"], shape="circle"),
+        at("button", "A", "A", face_x - s / 2, face_y + 0.55 * s, s, s, ["pad:A"], shape="circle"),
+        at("button", "X", "X", face_x - 1.55 * s, face_y - s / 2, s, s, ["pad:X"], shape="circle"),
+        at("button", "B", "B", face_x + 0.55 * s, face_y - s / 2, s, s, ["pad:B"], shape="circle"),
     ]
 
 
-PRESET_SOURCES = {  # what Dev/tests/test_input_overlays.py checks the shipped presets against
-    "wasd": ("WASD+", lambda: keyboard_elements(input_capture.PRESETS["wasd"])),
-    "fps": ("FPS", lambda: keyboard_elements(input_capture.PRESETS["fps"])),
-    "moba": ("MOBA", lambda: keyboard_elements(input_capture.PRESETS["moba"])),
-    "mouse": ("Mouse", lambda: keyboard_elements(input_capture.PRESETS["mouse"])),
-    "arrows": ("Arrows", lambda: keyboard_elements(input_capture.PRESETS["arrows"])),
-    "controller": ("Controller", controller_elements),
-    "racing": ("Racing", racing_elements),
-}
+def all_keys_elements(keys, controller):
+    """The keyboard of the keys, then to its right the mouse (if a mouse
+    button is allowed) and the controller (if it's recorded)."""
+    elements = keyboard_elements(keys)
+    right = max((e["x"] + e["w"] for e in elements), default=-SECTION_GAP) + SECTION_GAP
+    if any(k in MOUSE_BUTTONS for k in keys):
+        mouse = mouse_elements(keys, right)
+        elements += mouse
+        right = max(e["x"] + e["w"] for e in mouse) + SECTION_GAP
+    if controller:
+        elements += gamepad_elements(right)
+    return elements
 
 
-def preset_overlay(stem):
-    name, elements = PRESET_SOURCES[stem]
-    return normalize_overlay({"name": name, "elements": elements()})
+def all_keys_overlay(keys, controller, name=ALL_KEYS_NAME):
+    return normalize_overlay({"name": name, "style": ALL_KEYS_STYLE, "elements": all_keys_elements(keys, controller)})
 
 
 def new_element(kind, overlay, x=0.0, y=0.0):
     """A new element of kind, with an id the overlay doesn't have yet."""
     taken = {e["id"] for e in overlay["elements"]}
-    base = {"button": "Button", "bar": "Bar", "stick": "Stick", "label": "Label"}[kind]
+    base = {"button": "Button", "bar": "Bar", "stick": "Stick", "label": "Label", "panel": "Shape"}[kind]
     n = 1
     while f"{base}{n}" in taken:
         n += 1
     item = {"id": f"{base}{n}", "kind": kind, "x": x, "y": y,
-            "label": {"button": "", "bar": "", "stick": "", "label": "Text"}[kind],
+            "label": {"button": "", "bar": "", "stick": "", "label": "Text", "panel": ""}[kind],
             "inputs": {"stick": ["pad:LS"]}.get(kind, []),
             "w": 2 if kind == "stick" else 1 - GAP, "h": 2 if kind == "stick" else 1 - GAP}
     return _element(item, 0, set(taken))

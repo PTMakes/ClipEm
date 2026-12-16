@@ -177,8 +177,9 @@ def test_the_form_saves_what_it_shows(tk_root):
     assert value == {"record": input_overlay_form.supported(), "auto_show": True, "controller": True,
                      "keys": ["W", "A"]}
     form.remove_key("A")
-    form.use_preset("mouse")
-    assert form.value()["keys"] == input_capture.PRESETS["mouse"]
+    form.use_selection("moba")
+    assert form.value()["keys"] == [k for k in input_capture.KEYS if k in input_capture.QUICK_SELECTIONS["moba"][1]]
+    assert form.active_selections() == ["moba"]
 
 
 def test_the_overlays_keys_are_allowed_only_once_said_yes_to(tk_root):
@@ -199,8 +200,39 @@ def test_the_overlays_keys_are_allowed_only_once_said_yes_to(tk_root):
     assert form.allow_overlay_keys() and not asked  # nothing left to ask about
 
 
-def test_allowing_keys_stops_at_the_limit(tk_root):
+def test_all_the_keys_fit_the_limit(tk_root):
     form = input_overlay_form.InputOverlayForm(tk_root, {"keys": []})
-    form.allow(list(input_capture.KEYS))
-    assert len(form.keys) == input_capture.MAX_KEYS
+    form.use_selection("all")
+    assert form.keys == list(input_capture.KEYS) and len(form.keys) <= input_capture.MAX_KEYS
 
+
+
+def test_quick_selections_are_ticked_when_all_their_keys_are_and_x_clears_them(tk_root):
+    changed = []
+    form = input_overlay_form.InputOverlayForm(tk_root, {"keys": []}, on_change=lambda: changed.append(1))
+    wasd = input_capture.QUICK_SELECTIONS["wasd"][1]
+    form.allow(wasd)  # chosen key by key, as good as ticking it
+    form.use_selection("moba")
+    assert form.active_selections() == ["wasd", "moba"]  # several at once
+    form.clear_selection("wasd")  # its X: every one of its keys goes, shared ones too
+    assert not set(wasd) & set(form.keys) and form.active_selections() == []
+    assert changed  # the editor's preset hears of it
+
+
+def test_choose_keys_ticks_what_is_allowed_and_closes_when_clicked_away(tk_root):
+    form = input_overlay_form.InputOverlayForm(tk_root, {"keys": ["W"]})
+    form.pack()
+    tk_root.update()
+    form.toggle_chooser()
+    chooser = form.chooser
+    tk_root.update()
+    assert chooser.open and chooser.key_vars["W"].get() and not chooser.key_vars["Q"].get()
+    assert not chooser.quick_vars["all"].get()
+    chooser.key_vars["Q"].set(True)
+    chooser._key_ticked("Q")
+    assert form.keys == ["Q", "W"]
+    chooser.quick_vars["all"].set(True)
+    chooser._quick_ticked("all")
+    assert form.keys == list(input_capture.KEYS) and chooser.quick_vars["wasd"].get()  # ALL has WASD+'s keys
+    chooser._pressed(type("E", (), {"x_root": -500, "y_root": -500})())  # a click outside it
+    assert not chooser.open and form.chooser is None

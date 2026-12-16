@@ -953,6 +953,10 @@ def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch)
          "pad": {"buttons": {}, "axes": {}}}))
     settings = input_capture.normalize_settings({"auto_show": True, "position": "top-left", "opacity": 1})
     monkeypatch.setattr(input_capture, "load_settings", lambda: settings)
+    import input_overlays
+
+    monkeypatch.setattr(input_overlays, "USER_DIR", str(tmp_path / "input-overlays"))
+    input_overlays.save_user_overlay("user:Mine", input_overlays.keyboard_overlay(["W", "Space"], "Mine"))
     tools = page(folder)
     assert tools.wait_for("ed.name === 'Replay-keys.mp4' && !!ed.inputs"), "the clip's inputs didn't load"
     for mode in ("trim", "multi"):
@@ -1007,11 +1011,11 @@ def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch)
     assert tools.js("!$('panel').hidden && $('panel').textContent.includes('Input overlay')")
     # Its first choice is which overlay: the edit's own, kept apart from Settings'.
     assert tools.js("Array.from($('panel').querySelector('select').options).map((o) => o.value)"
-                    ".includes('preset:controller')")
-    tools.js("const o = $('panel').querySelector('select'); o.value = 'preset:controller'; "
+                    ".includes('user:Mine')")
+    tools.js("const o = $('panel').querySelector('select'); o.value = 'user:Mine'; "
              "o.dispatchEvent(new Event('change'))")
-    assert tools.js("ed.inputs_overlay.overlay") == "preset:controller"
-    assert tools.wait_for("currentOverlay() && currentOverlay().id === 'preset:controller'")
+    assert tools.js("ed.inputs_overlay.overlay") == "user:Mine"
+    assert tools.wait_for("currentOverlay() && currentOverlay().id === 'user:Mine'")
     tools.js("const s = $('panel').querySelectorAll('select')[1]; s.value = 'bottom-right'; "
              "s.dispatchEvent(new Event('change'))")
     assert tools.js("ed.inputs_overlay.x > 0.5 && ed.inputs_overlay.y > 0.5")

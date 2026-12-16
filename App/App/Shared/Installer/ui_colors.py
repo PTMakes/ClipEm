@@ -14,16 +14,21 @@ PALETTES = {
                ACCENT="#2080ec", ON_ACCENT="#ffffff", HOVER="#272731", SELECTED="#1b3250", ERROR="#d6455d",
                TRACK="#26262d", TRACK_EDGE="#0c0c10", TICK="#4a4a54",
                WAVE="#6c9bc7", LANE="#24242c", PLAYHEAD="#ff4d6a", PLAYER_BG="#000000",
-               BOOST="#2f9e6e", WARN="#b7791f"),
+               BOOST="#2f9e6e", WARN="#b7791f",
+               OVERLAY_KEY="#1e1e25", OVERLAY_PRESSED="#2080ec", OVERLAY_TEXT="#f4f4f6",
+               OVERLAY_OUTLINE="#f4f4f6", OVERLAY_BACKING="#000000"),
     False: dict(BG="#f4f4f6", PANEL="#ffffff", TEXT="#15151a", MUTED="#6b6b76", LINE="#dedee4",
                 ACCENT="#2080ec", ON_ACCENT="#ffffff", HOVER="#ececf2", SELECTED="#dce9fb", ERROR="#d6455d",
                 TRACK="#dbdbe2", TRACK_EDGE="#b4b4be", TICK="#a4a4b0",
                 WAVE="#4a7aa8", LANE="#ebebf0", PLAYHEAD="#ff4d6a", PLAYER_BG="#000000",
-                BOOST="#2f9e6e", WARN="#b7791f"),
+                BOOST="#2f9e6e", WARN="#b7791f",
+                OVERLAY_KEY="#ffffff", OVERLAY_PRESSED="#2080ec", OVERLAY_TEXT="#15151a",
+                OVERLAY_OUTLINE="#15151a", OVERLAY_BACKING="#ffffff"),
 }
 # The colors Settings > UI Customization offers: (custom_colors key, label,
 # the palette name above, the editor's CSS variables it sets). WAVE and the
-# rest after it are only drawn by the editor.
+# rest after it are only drawn by the editor; the input overlay's are drawn
+# on the video (key_overlay.py and the editor's inputs.js - overlay_style()).
 COLOR_SETTINGS = (
     ("background", "Background", "BG", ("--bg",)),
     ("panel", "Panels and sidebar", "PANEL", ("--panel",)),
@@ -42,7 +47,15 @@ COLOR_SETTINGS = (
     ("player_bg", "Video player background", "PLAYER_BG", ("--player-bg",)),
     ("boost", "Volume boost and meter", "BOOST", ("--boost",)),
     ("warn", "Warnings", "WARN", ("--warn",)),
+    ("overlay_key", "Input overlay keys", "OVERLAY_KEY", ()),
+    ("overlay_pressed", "Input overlay pressed", "OVERLAY_PRESSED", ()),
+    ("overlay_text", "Input overlay text", "OVERLAY_TEXT", ()),
+    ("overlay_outline", "Input overlay outlines", "OVERLAY_OUTLINE", ()),
+    ("overlay_backing", "Input overlay backing", "OVERLAY_BACKING", ()),
 )
+# The input overlay's style keys (input_overlays.py) -> their COLOR_SETTINGS key.
+OVERLAY_COLORS = {"key": "overlay_key", "pressed": "overlay_pressed", "text": "overlay_text",
+                  "outline": "overlay_outline", "background": "overlay_backing"}
 
 
 # Themes that come with ClipEm: id -> (label, dark base, colors by
@@ -55,14 +68,16 @@ THEMES = {
         "line": "#3a2b1e", "accent": "#ff7518", "on_accent": "#1a0e04", "hover": "#2a2018",
         "selected": "#4a2810", "error": "#d43b2a", "track": "#2b2119", "wave": "#a463e0",
         "lane": "#1f1813", "playhead": "#b56cff", "player_bg": "#000000", "boost": "#7cc142",
-        "warn": "#e8a317",
+        "warn": "#e8a317", "overlay_key": "#1d1712", "overlay_pressed": "#ff7518", "overlay_text": "#f6ede2",
+        "overlay_outline": "#f6ede2", "overlay_backing": "#120e0b",
     }),
     "christmas": ("Christmas", True, {
         "background": "#0e1611", "panel": "#152019", "text": "#f6f4ee", "muted": "#9fb2a4",
         "line": "#25382b", "accent": "#c8102e", "on_accent": "#ffffff", "hover": "#1d2b22",
         "selected": "#3d1a20", "error": "#ff5c5c", "track": "#1c2a21", "wave": "#d4af37",
         "lane": "#16221a", "playhead": "#f2d16b", "player_bg": "#000000", "boost": "#2fa463",
-        "warn": "#d4af37",
+        "warn": "#d4af37", "overlay_key": "#152019", "overlay_pressed": "#c8102e", "overlay_text": "#f6f4ee",
+        "overlay_outline": "#f6f4ee", "overlay_backing": "#0e1611",
     }),
 }
 SAVED_PREFIX = "saved:"  # a saved theme's id: SAVED_PREFIX + its name
@@ -180,6 +195,18 @@ def theme_from_config(config):
     differ = {key: value for key, _label, name, _css in COLOR_SETTINGS
               if (value := colors[key]) != palette[name]}
     return dark, ({mode_key(dark): differ} if differ else {})
+
+
+def overlay_style(palette):
+    """The input overlay's colors ({"key", "pressed", "text", "outline",
+    "background"}) from a palette (colors_for()'s names)."""
+    names = {key: name for key, _label, name, _css in COLOR_SETTINGS}
+    return {style: palette[names[key]] for style, key in OVERLAY_COLORS.items()}
+
+
+def configured_overlay_style():
+    """overlay_style() of the chosen theme, with Settings' changes."""
+    return overlay_style(colors_for(*configured_theme()))
 
 
 def configured_theme():

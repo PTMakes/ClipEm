@@ -30,8 +30,21 @@ def _data(keys=None, buttons=None, axes=None, latency=0.0):
     return {"keys": keys or {}, "buttons": buttons or {}, "axes": axes or {}, "latency": latency}
 
 
+WASD = ["W", "A", "S", "D", "Space", "Shift", "Ctrl", "Mouse1", "Mouse2"]
+RACING = [  # bars from keys and a controller - an overlay of the user's own
+    {"id": "accelerate", "kind": "bar", "inputs": ["Up", "W", "pad:RT", "pad:A"], "label": "▲", "x": 1, "y": 0},
+    {"id": "left", "kind": "bar", "inputs": ["Left", "A", "pad:LX-"], "label": "◀", "x": 0, "y": 1,
+     "direction": "left"},
+]
+
+
 def _preset(name):
-    return input_overlays.load_overlay(f"preset:{name}")
+    """The preset with the keys of "wasd", or "controller" (just the
+    controller) - or "racing", bars of the user's own."""
+    if name == "racing":
+        return _overlay(*RACING)
+    settings = {"keys": [] if name == "controller" else WASD, "controller": name == "controller"}
+    return input_overlays.load_overlay("preset:all", settings=settings)
 
 
 def _overlay(*elements, **style):
@@ -160,7 +173,7 @@ def _hex(colour):
     return tuple(int(colour[i:i + 2], 16) for i in (1, 3, 5))
 
 
-@pytest.mark.parametrize("preset", ["wasd", "fps", "moba", "mouse", "arrows", "controller", "racing"])
+@pytest.mark.parametrize("preset", ["wasd", "controller", "racing"])
 def test_a_pressed_element_is_drawn_in_the_pressed_colour(preset):
     overlay = _preset(preset)
     box_layout = key_overlay.layout(overlay)
@@ -408,16 +421,22 @@ def test_inputs_payload_maps_the_presses_onto_the_edited_file(tmp_path, monkeypa
     path = tmp_path / "clip-inputs.json"
     path.write_text('{"version": 1, "latency": 0.25, "keys": {"W": [[-3, -1]], "Nope": [[-2, -1]]},'
                     ' "pad": {"buttons": {}, "axes": {}}}')
+    monkeypatch.setattr(input_capture, "load_settings", lambda: _settings(keys=["W", "A"]))
+    monkeypatch.setattr(input_overlays, "USER_DIR", str(tmp_path / "mine"))
     payload = clip_browser.inputs_payload(str(path), _info(12.0), _settings())
     assert payload["offset"] == 12.25 and payload["keys"] == {"W": [[-3.0, -1.0]]}
     overlay = payload["overlay"]
-    assert overlay["id"] == "preset:wasd" and overlay["images"] == {}
-    assert {b["id"] for b in overlay["layout"]["boxes"]} == set(input_capture.PRESETS["wasd"])
-    assert {"id": "preset:racing", "name": "Racing"} in payload["overlays"]
+    assert overlay["id"] == "preset:all" and overlay["images"] == {}
+    assert {b["id"] for b in overlay["layout"]["boxes"]} == {"W", "A"}  # Settings' allowed keys
+    import ui_colors
+
+    assert overlay["layout"]["style"]["pressed"] == ui_colors.configured_overlay_style()["pressed"]  # the theme's
+    assert payload["overlays"] == [{"id": "preset:all", "name": "All Selected Keys"}]
     # The edit's own overlay, else Settings'.
-    chosen = clip_browser.inputs_payload(str(path), _info(12.0), _settings(overlay="preset:mouse"),
-                                         project={"inputs_overlay": {"shown": True, "overlay": "preset:racing"}})
-    assert chosen["overlay"]["id"] == "preset:racing" and chosen["settings"]["overlay"] == "preset:mouse"
+    input_overlays.save_user_overlay("user:Bars", _overlay(*RACING), str(tmp_path / "mine"))
+    chosen = clip_browser.inputs_payload(str(path), _info(12.0), _settings(),
+                                         project={"inputs_overlay": {"shown": True, "overlay": "user:Bars"}})
+    assert chosen["overlay"]["id"] == "user:Bars" and chosen["settings"]["overlay"] == "preset:all"
     assert clip_browser.inputs_payload(None, _info(), _settings()) is None
 
 
@@ -431,13 +450,39 @@ def test_render_input_overlay_draws_the_edits_overlay(tmp_path, monkeypatch):
         '{"version": 1, "latency": 0, "keys": {"W": [[-3, -1]]}, "pad": {"buttons": {}, "axes": {}}}')
     monkeypatch.setattr(clip_browser, "CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(input_capture, "load_settings", lambda: _settings(auto_show=True))
+    monkeypatch.setattr(input_overlays, "USER_DIR", str(tmp_path / "mine"))
+    input_overlays.save_user_overlay("user:Bars", _overlay(*RACING), str(tmp_path / "mine"))
     drawn = []
     real = key_overlay.render_frames
     monkeypatch.setattr(key_overlay, "render_frames", lambda timeline, overlay, *a, **k: drawn.append(overlay["id"])
                         or real(timeline, overlay, *a, **k))
     editor = clip_browser.Editor.__new__(clip_browser.Editor)
     project = clip_edit.normalize_project({"keep": [[0, 1]], "inputs_overlay": {"shown": True,
-                                                                                 "overlay": "preset:racing"}}, _info())
+                                                                                 "overlay": "user:Bars"}}, _info())
     out = editor.render_input_overlay(str(folder), str(folder / "clip.mp4"), _info(), project)
     shutil.rmtree(out, ignore_errors=True)
-    assert drawn == ["preset:racing"]
+    assert drawn == ["user:Bars"]
+
+
+def test_an_outline_is_drawn_round_each_element_in_the_outline_colour():
+    overlay = _overlay({"kind": "button", "inputs": ["W"], "w": 2, "h": 2}, {"kind": "panel", "x": 3, "w": 2, "h": 2,
+                                                                             "shape": "gamepad"},
+                       outline="#ff0000", outline_width=0.1, background_opacity=0)
+    picture = key_overlay.draw(key_overlay.layout(overlay), IDLE, {"opacity": 1.0}, 40)
+    red = _colour_count(picture, (255, 0, 0))
+    assert red > 200  # both outlined
+    plain = _overlay({"kind": "button", "inputs": ["W"], "w": 2, "h": 2}, outline="#ff0000", background_opacity=0)
+    assert _colour_count(key_overlay.draw(key_overlay.layout(plain), IDLE, {"opacity": 1.0}, 40), (255, 0, 0)) == 0
+
+
+def test_corners_each_have_their_own_radius():
+    overlay = _overlay({"kind": "button", "w": 2, "h": 2, "corners": [1, 0, 0, 0]}, background_opacity=0)
+    picture = key_overlay.draw(key_overlay.layout(overlay), IDLE, {"opacity": 1.0}, 40)
+    pad = round(40 * overlay["style"]["padding"])
+    assert picture.getpixel((pad + 1, pad + 1))[3] == 0  # the rounded top left is see-through
+    assert picture.getpixel((pad + 78, pad + 1))[3] == 255  # the square top right isn't
+
+
+def test_the_gamepad_parts_go_to_the_editor_page():
+    box = key_overlay.layout(_overlay({"kind": "panel", "shape": "gamepad"}))["boxes"][0]
+    assert box["parts"] == [list(p) for p in input_overlays.GAMEPAD_PARTS]

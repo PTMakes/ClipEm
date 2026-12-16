@@ -166,14 +166,48 @@ function mixColour(a, b, amount) {
   return `#${[16, 8, 0].map((s) => part(s).toString(16).padStart(2, "0")).join("")}`;
 }
 
-function shapePath(ctx, x0, y0, x1, y1, shape, radius) {
+// Each corner's radius in pixels (key_overlay.corner_radii).
+function cornerRadii(box, unit, style) {
+  if (box.shape === "rect") return [0, 0, 0, 0];
+  if (box.corners) return box.corners.map((r) => r * unit);
+  return [unit * style.radius, unit * style.radius, unit * style.radius, unit * style.radius];
+}
+
+// The element's shape, inset pixels smaller all round (key_overlay._shape_mask):
+// its outline is the shape in the outline colour, then this in its own.
+function shapePath(ctx, x0, y0, x1, y1, box, radii, inset = 0) {
+  const i = inset;
+  const w = x1 - x0;
+  const h = y1 - y0;
   ctx.beginPath();
-  if (shape === "circle") {
-    ctx.ellipse((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, 0, 0, Math.PI * 2);
+  if (w - 2 * i <= 0 || h - 2 * i <= 0) return;
+  if (box.shape === "circle") {
+    ctx.ellipse((x0 + x1) / 2, (y0 + y1) / 2, w / 2 - i, h / 2 - i, 0, 0, Math.PI * 2);
+  } else if (box.shape === "gamepad" && box.parts) {
+    for (const [kind, ...n] of box.parts) {
+      if (kind === "rrect") {
+        const [a, b, c, d, r] = n;
+        const pw = (c - a) * w - 2 * i;
+        const ph = (d - b) * h - 2 * i;
+        if (pw > 0 && ph > 0) ctx.roundRect(x0 + a * w + i, y0 + b * h + i, pw, ph, Math.max(0, Math.min(r * h - i, pw / 2, ph / 2)));
+      } else {
+        const [cx, cy, rx, ry] = n;
+        if (rx * w - i > 0 && ry * h - i > 0) {
+          ctx.moveTo(x0 + cx * w + rx * w - i, y0 + cy * h);
+          ctx.ellipse(x0 + cx * w, y0 + cy * h, rx * w - i, ry * h - i, 0, 0, Math.PI * 2);
+        }
+      }
+    }
   } else {
-    const r = shape === "rect" ? 0 : Math.max(0, Math.min(radius, (x1 - x0) / 2, (y1 - y0) / 2));
-    ctx.roundRect(x0, y0, x1 - x0, y1 - y0, r);
+    const sw = w - 2 * i;
+    const sh = h - 2 * i;
+    ctx.roundRect(x0 + i, y0 + i, sw, sh, radii.map((r) => Math.max(0, Math.min(r - i, sw / 2, sh / 2))));
   }
+}
+
+function outlinePx(style, unit) {
+  const width = style.outline_width || 0;
+  return width > 0 ? Math.max(1, Math.round(unit * width)) : 0;
 }
 
 function drawArrow(ctx, direction, x0, y0, x1, y1) {
@@ -221,12 +255,13 @@ function drawElement(ctx, overlay, box, state, unit, x0, y0, x1, y1) {
   const style = overlay.layout.style;
   const colours = {};
   for (const key of ["key", "pressed", "text"]) colours[key] = (box.colors && box.colors[key]) || style[key];
-  const radius = unit * style.radius;
+  const radii = cornerRadii(box, unit, style);
   const value = boxLit(box, state);
   const image = overlayPicture(overlay, box.image);
   const pressedImage = overlayPicture(overlay, box.pressed_image);
   const w = x1 - x0;
   const h = y1 - y0;
+  const line = !image && box.kind !== "label" ? outlinePx(style, unit) : 0;
   const paint = (picture, alpha) => {
     ctx.globalAlpha = alpha;
     ctx.drawImage(picture, x0, y0, w, h);
@@ -234,11 +269,19 @@ function drawElement(ctx, overlay, box, state, unit, x0, y0, x1, y1) {
   };
   const shape = (colour) => {
     ctx.fillStyle = colour;
-    shapePath(ctx, x0, y0, x1, y1, box.shape, radius);
+    shapePath(ctx, x0, y0, x1, y1, box, radii, line);
     ctx.fill();
   };
+  if (line) {
+    ctx.fillStyle = style.outline || style.text;
+    shapePath(ctx, x0, y0, x1, y1, box, radii);
+    ctx.fill();
+  }
   if (box.kind === "label") {
     if (image) paint(image, 1);
+  } else if (box.kind === "panel") {
+    if (image) paint(image, 1);
+    else shape(colours.key);
   } else if (box.kind === "button" || box.kind === "stick") {
     if (image) {
       paint(image, 1);
@@ -304,7 +347,7 @@ function drawOverlay(ctx, overlay, state, settings, unit, originX, originY) {
   if (style.background_opacity > 0) {
     off.globalAlpha = style.background_opacity;
     off.fillStyle = style.background;
-    shapePath(off, 0, 0, width, height, "rounded", unit * 0.25);
+    shapePath(off, 0, 0, width, height, { shape: "rounded" }, [unit * 0.25, unit * 0.25, unit * 0.25, unit * 0.25]);
     off.fill();
     off.globalAlpha = 1;
   }

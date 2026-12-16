@@ -468,8 +468,8 @@ def overlay_settings(project, settings=None):
 
 def overlay_page_data(overlay_id):
     """An overlay for the editor's page: its elements as drawn (key_overlay.layout),
-    its images as data: URLs."""
-    overlay = input_overlays.load_overlay(overlay_id)
+    its images as data: URLs - in the theme's input overlay colors."""
+    overlay = input_overlays.themed(input_overlays.load_overlay(overlay_id))
     return {"id": overlay["id"], "name": overlay["name"], "layout": key_overlay.layout(overlay),
             "images": input_overlays.embedded(overlay)["images"]}
 
@@ -948,7 +948,7 @@ class Editor:
         if end <= start:
             return None
         frame = clip_edit.cropped_info(info, project)
-        overlay = input_overlays.load_overlay(settings["overlay"])
+        overlay = input_overlays.themed(input_overlays.load_overlay(settings["overlay"], settings=settings))
         box_layout = key_overlay.layout(overlay)
         chosen = project.get("inputs_overlay") or {}
         place = {"x": chosen["x"], "y": chosen["y"]} if chosen.get("x") is not None else None

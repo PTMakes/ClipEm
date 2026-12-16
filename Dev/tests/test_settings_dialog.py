@@ -591,11 +591,12 @@ def test_the_input_overlay_tab_saves_the_overlay_and_its_files(fake_obs_config, 
         root.update()
         form, editor = _overlay_parts(root)
         form.record_var.set(True)
-        form.use_preset("wasd")
-        editor.overlay_combo.current(next(i for i, e in enumerate(editor.entries) if e["id"] == "preset:racing"))
+        form.use_selection("wasd")
+        editor.overlay_combo.current(next(i for i, e in enumerate(editor.entries) if e["id"] == "preset:all"))
         editor._on_pick()
-        editor.select("accelerate")
-        editor.set_property("label", "GO")  # a preset: the user's own copy is made
+        editor.select("W")
+        editor.set_property("label", "GO")  # the preset: the user's own copy is made
+        editor.set_inputs(["W", "Up"])
         editor.position_var.set("Top right")
         monkeypatch.setattr(settings_dialog, "save_obs_settings", lambda obs, initial: "unchanged")
         _button(root, "Save").invoke()
@@ -605,12 +606,13 @@ def test_the_input_overlay_tab_saves_the_overlay_and_its_files(fake_obs_config, 
     except tk.TclError:
         pass  # Save closed the window
     saved = settings_dialog.load_run_config()["input_overlay"]
-    assert saved["overlay"] == "user:Racing (edited)" and saved["position"] == "top-right" and saved["record"]
-    # Racing shows arrows the WASD list doesn't allow: asked, and allowed only if said yes to.
+    assert saved["overlay"] == "user:All Selected Keys (edited)" and saved["position"] == "top-right"
+    assert saved["record"]
+    # The copy now shows Up, which WASD+ doesn't allow: asked, and allowed only if said yes to.
     assert len(asked) == 1 and "Up" in asked[0]
-    assert ("Up" in saved["keys"]) is allow and saved["keys"][:4] == ["W", "A", "S", "D"]
+    assert ("Up" in saved["keys"]) is allow and {"W", "A", "S", "D"} <= set(saved["keys"])
     overlay = input_overlays.load_overlay(saved["overlay"])
-    assert overlay["elements"][0]["label"] == "GO"
+    assert next(e for e in overlay["elements"] if e["id"] == "W")["label"] == "GO"
 
 
 def test_cancel_writes_no_overlay_files(fake_obs_config, monkeypatch, tmp_path):

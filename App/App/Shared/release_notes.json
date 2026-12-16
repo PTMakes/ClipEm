@@ -5,7 +5,7 @@
     "sections": {
       "New Features": [
         "Input Overlay: record the keys, mouse buttons and controller you press, and show them over your clips in the editor and in exports. It's off until you turn it on in Settings > Input Overlay, and only sees the keys your overlay uses.",
-        "Overlay Editor: start from a preset (WASD+, FPS, MOBA, Mouse, Arrows, Controller, Racing) or build your own, and set its position, size and opacity.",
+        "Overlay Editor: one view shows your chosen keys in a QWERTY layout beside a mouse with side buttons or a controller. Pick keys from a checklist with ALL, WASD+ and MOBA quick selections, build your own overlays, set colors in UI Customization, and use Test It to see it live on screen (nothing is recorded).",
         "Input Overlay's i button shows what it can see right now and checks ClipEm's files against the signed release.",
         "Clip-Saved Window: shown in the corner after each clip without taking focus from your game. You can rename the clip, change its game, Copy, Edit Now or Delete it, and preview it, with sound and fullscreen.",
         "Silence Notifications stops that window until the game closes, for a while, or for good."

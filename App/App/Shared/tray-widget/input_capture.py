@@ -45,7 +45,7 @@ AXIS_MAX_HZ = 60
 DEADZONE = 0.12  # a stick at rest reads a little off-centre
 MARGIN_SECONDS = 2.0  # kept past the replay buffer's length, for the save's own latency
 SETTINGS_CHECK_SECONDS = 2.0
-MAX_KEYS = 64  # the Linux helper's own limit too
+MAX_KEYS = 96  # the Linux helper's own limit too (MAX_ALLOWED) - more than KEYS has
 # The clip ends this long before OBS says it was saved (tray_tracks.EVENT_LATENCY_SECONDS).
 EVENT_LATENCY_SECONDS = 0.4
 SIDECAR_VERSION = 1
@@ -92,24 +92,20 @@ del _n, _letter, _digit, _code
 PAD_BUTTONS = ("A", "B", "X", "Y", "LB", "RB", "Back", "Start", "LS", "RS", "DUp", "DDown", "DLeft", "DRight")
 PAD_AXES = ("LX", "LY", "RX", "RY", "LT", "RT")  # sticks -1..1 (up is +), triggers 0..1
 
-# Settings > Input Overlay's presets: the keys each one allows.
-PRESETS = {
-    "wasd": ["W", "A", "S", "D", "Space", "Shift", "Ctrl", "Mouse1", "Mouse2"],
-    "fps": ["W", "A", "S", "D", "Space", "Shift", "Ctrl", "R", "E", "Q", "F", "G", "1", "2", "3", "4",
-            "Mouse1", "Mouse2", "Mouse3"],
-    "moba": ["Q", "W", "E", "R", "D", "F", "1", "2", "3", "4", "B", "Tab", "Mouse1", "Mouse2"],
-    "mouse": ["Mouse1", "Mouse2", "Mouse3", "Mouse4", "Mouse5"],
-    "arrows": ["Up", "Down", "Left", "Right", "Space"],
-    "racing": ["Up", "Down", "Left", "Right", "W", "A", "S", "D", "Space"],
+# Settings > Input Overlay's Quick Selections: (label, the keys it allows).
+QUICK_SELECTIONS = {
+    "all": ("ALL", list(KEYS)),
+    "wasd": ("WASD+", ["W", "A", "S", "D", "Space", "Shift", "Ctrl", "Tab", "Mouse1", "Mouse2"]),
+    "moba": ("MOBA", ["Q", "W", "E", "R", "D", "F", "1", "2", "3", "4", "B", "Tab", "Mouse1", "Mouse2"]),
 }
+# The one preset overlay: every allowed key, the mouse and the controller (input_overlays.py).
+ALL_KEYS_OVERLAY = "preset:all"
 DEFAULT_SETTINGS = {
-    "record": False, "auto_show": True, "keys": list(PRESETS["wasd"]), "controller": False,
-    # The overlay drawn: an input_overlays.py id - a preset's, or the user's own .json.
-    "overlay": "preset:wasd", "position": "bottom-left", "scale": 1.0, "opacity": 0.85,
+    "record": False, "auto_show": True, "keys": list(QUICK_SELECTIONS["wasd"][1]), "controller": False,
+    # The overlay drawn: an input_overlays.py id - the preset, or the user's own .json.
+    "overlay": ALL_KEYS_OVERLAY, "position": "bottom-left", "scale": 1.0, "opacity": 0.85,
 }
 POSITIONS = ("top-left", "top-right", "bottom-left", "bottom-right")
-# Before overlays were .json files, Settings chose one of three layouts.
-OLD_LAYOUTS = {"controller": "preset:controller", "racing": "preset:racing"}
 OVERLAY_ID_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _.()+-")
 
 
@@ -143,13 +139,10 @@ def normalize_settings(saved):
     if "keys" in saved:
         settings["keys"] = clean_keys(saved["keys"])
     overlay = clean_overlay_id(saved.get("overlay"))
-    if overlay:
+    # The presets before "All Selected Keys" (WASD+, FPS, Controller...) - and
+    # the layouts before those - are all it now.
+    if overlay and overlay.startswith("user:"):
         settings["overlay"] = overlay
-    elif saved.get("layout") in OLD_LAYOUTS:
-        settings["overlay"] = OLD_LAYOUTS[saved["layout"]]
-    elif saved.get("layout") == "keys":  # the keys layout showed the allowed keys: the preset that has them
-        settings["overlay"] = next((f"preset:{name}" for name, keys in PRESETS.items()
-                                    if name != "racing" and keys == settings["keys"]), "preset:wasd")
     if saved.get("position") in POSITIONS:
         settings["position"] = saved["position"]
     for key, low, high in (("scale", 0.25, 4.0), ("opacity", 0.1, 1.0)):

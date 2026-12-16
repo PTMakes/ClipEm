@@ -191,7 +191,7 @@ EXPLANATION = (
     ("Only the allowed keys", "ClipEm asks about the allowed keys (below) and no others: on Windows it checks each one "
      "(WindowsKeys), on Linux the key helper reports only the keys in root's allow list "
      "(/etc/clipem/keys.allow), which the kernel is also told to deliver it alone (EVIOCSMASK). A key that isn't "
-     "allowed can't be seen - it isn't filtered out afterwards, it's never read. At most 64 keys."),
+     "allowed can't be seen - it isn't filtered out afterwards, it's never read. At most 96 keys."),
     ("Memory only", "Presses are kept in memory for as long as the replay buffer, then dropped "
      "(InputRecorder._trim). Nothing is written while you play."),
     ("Saved only with a clip", "When a clip is saved, the presses in it - and only those - go next to it as "
