@@ -55,7 +55,7 @@ class FakeTester:
         self.started.append((overlay, settings))
 
     def refresh(self, overlay, settings):
-        pass
+        self.refreshed = settings
 
     def unavailable(self):
         return None
@@ -326,6 +326,16 @@ def test_test_it_starts_and_stops_the_on_screen_overlay(editor):
     assert started and started[0][1]["keys"] == ["W", "A"] and editor.test_button.cget("text") == "Stop Test"
     editor.toggle_test()
     assert not editor.tester.running and editor.test_button.cget("text") == "Test It"
+
+
+def test_test_it_follows_corner_size_and_opacity(editor):
+    editor.toggle_test()
+    editor.position_var.set("Top right")
+    assert editor.tester.refreshed["position"] == "top-right"
+    editor.scale_var.set("150")  # typed: no Spinbox command
+    assert editor.tester.refreshed["scale"] == 1.5
+    editor.opacity_var.set("40")
+    assert editor.tester.refreshed["opacity"] == 0.4
 
 
 def test_the_new_menu_isnt_left_holding_no_grab(editor, monkeypatch):

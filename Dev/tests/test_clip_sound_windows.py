@@ -86,6 +86,12 @@ def _expect(child, word):
     return line[1:]
 
 
+# Stop or Play that waits for the sound to end takes the rest of a 4 s tone
+# (~3.4 s here); done right it takes milliseconds. 2 s keeps that apart from
+# a slow moment while the other test workers load the VM.
+_AT_ONCE = 2
+
+
 def _audible(speakers, child):
     if not speakers(0.4):
         child.kill()
@@ -109,7 +115,7 @@ def test_stop_silences_a_preview_at_once(tmp_path, speakers):
     time.sleep(0.3)
     try:
         assert speakers(1) == 0, "still playing after Stop"
-        assert float(took) < 0.5, f"Stop took {float(took):.1f} s, holding up the window"
+        assert float(took) < _AT_ONCE, f"Stop took {float(took):.1f} s, holding up the window"
     finally:
         child.kill()
 
@@ -137,7 +143,7 @@ def test_play_again_mid_sound_starts_it_over_and_stop_still_works(tmp_path, spea
     time.sleep(0.3)
     try:
         assert speakers(1) == 0, "still playing after Stop"
-        assert float(took) < 0.5, f"Play took {float(took):.1f} s with a sound already playing"
+        assert float(took) < _AT_ONCE, f"Play took {float(took):.1f} s with a sound already playing"
     finally:
         child.kill()
 

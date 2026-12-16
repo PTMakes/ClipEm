@@ -150,6 +150,9 @@ class OverlayEditor(tk.Frame):
         self.scale_var = tk.StringVar(value=str(round(s["scale"] * 100)))
         self.opacity_var = tk.StringVar(value=str(round(s["opacity"] * 100)))
         self.details_open = False
+        # Test It follows Corner, Size and Opacity as they change, typed or picked.
+        for var in (self.position_var, self.scale_var, self.opacity_var):
+            var.trace_add("write", lambda *_a: self._test_refresh())
         self._build()
         self.show_overlay(self.current_id)
 
@@ -163,8 +166,7 @@ class OverlayEditor(tk.Frame):
         ttk.Combobox(place, textvariable=self.position_var, values=list(POSITION_LABELS.values()), state="readonly",
                      width=12).pack(side="left", padx=(px(4), 0))
         tk.Label(place, text="Size:").pack(side="left", padx=(px(10), 0))
-        tk.Spinbox(place, from_=25, to=400, increment=5, textvariable=self.scale_var, width=4,
-                   command=self._test_refresh).pack(side="left")
+        tk.Spinbox(place, from_=25, to=400, increment=5, textvariable=self.scale_var, width=4).pack(side="left")
         tk.Label(place, text="%  Opacity:").pack(side="left")
         tk.Spinbox(place, from_=10, to=100, increment=5, textvariable=self.opacity_var, width=4,
                    command=self.redraw).pack(side="left")
