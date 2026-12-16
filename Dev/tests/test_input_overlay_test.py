@@ -60,16 +60,19 @@ def test_it_shows_what_is_pressed_as_it_is_and_lets_go_of_everything(root):
                                             on_stop=lambda: stopped.append(1))
     overlay = input_overlays.themed(input_overlays.all_keys_overlay(["W", "A"], False))
     settings = {"keys": ["W", "A"], "controller": False, "position": "bottom-right", "scale": 1.0, "opacity": 1.0}
+    drawn = []
+    real_picture = tester._picture
+    tester._picture = lambda: drawn.append(set(tester.state["keys"])) or real_picture()
     tester.start(overlay, settings)
     assert tester.running and asked == [{"keys": ["W", "A"], "controller": False}]  # only what's allowed
-    first = tester._photo
+    assert drawn == [set()]
     backend.queue.append(("key", "W", True))
     end = time.monotonic() + 1
-    while tester._photo is first and time.monotonic() < end:
+    while len(drawn) < 2 and time.monotonic() < end:
         root.update()
         time.sleep(0.01)
-    assert tester.state["keys"] == {"W"} and tester._photo is not first  # drawn again, lit
-    tester.picture.event_generate("<Button-1>")  # a click on it ends it
+    assert tester.state["keys"] == {"W"} and drawn[-1] == {"W"}  # drawn again, lit
+    tester.stop()  # (a click on it - test_a_click_on_it_ends_it)
     assert not tester.running and backend.closed and stopped == [1]
     assert tester.state == input_overlay_test.idle_state()  # nothing kept
 
@@ -96,3 +99,28 @@ def test_it_says_when_the_linux_key_helper_isnt_running(root):
                  {"keys": ["W"], "controller": False, "position": "top-left", "scale": 1.0, "opacity": 1.0})
     assert "key helper" in tester.unavailable()
     tester.stop()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' layered windows")
+def test_on_windows_its_backing_is_see_through_pixel_by_pixel(root):
+    import ctypes
+
+    tester = input_overlay_test.OverlayTest(root, backends=lambda s: [FakeBackend()])
+    tester.start(input_overlays.themed(input_overlays.all_keys_overlay(["W"], False)),
+                 {"keys": ["W"], "controller": False, "position": "top-left", "scale": 1.0, "opacity": 1.0})
+    root.update()
+    hwnd = int(tester.window.wm_frame(), 16)
+    assert tester._layered, "fell back to the see-through colour"
+    assert ctypes.windll.user32.GetWindowLongW(hwnd, -20) & 0x80000  # WS_EX_LAYERED
+    tester.stop()
+
+
+def test_a_click_on_it_ends_it(root):
+    stopped = []
+    tester = input_overlay_test.OverlayTest(root, backends=lambda s: [FakeBackend()], on_stop=lambda: stopped.append(1),
+                                            system="linux")  # Tk's own click; Windows' is in windows_clicked_in
+    tester.start(input_overlays.all_keys_overlay(["W"], False),
+                 {"keys": ["W"], "controller": False, "position": "top-left", "scale": 1.0, "opacity": 1.0})
+    root.update()
+    tester.picture.event_generate("<Button-1>")
+    assert not tester.running and stopped == [1]

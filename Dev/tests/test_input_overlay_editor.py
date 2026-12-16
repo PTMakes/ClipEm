@@ -14,6 +14,8 @@ import input_capture  # noqa: E402
 import input_overlay_editor  # noqa: E402
 import input_overlays  # noqa: E402
 
+REAL_POPUP_MENU = input_overlay_editor.popup_menu  # the editor fixture fakes it
+
 pytest.importorskip("PIL")
 
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
@@ -63,8 +65,11 @@ class FakeTester:
 
 
 @pytest.fixture
-def editor(tmp_path):
+def editor(tmp_path, monkeypatch):
     tk = pytest.importorskip("tkinter")
+    # A real menu would wait for a click on Windows (tk_popup is modal there).
+    menus = []
+    monkeypatch.setattr(input_overlay_editor, "popup_menu", lambda menu, x, y: menus.append(menu))
     try:
         root = tk.Tk()
     except tk.TclError:
@@ -75,7 +80,7 @@ def editor(tmp_path):
     made = input_overlay_editor.OverlayEditor(root, {"overlay": "preset:racing", "scale": 1.5, "keys": ["W", "A"]},
                                               dialogs=dialogs, user_dir=str(user_dir), tester=FakeTester())
     made.pack()
-    made.dialogs_fake, made.user_path = dialogs, user_dir
+    made.dialogs_fake, made.user_path, made.menus_shown = dialogs, user_dir, menus
     root.update()
     yield made
     try:
@@ -257,8 +262,8 @@ def test_a_drag_moves_and_its_corner_sizes(editor):
     width = moved["w"]
     drag(*corner, corner[0] + unit, corner[1])
     assert editor.element(element["id"])["w"] == pytest.approx(width + 1, abs=0.06)
-    drag(2, 2, 3, 3)  # nothing there: nothing chosen
-    assert editor.selected is None
+    drag(2, 2, 3, 3)  # nothing there: nothing chosen, and what to add offered
+    assert editor.selected is None and editor.menus_shown == [editor.add_menu]
 
 
 def test_the_picture_is_drawn_in_ui_customizations_colours(editor):
@@ -328,6 +333,7 @@ def test_the_new_menu_isnt_left_holding_no_grab(editor, monkeypatch):
     calls = []
     monkeypatch.setattr(editor.new_menu, "tk_popup", lambda x, y: calls.append("popup"))
     monkeypatch.setattr(editor.new_menu, "grab_release", lambda: calls.append("release"))
+    monkeypatch.setattr(input_overlay_editor, "popup_menu", REAL_POPUP_MENU)
     editor._show_new_menu()
     assert calls == ["popup"]
 

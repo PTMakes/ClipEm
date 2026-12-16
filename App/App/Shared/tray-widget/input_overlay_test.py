@@ -18,9 +18,82 @@ import screen_area
 POLL_MS = 16  # ~60 a second: a press shows as it happens
 UNIT = 30  # a key's size at 100%, 96 DPI pixels
 MARGIN = 24
-# Windows draws this colour as see-through (-transparentcolor): the overlay's
-# rounded corners. Elsewhere the window is the overlay's box.
+# If Windows can't take the picture with its own see-through-ness
+# (layered_show), it draws this colour as see-through (-transparentcolor):
+# the overlay's rounded corners. Elsewhere the window is the overlay's box.
 SEE_THROUGH = "#010203"
+
+
+def layered_show(window, image, x, y):
+    """Windows: shows image (RGBA) as the window, each pixel as see-through
+    as it is - the overlay's backing too - at x, y. False if it couldn't."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+        hwnd = int(window.wm_frame(), 16)
+        user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+        user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+        ex_style = user32.GetWindowLongPtrW(hwnd, -20)  # GWL_EXSTYLE
+        if not ex_style & 0x80000:  # WS_EX_LAYERED
+            user32.SetWindowLongPtrW(hwnd, -20, ex_style | 0x80000)
+
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+                        ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD),
+                        ("biCompression", wintypes.DWORD), ("biSizeImage", wintypes.DWORD),
+                        ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG),
+                        ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+
+        class BLENDFUNCTION(ctypes.Structure):
+            _fields_ = [("BlendOp", ctypes.c_ubyte), ("BlendFlags", ctypes.c_ubyte),
+                        ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_ubyte)]
+
+        width, height = image.size
+        pixels = image.convert("RGBa").tobytes("raw", "BGRa")  # premultiplied, as Windows wants
+        header = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+        gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+        gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT,
+                                           ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD]
+        gdi32.CreateCompatibleDC.restype = wintypes.HDC
+        gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        gdi32.SelectObject.restype = wintypes.HGDIOBJ
+        gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+        gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        gdi32.DeleteDC.argtypes = [wintypes.HDC]
+        user32.GetDC.restype = wintypes.HDC
+        user32.GetDC.argtypes = [wintypes.HWND]
+        user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        user32.UpdateLayeredWindow.argtypes = [wintypes.HWND, wintypes.HDC, ctypes.POINTER(wintypes.POINT),
+                                               ctypes.POINTER(wintypes.SIZE), wintypes.HDC,
+                                               ctypes.POINTER(wintypes.POINT), wintypes.COLORREF,
+                                               ctypes.POINTER(BLENDFUNCTION), wintypes.DWORD]
+        screen = user32.GetDC(None)
+        memory = gdi32.CreateCompatibleDC(screen)
+        bits = ctypes.c_void_p()
+        bitmap = gdi32.CreateDIBSection(memory, ctypes.byref(header), 0, ctypes.byref(bits), None, 0)
+        try:
+            if not bitmap or not bits.value:
+                return False
+            ctypes.memmove(bits, pixels, len(pixels))
+            old = gdi32.SelectObject(memory, bitmap)
+            blend = BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER, AC_SRC_ALPHA
+            done = user32.UpdateLayeredWindow(hwnd, screen, ctypes.byref(wintypes.POINT(x, y)),
+                                              ctypes.byref(wintypes.SIZE(width, height)), memory,
+                                              ctypes.byref(wintypes.POINT(0, 0)), 0, ctypes.byref(blend),
+                                              2)  # ULW_ALPHA
+            gdi32.SelectObject(memory, old)
+            return bool(done)
+        finally:
+            if bitmap:
+                gdi32.DeleteObject(bitmap)
+            gdi32.DeleteDC(memory)
+            user32.ReleaseDC(None, screen)
+    except Exception:  # noqa: BLE001 - an older Windows, or no ctypes: the see-through colour then
+        return False
 
 
 def idle_state():
@@ -45,6 +118,24 @@ def apply_changes(state, changes):
             state["axes"][name] = value
             changed = True
     return changed
+
+
+def windows_clicked_in(window, was_down):
+    """Windows, a layered window - which Tk gets no clicks for, as they go
+    through it: (whether the left button went down over it just now,
+    whether it's down)."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    down = bool(user32.GetAsyncKeyState(0x01) & 0x8000)  # VK_LBUTTON
+    if not down or was_down:
+        return False, down
+    point = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(point))
+    left, top = window.winfo_rootx(), window.winfo_rooty()
+    inside = left <= point.x < left + window.winfo_width() and top <= point.y < top + window.winfo_height()
+    return inside, down
 
 
 def corner_spot(area, size, position, margin):
@@ -86,14 +177,14 @@ class OverlayTest:
         window.overrideredirect(True)
         try:
             window.attributes("-topmost", True)
-            if self.system == "win32":
-                window.attributes("-transparentcolor", SEE_THROUGH)
         except tk.TclError:
             pass
+        self._layered = self.system == "win32"  # until Windows says it can't
+        self._mouse_down = True  # a press already held when it starts isn't a click on it
         self.picture = tk.Label(window, borderwidth=0, highlightthickness=0, cursor="hand2",
                                 background=SEE_THROUGH if self.system == "win32" else "#000000")
         self.picture.pack()
-        self.picture.bind("<Button-1>", lambda _e: self.stop())
+        window.bind("<Button-1>", lambda _e: self.stop())  # the window's tag: on the picture too
         self._draw()
         self._tick()
 
@@ -120,14 +211,22 @@ class OverlayTest:
     def _unit(self):
         return max(6, round(self.px(UNIT) * self.settings["scale"]))
 
-    def _image(self):
-        from PIL import Image
-
+    def _picture(self):
+        """The overlay as it's drawn now (RGBA), or None if it has nothing."""
         box_layout = key_overlay.layout(self.overlay)
         if not box_layout["boxes"]:
             return None
-        picture = key_overlay.draw(box_layout, self.state, {"opacity": self.settings["opacity"]}, self._unit(),
-                                   key_overlay.Images(self.overlay))
+        return key_overlay.draw(box_layout, self.state, {"opacity": self.settings["opacity"]}, self._unit(),
+                                key_overlay.Images(self.overlay))
+
+    def _image(self, picture=None):
+        """The picture on a solid colour, for a window that can't be see-through
+        pixel by pixel."""
+        from PIL import Image
+
+        picture = self._picture() if picture is None else picture
+        if picture is None:
+            return None
         backing = Image.new("RGBA", picture.size, SEE_THROUGH if self.system == "win32" else "#000000")
         backing.alpha_composite(picture)
         return backing.convert("RGB")
@@ -137,7 +236,20 @@ class OverlayTest:
             return
         from PIL import ImageTk
 
-        image = self._image()
+        picture = self._picture()
+        if picture is not None and self._layered:
+            area = screen_area.work_area(self.root, self.px)
+            x, y = corner_spot(area, picture.size, self.settings["position"], self.px(MARGIN))
+            self.window.geometry(f"{picture.size[0]}x{picture.size[1]}+{x}+{y}")
+            self.window.update_idletasks()
+            if layered_show(self.window, picture, x, y):
+                return
+            self._layered = False  # the see-through colour from now on
+            try:
+                self.window.attributes("-transparentcolor", SEE_THROUGH)
+            except tk.TclError:
+                pass
+        image = self._image(picture) if picture is not None else None
         if image is None:
             self.picture.config(image="", text="Nothing to show - no keys are allowed.", foreground="#ffffff",
                                 padx=self.px(10), pady=self.px(6))
@@ -162,6 +274,14 @@ class OverlayTest:
                 continue
         if apply_changes(self.state, changes):
             self._draw()
+        if self._layered and self.running:
+            try:
+                clicked, self._mouse_down = windows_clicked_in(self.window, self._mouse_down)
+            except Exception:  # noqa: BLE001 - no ctypes: Stop Test still ends it
+                clicked = False
+            if clicked:
+                self.stop()
+                return
         self._after = self.root.after(POLL_MS, self._tick)
 
     def stop(self, quiet=False):
