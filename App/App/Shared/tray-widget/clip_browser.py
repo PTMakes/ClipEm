@@ -124,6 +124,7 @@ ASSET_ID_RE = re.compile(r"^[0-9a-f]{32}\.[a-z0-9]{2,5}$")
 # Settings says otherwise.
 ASSET_KEEP_DAYS = 30
 EDITOR_SETTINGS_TAB = "Clip Editor"
+OVERLAY_SETTINGS_TAB = "Input Overlay"  # the page's Overlay Editor...
 OPEN_IN = ("last", "trim", "full")
 TRACK_AUDIO_DIR = os.path.join(CACHE_DIR, "track-audio")
 PEAKS_DIR = os.path.join(CACHE_DIR, "peaks")
@@ -487,7 +488,8 @@ def inputs_payload(path, info, settings=None, project=None):
             "keys": data["keys"], "buttons": data["buttons"], "axes": data["axes"],
             "overlay": overlay_page_data(chosen or settings["overlay"]),
             "overlays": [{"id": o["id"], "name": o["name"]} for o in input_overlays.list_overlays()],
-            "settings": {key: settings[key] for key in ("auto_show", "position", "scale", "opacity", "overlay")},
+            "settings": {key: settings.get(key) for key in ("auto_show", "position", "x", "y", "scale", "opacity",
+                                                             "overlay")},
             "unit_of_height": key_overlay.UNIT_OF_HEIGHT, "margin_of_height": key_overlay.MARGIN_OF_HEIGHT}
 
 
@@ -1085,12 +1087,13 @@ def tray_running():
     return pid_alive(pid) and is_tray_widget_process(pid)
 
 
-def open_settings():
-    """Has the tray widget open Settings on the editor's page - only it has
-    what Settings needs to run, on every platform. False if it isn't running."""
+def open_settings(tab=EDITOR_SETTINGS_TAB):
+    """Has the tray widget open Settings on a page (the editor's, or the
+    input overlay's) - only it has what Settings needs to run, on every
+    platform. False if it isn't running."""
     if not tray_running():
         return False
-    write_text_atomic(SETTINGS_REQUEST_PATH, f"tab={EDITOR_SETTINGS_TAB}")
+    write_text_atomic(SETTINGS_REQUEST_PATH, f"tab={tab}")
     return True
 
 
@@ -1885,6 +1888,11 @@ class Handler(BaseHTTPRequestHandler):
                         "open": os.path.basename(wanted) if wanted else None})
         elif route == "api/editors":
             self._json(editors_info())
+        elif route == "api/input-overlays":  # the list and Settings' look again, after Settings changed them
+            settings = input_capture.load_settings()
+            self._json({"overlays": [{"id": o["id"], "name": o["name"]} for o in input_overlays.list_overlays()],
+                        "settings": {key: settings.get(key) for key in ("auto_show", "position", "x", "y", "scale",
+                                                                         "opacity", "overlay")}})
         elif route == "api/input-overlay":  # another overlay, picked in the editor's Input overlay panel
             overlay_id = input_capture.clean_overlay_id(self._query("id"))
             if overlay_id:
@@ -2019,7 +2027,8 @@ class Handler(BaseHTTPRequestHandler):
                                                                       discord_target_mb()),
                                 "custom": clip_edit.custom_options(sized)})
             elif route == "api/settings":
-                if open_settings():
+                tab = OVERLAY_SETTINGS_TAB if body.get("tab") == "overlay" else EDITOR_SETTINGS_TAB
+                if open_settings(tab):
                     self._json({"ok": True})
                 else:
                     self._json({"error": "Settings opens from ClipEm's tray icon, which isn't running."}, 409)

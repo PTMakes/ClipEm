@@ -9,7 +9,9 @@ It must never be a keylogger, so:
 - It's off unless Settings > Input Overlay's "Record" is on, and only runs
   while the replay buffer does. Nothing runs otherwise - no thread, no hook.
 - It can only see the allowed keys: on Windows it asks GetAsyncKeyState
-  about each of them and nothing else (no hook that sees every key); on
+  about each of them and nothing else (no hook that sees every key) - and
+  for the mouse wheel, if it's allowed, Raw Input from mice only
+  (WindowsWheel: it's told about mice, never keyboards); on
   Linux the clipem-keys helper (Dev/input-helper/main.c) only reports the
   keys in the root-owned /etc/clipem/keys.allow - not even ClipEm can widen
   that without the admin password.
@@ -86,24 +88,46 @@ KEYS.update({
     "Mouse3": ("MMB", (0x04,), (0x112,)),
     "Mouse4": ("M4", (0x05,), (0x113,)),
     "Mouse5": ("M5", (0x06,), (0x114,)),
+    # The wheel has no key code: Windows reads it from mice (WindowsWheel);
+    # on Linux the helper reports a tick as a press of these codes, which no
+    # key has (clipem-keys' CLIPEM_WHEEL_UP / _DOWN). Each tick is a press
+    # WHEEL_PRESS_SECONDS long.
+    "WheelUp": ("Wheel ▲", (), (0x2F0,)),
+    "WheelDown": ("Wheel ▼", (), (0x2F1,)),
+    "PrintScreen": ("PrtSc", (0x2C,), (99,)),
+    "Home": ("Home", (0x24,), (102,)),
+    "End": ("End", (0x23,), (107,)),
+    "PageUp": ("PgUp", (0x21,), (104,)),
+    "PageDown": ("PgDn", (0x22,), (109,)),
 })
+WHEEL_KEYS = ("WheelUp", "WheelDown")
+WHEEL_PRESS_SECONDS = 0.12
+MOUSE_KEYS = ("Mouse1", "Mouse2", "Mouse3", "Mouse4", "Mouse5", *WHEEL_KEYS)
 del _n, _letter, _digit, _code
 
 PAD_BUTTONS = ("A", "B", "X", "Y", "LB", "RB", "Back", "Start", "LS", "RS", "DUp", "DDown", "DLeft", "DRight")
 PAD_AXES = ("LX", "LY", "RX", "RY", "LT", "RT")  # sticks -1..1 (up is +), triggers 0..1
 
 # Settings > Input Overlay's Quick Selections: (label, the keys it allows).
+# CONTROLLER_SELECTION allows no keys: it turns controllers on.
+CONTROLLER_SELECTION = "controller"
 QUICK_SELECTIONS = {
     "all": ("ALL", list(KEYS)),
-    "wasd": ("WASD+", ["W", "A", "S", "D", "Space", "Shift", "Ctrl", "Tab", "Mouse1", "Mouse2"]),
+    "wasd": ("WASD+", ["W", "A", "S", "D", "Space", "Shift", "Ctrl", "Tab"]),
+    "mouse": ("Mouse", list(MOUSE_KEYS)),
     "moba": ("MOBA", ["Q", "W", "E", "R", "D", "F", "1", "2", "3", "4", "B", "Tab", "Mouse1", "Mouse2"]),
+    CONTROLLER_SELECTION: ("Controller", []),
 }
 # The one preset overlay: every allowed key, the mouse and the controller (input_overlays.py).
 ALL_KEYS_OVERLAY = "preset:all"
 DEFAULT_SETTINGS = {
-    "record": False, "auto_show": True, "keys": list(QUICK_SELECTIONS["wasd"][1]), "controller": False,
+    "record": False, "auto_show": True, "keys": QUICK_SELECTIONS["wasd"][1] + ["Mouse1", "Mouse2"],
+    "controller": False,
     # The overlay drawn: an input_overlays.py id - the preset, or the user's own .json.
     "overlay": ALL_KEYS_OVERLAY, "position": "bottom-left", "scale": 1.0, "opacity": 0.85,
+    # Where the overlay's centre is, in fractions of the video (moved by
+    # dragging Test It's overlay): None for the corner, `position`.
+    "x": None, "y": None,
 }
 POSITIONS = ("top-left", "top-right", "bottom-left", "bottom-right")
 OVERLAY_ID_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _.()+-")
@@ -145,6 +169,9 @@ def normalize_settings(saved):
         settings["overlay"] = overlay
     if saved.get("position") in POSITIONS:
         settings["position"] = saved["position"]
+    spot = [saved.get("x"), saved.get("y")]
+    if all(isinstance(v, (int, float)) and not isinstance(v, bool) and v == v for v in spot):
+        settings["x"], settings["y"] = (round(min(1.0, max(0.0, float(v))), 4) for v in spot)
     for key, low, high in (("scale", 0.25, 4.0), ("opacity", 0.1, 1.0)):
         value = saved.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -180,7 +207,7 @@ class WindowsKeys:
 
             user32 = ctypes.windll.user32
         self._user32 = user32
-        self._codes = {key: KEYS[key][1] for key in clean_keys(keys)}
+        self._codes = {key: KEYS[key][1] for key in clean_keys(keys) if KEYS[key][1]}
         self._down = dict.fromkeys(self._codes, False)
 
     def poll(self):
@@ -197,6 +224,120 @@ class WindowsKeys:
 
     def close(self):
         pass
+
+
+def wheel_press(key, age=0.0):
+    """A wheel tick `age` seconds before the poll, as a press that ends then."""
+    return [("key", key, True, age + WHEEL_PRESS_SECONDS), ("key", key, False, age)]
+
+
+class WindowsWheel:
+    """The mouse wheel, from Raw Input: a message-only window asks Windows
+    for mice's input (usage page 1, usage 2 - never keyboards), on a thread
+    of its own; only the wheel's ticks are kept. Nothing hooks the mouse,
+    so it can't slow it down."""
+
+    WM_INPUT, WM_QUIT = 0x00FF, 0x0012
+    RIDEV_INPUTSINK, RIDEV_REMOVE = 0x00000100, 0x00000001
+    RID_INPUT, RIM_TYPEMOUSE, RI_MOUSE_WHEEL = 0x10000003, 0, 0x0400
+
+    def __init__(self, keys, clock=None):
+        self._keys = [key for key in clean_keys(keys) if key in WHEEL_KEYS]
+        self._clock = clock or CLOCK
+        self._queue = collections.deque()  # (when, key)
+        self._thread_id = None
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        self._ready.wait(1.0)
+
+    def _run(self):
+        try:
+            self._loop()
+        except Exception as exc:  # noqa: BLE001 - no wheel then; the keys still work
+            log.warning(f"Input overlay: couldn't read the mouse wheel: {exc!r}")
+        finally:
+            self._ready.set()
+
+    def _loop(self):
+        import ctypes
+        from ctypes import wintypes
+
+        user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+
+        class RAWINPUTDEVICE(ctypes.Structure):
+            _fields_ = [("usUsagePage", wintypes.USHORT), ("usUsage", wintypes.USHORT),
+                        ("dwFlags", wintypes.DWORD), ("hwndTarget", wintypes.HWND)]
+
+        class RAWINPUTHEADER(ctypes.Structure):
+            _fields_ = [("dwType", wintypes.DWORD), ("dwSize", wintypes.DWORD), ("hDevice", wintypes.HANDLE),
+                        ("wParam", wintypes.WPARAM)]
+
+        user32.CreateWindowExW.restype = wintypes.HWND
+        user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                                           ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND,
+                                           wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+        user32.GetRawInputData.argtypes = [wintypes.HANDLE, wintypes.UINT, wintypes.LPVOID,
+                                           ctypes.POINTER(wintypes.UINT), wintypes.UINT]
+        user32.GetRawInputData.restype = wintypes.UINT
+        user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+        user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+        user32.RegisterRawInputDevices.argtypes = [ctypes.POINTER(RAWINPUTDEVICE), wintypes.UINT, wintypes.UINT]
+        self._thread_id = kernel32.GetCurrentThreadId()
+        hwnd = user32.CreateWindowExW(0, "STATIC", "ClipEm wheel", 0, 0, 0, 0, 0, wintypes.HWND(-3), None,
+                                      None, None)  # HWND_MESSAGE: never shown
+        if not hwnd:
+            raise OSError("no message window")
+        device = RAWINPUTDEVICE(1, 2, self.RIDEV_INPUTSINK, hwnd)  # mice only
+        if not user32.RegisterRawInputDevices(ctypes.byref(device), 1, ctypes.sizeof(device)):
+            user32.DestroyWindow(hwnd)
+            raise OSError("RegisterRawInputDevices failed")
+        self._ready.set()
+        header_size = ctypes.sizeof(RAWINPUTHEADER)
+        buffer = (ctypes.c_ubyte * 128)()
+        msg = wintypes.MSG()
+        try:
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == self.WM_INPUT:
+                    size = wintypes.UINT(ctypes.sizeof(buffer))
+                    got = user32.GetRawInputData(msg.lParam, self.RID_INPUT, buffer, ctypes.byref(size),
+                                                 header_size)
+                    if got != 0xFFFFFFFF and got >= header_size + 8:
+                        self._wheel(bytes(buffer[:got]), header_size)
+                user32.DispatchMessageW(ctypes.byref(msg))  # WM_INPUT's clean-up is the window's
+        finally:
+            device = RAWINPUTDEVICE(1, 2, self.RIDEV_REMOVE, None)
+            user32.RegisterRawInputDevices(ctypes.byref(device), 1, ctypes.sizeof(device))
+            user32.DestroyWindow(hwnd)
+
+    def _wheel(self, data, header_size):
+        """One RAWINPUT: a mouse's (RAWMOUSE: usFlags, then usButtonFlags and
+        usButtonData), kept only if the wheel turned."""
+        kind = struct.unpack_from("<I", data, 0)[0]
+        if kind != self.RIM_TYPEMOUSE:
+            return
+        flags, delta = struct.unpack_from("<Hh", data, header_size + 4)
+        if flags & self.RI_MOUSE_WHEEL and delta:
+            key = "WheelUp" if delta > 0 else "WheelDown"
+            if key in self._keys:
+                self._queue.append((self._clock(), key))
+
+    def poll(self):
+        changes = []
+        now = self._clock()
+        while self._queue:
+            when, key = self._queue.popleft()
+            changes += wheel_press(key, max(0.0, now - when))
+        return changes
+
+    def close(self):
+        if self._thread_id is not None:
+            try:
+                import ctypes
+
+                ctypes.windll.user32.PostThreadMessageW(self._thread_id, self.WM_QUIT, 0, 0)
+            except (OSError, AttributeError):
+                pass
 
 
 XINPUT_BUTTONS = {"DUp": 0x0001, "DDown": 0x0002, "DLeft": 0x0004, "DRight": 0x0008, "Start": 0x0010,
@@ -565,6 +706,10 @@ class LinuxKeys:
             key = self._by_code.get(int(parts[1]))
             if key is None:
                 continue  # the helper's list has more than Settings' now
+            if key in WHEEL_KEYS:
+                if parts[0] == "d":  # a tick: "d" then "u" straight away
+                    changes += wheel_press(key, max(0.0, now - came))
+                continue
             held = self._held[key]
             was = bool(held)
             held.add(int(parts[1])) if parts[0] == "d" else held.discard(int(parts[1]))
@@ -584,6 +729,8 @@ def default_backends(settings, system=sys.platform):
     if settings["keys"]:
         if system == "win32":
             backends.append(WindowsKeys(settings["keys"]))
+            if set(settings["keys"]) & set(WHEEL_KEYS):
+                backends.append(WindowsWheel(settings["keys"]))
         elif system.startswith("linux"):
             backends.append(LinuxKeys(settings["keys"]))
     if settings["controller"]:

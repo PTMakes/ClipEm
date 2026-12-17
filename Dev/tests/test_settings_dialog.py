@@ -819,3 +819,36 @@ def test_troubleshooting_opens_the_install_folder_and_uninstalls(fake_obs_config
     _in_settings(monkeypatch, look)
     assert seen["shown"] == {"Open Install Folder": True, "Uninstall ClipEm...": True}
     assert opened == [settings_dialog.ROOT_DIR] and errors == ["not this one"]
+
+
+def test_the_input_overlay_tab_saves_a_dragged_spot_and_clears_the_save_first_bar(fake_obs_config, monkeypatch,
+                                                                                  tmp_path):
+    import tkinter as tk
+
+    import input_overlays
+
+    monkeypatch.setattr(input_overlays, "USER_DIR", str(tmp_path / "input-overlays"))
+    monkeypatch.setattr(settings_dialog.sys, "platform", "win32")  # no Linux key helper to set up
+    monkeypatch.setattr(settings_dialog.popups, "askyesno", lambda title, text, parent=None: True)
+    seen = {}
+
+    def look(root):
+        root.layout["show_tab"]("Input Overlay")
+        root.update()
+        form, editor = _overlay_parts(root)
+        form.use_selection("mouse")
+        seen["bar"] = bool(editor.notice.winfo_manager())
+        editor.set_spot(0.3, 0.7)
+        monkeypatch.setattr(settings_dialog, "save_obs_settings", lambda obs, initial: "unchanged")
+        seen["editor"] = editor
+        _button(root, "Save").invoke()
+        seen["after"] = bool(editor.notice.winfo_manager()) if editor.winfo_exists() else False
+
+    try:
+        _in_settings(monkeypatch, look)
+    except tk.TclError:
+        pass  # Save closed the window
+    saved = settings_dialog.load_run_config()["input_overlay"]
+    assert (saved["x"], saved["y"]) == (0.3, 0.7)
+    assert "WheelUp" in saved["keys"]
+    assert seen["bar"] and not seen.get("after")

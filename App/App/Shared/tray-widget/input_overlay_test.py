@@ -5,10 +5,13 @@ It reads them with the recording's own backends (input_capture.default_backends)
 so it sees what a recording would and nothing more: only the allowed keys -
 on Linux, the ones the key helper's allow list has, which Save updates.
 Nothing is kept: what's held now is only what's drawn next, and none of it
-is logged or written anywhere. A click on the overlay, or Stop Test, ends it.
+is logged or written anywhere. A click on the overlay, or Stop Test, ends it;
+dragging it moves it - and the overlay's spot on clips with it (on_moved:
+its centre, in fractions of the screen, which is what's recorded).
 """
 
 import sys
+import time
 import tkinter as tk
 
 import input_capture
@@ -120,22 +123,47 @@ def apply_changes(state, changes):
     return changed
 
 
-def windows_clicked_in(window, was_down):
-    """Windows, a layered window - which Tk gets no clicks for, as they go
-    through it: (whether the left button went down over it just now,
-    whether it's down)."""
+def taps(changes):
+    """The keys and buttons that went down and up again within changes - a
+    wheel tick, a tap shorter than a poll: they'd never show otherwise."""
+    down, found = set(), set()
+    for change in changes:
+        kind, name, value = change[:3]
+        if kind in ("key", "button"):
+            if value:
+                down.add((kind, name))
+            elif (kind, name) in down:
+                found.add((kind, name))
+    return found
+
+
+def windows_pointer():
+    """Windows: (whether the left button is down, the cursor's x, y)."""
     import ctypes
     from ctypes import wintypes
 
     user32 = ctypes.windll.user32
-    down = bool(user32.GetAsyncKeyState(0x01) & 0x8000)  # VK_LBUTTON
-    if not down or was_down:
-        return False, down
     point = wintypes.POINT()
     user32.GetCursorPos(ctypes.byref(point))
-    left, top = window.winfo_rootx(), window.winfo_rooty()
-    inside = left <= point.x < left + window.winfo_width() and top <= point.y < top + window.winfo_height()
-    return inside, down
+    return bool(user32.GetAsyncKeyState(0x01) & 0x8000), point.x, point.y
+
+
+DRAG_START = 4  # pixels the pointer moves before a press is a drag, not a click
+
+
+def spot_of(screen, size, x, y):
+    """(left, top) of a window of size with its centre at x, y - fractions of
+    the screen (width, height) - kept on it."""
+    width, height = size
+    left = min(max(0, screen[0] * x - width / 2), max(0, screen[0] - width))
+    top = min(max(0, screen[1] * y - height / 2), max(0, screen[1] - height))
+    return round(left), round(top)
+
+
+def centre_of(screen, size, left, top):
+    """The window's centre as fractions of the screen - spot_of's x, y."""
+    return (round(min(1.0, max(0.0, (left + size[0] / 2) / max(1, screen[0]))), 4),
+            round(min(1.0, max(0.0, (top + size[1] / 2) / max(1, screen[1]))), 4))
 
 
 def corner_spot(area, size, position, margin):
@@ -163,6 +191,10 @@ class OverlayTest:
         self.state = idle_state()
         self._after = None
         self._photo = None
+        self.flashes = {}  # (kind, id): until when it's shown lit - see taps()
+        self.on_moved = None  # (x, y) -> None: dragged there (centre_of)
+        self._grab = None  # a press on it: {"cx", "cy", "left", "top", "moved"}
+        self._moved_to = None  # (left, top) while it's dragged
 
     @property
     def running(self):
@@ -184,7 +216,11 @@ class OverlayTest:
         self.picture = tk.Label(window, borderwidth=0, highlightthickness=0, cursor="hand2",
                                 background=SEE_THROUGH if self.system == "win32" else "#000000")
         self.picture.pack()
-        window.bind("<Button-1>", lambda _e: self.stop())  # the window's tag: on the picture too
+        # The window's tag: on the picture too. (A layered window on Windows gets
+        # no clicks: _tick watches the mouse for it.)
+        window.bind("<ButtonPress-1>", lambda e: self.press(e.x_root, e.y_root))
+        window.bind("<B1-Motion>", lambda e: self.drag(e.x_root, e.y_root))
+        window.bind("<ButtonRelease-1>", lambda e: self.release(e.x_root, e.y_root))
         self._draw()
         self._tick()
 
@@ -193,7 +229,8 @@ class OverlayTest:
         or the controller did, read with new backends."""
         if not self.running:
             return
-        if (settings["keys"], settings["controller"]) != (self.settings["keys"], self.settings["controller"]):
+        if (list(settings["keys"]), settings["controller"]) != (list(self.settings["keys"]),
+                                                                 self.settings["controller"]):
             self.start(overlay, settings)
             return
         self.overlay, self.settings = overlay, settings
@@ -208,6 +245,62 @@ class OverlayTest:
                         "The mouse and controller still do.")
         return None
 
+    # --- dragging it ----------------------------------------------------------
+
+    def press(self, x, y):
+        if self.running:
+            self._grab = {"cx": x, "cy": y, "left": self.window.winfo_x(), "top": self.window.winfo_y(),
+                          "moved": False}
+
+    def drag(self, x, y):
+        grab = self._grab
+        if not grab or not self.running:
+            return
+        if not grab["moved"] and abs(x - grab["cx"]) < DRAG_START and abs(y - grab["cy"]) < DRAG_START:
+            return
+        grab["moved"] = True
+        self._moved_to = (grab["left"] + x - grab["cx"], grab["top"] + y - grab["cy"])
+        self._draw()
+
+    def release(self, x, y):
+        """The end of a press: a click stops the test; a drag puts the overlay there."""
+        grab, self._grab = self._grab, None
+        if not grab or not self.running:
+            return
+        if not grab["moved"]:
+            self.stop()
+            return
+        self.drag(x, y)
+        size = (self.window.winfo_width(), self.window.winfo_height())
+        spot = centre_of(self._screen(), size, *self._moved_to)
+        if self.on_moved:
+            self._moved_to = None  # the settings say where now (refresh)
+            self.on_moved(*spot)
+
+    def _screen(self):
+        return self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+
+    def _spot(self, size):
+        """Where the window goes: dragged, else Settings' spot, else its corner."""
+        if self._moved_to is not None:
+            left, top = self._moved_to
+            screen = self._screen()
+            return (round(min(max(0, left), max(0, screen[0] - size[0]))),
+                    round(min(max(0, top), max(0, screen[1] - size[1]))))
+        if self.settings.get("x") is not None and self.settings.get("y") is not None:
+            return spot_of(self._screen(), size, self.settings["x"], self.settings["y"])
+        area = screen_area.work_area(self.root, self.px)
+        return corner_spot(area, size, self.settings["position"], self.px(MARGIN))
+
+    def shown_state(self):
+        """What's held, and what's flashing (taps())."""
+        if not self.flashes:
+            return self.state
+        shown = {"keys": set(self.state["keys"]), "buttons": set(self.state["buttons"]), "axes": self.state["axes"]}
+        for kind, name in self.flashes:
+            shown["keys" if kind == "key" else "buttons"].add(name)
+        return shown
+
     def _unit(self):
         return max(6, round(self.px(UNIT) * self.settings["scale"]))
 
@@ -216,7 +309,7 @@ class OverlayTest:
         box_layout = key_overlay.layout(self.overlay)
         if not box_layout["boxes"]:
             return None
-        return key_overlay.draw(box_layout, self.state, {"opacity": self.settings["opacity"]}, self._unit(),
+        return key_overlay.draw(box_layout, self.shown_state(), {"opacity": self.settings["opacity"]}, self._unit(),
                                 key_overlay.Images(self.overlay))
 
     def _image(self, picture=None):
@@ -238,8 +331,7 @@ class OverlayTest:
 
         picture = self._picture()
         if picture is not None and self._layered:
-            area = screen_area.work_area(self.root, self.px)
-            x, y = corner_spot(area, picture.size, self.settings["position"], self.px(MARGIN))
+            x, y = self._spot(picture.size)
             self.window.geometry(f"{picture.size[0]}x{picture.size[1]}+{x}+{y}")
             self.window.update_idletasks()
             if layered_show(self.window, picture, x, y):
@@ -258,8 +350,7 @@ class OverlayTest:
             self._photo = ImageTk.PhotoImage(image, master=self.picture)
             self.picture.config(image=self._photo, text="", padx=0, pady=0)
             size = image.size
-        area = screen_area.work_area(self.root, self.px)
-        x, y = corner_spot(area, size, self.settings["position"], self.px(MARGIN))
+        x, y = self._spot(size)
         self.window.geometry(f"{size[0]}x{size[1]}+{x}+{y}")
 
     def _tick(self):
@@ -272,17 +363,37 @@ class OverlayTest:
                 changes += backend.poll()
             except Exception:  # noqa: BLE001 - a controller unplugged mid-test: the rest go on
                 continue
-        if apply_changes(self.state, changes):
+        now = time.monotonic()
+        changed = apply_changes(self.state, changes)
+        for tap in taps(changes):
+            self.flashes[tap] = now + input_capture.WHEEL_PRESS_SECONDS
+            changed = True
+        for tap, until in list(self.flashes.items()):
+            if until <= now:
+                del self.flashes[tap]
+                changed = True
+        if changed:
             self._draw()
         if self._layered and self.running:
             try:
-                clicked, self._mouse_down = windows_clicked_in(self.window, self._mouse_down)
+                self._watch_mouse(*windows_pointer())
             except Exception:  # noqa: BLE001 - no ctypes: Stop Test still ends it
-                clicked = False
-            if clicked:
-                self.stop()
+                pass
+            if not self.running:
                 return
         self._after = self.root.after(POLL_MS, self._tick)
+
+    def _watch_mouse(self, down, x, y):
+        """Windows, a layered window: presses on it, from the mouse's state."""
+        was_down, self._mouse_down = self._mouse_down, down
+        if down and not was_down:
+            left, top = self.window.winfo_rootx(), self.window.winfo_rooty()
+            if left <= x < left + self.window.winfo_width() and top <= y < top + self.window.winfo_height():
+                self.press(x, y)
+        elif down and self._grab:
+            self.drag(x, y)
+        elif not down and was_down and self._grab:
+            self.release(x, y)
 
     def stop(self, quiet=False):
         if self._after is not None:
@@ -298,6 +409,8 @@ class OverlayTest:
                 pass
         self.backends = []
         self.state = idle_state()
+        self.flashes = {}
+        self._grab = self._moved_to = None
         was_running = self.window is not None
         if self.window is not None:
             try:

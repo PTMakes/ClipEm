@@ -2296,6 +2296,7 @@ def open_dialog(start_tab=None, highlight=()):
             popups.showerror("Save Failed", f"Couldn't save screen-detection and disk-space settings: {exc}")
             return
         set_up_key_helper(overlay_settings)
+        overlay_editor.mark_saved(overlay_settings["keys"], overlay_settings["controller"])
         # The editor and the tray menu pick the colors up themselves (they
         # poll run_config); this window is rebuilt with them once it closes.
         if appearance != initial_appearance:

@@ -179,7 +179,7 @@ def test_the_form_saves_what_it_shows(tk_root):
     form.remove_key("A")
     form.use_selection("moba")
     assert form.value()["keys"] == [k for k in input_capture.KEYS if k in input_capture.QUICK_SELECTIONS["moba"][1]]
-    assert form.active_selections() == ["moba"]
+    assert form.active_selections() == ["moba", "controller"]  # controllers are on
 
 
 def test_the_overlays_keys_are_allowed_only_once_said_yes_to(tk_root):
@@ -236,3 +236,26 @@ def test_choose_keys_ticks_what_is_allowed_and_closes_when_clicked_away(tk_root)
     assert form.keys == list(input_capture.KEYS) and chooser.quick_vars["wasd"].get()  # ALL has WASD+'s keys
     chooser._pressed(type("E", (), {"x_root": -500, "y_root": -500})())  # a click outside it
     assert not chooser.open and form.chooser is None
+
+
+def test_the_mouse_and_controller_quick_selections(tk_root):
+    changed = []
+    form = input_overlay_form.InputOverlayForm(tk_root, {"keys": ["W"], "controller": False},
+                                               on_change=lambda: changed.append(1))
+    form.use_selection("mouse")
+    assert set(input_capture.MOUSE_KEYS) <= set(form.keys) and "mouse" in form.active_selections()
+    form.clear_selection("mouse")
+    assert form.keys == ["W"]
+    # Controller allows no keys: it's "Controllers too".
+    form.use_selection("controller")
+    assert form.controller_var.get() and form.keys == ["W"] and "controller" in form.active_selections()
+    tk_root.update()
+    form.toggle_chooser()
+    tk_root.update()
+    assert form.chooser.quick_vars["controller"].get()
+    form.chooser.quick_vars["controller"].set(False)
+    form.chooser._quick_ticked("controller")
+    assert not form.controller_var.get() and "controller" not in form.active_selections()
+    assert not form.chooser.quick_vars["controller"].get()
+    form.chooser.close()
+    assert changed  # the editor hears of it (its preset and its Save-first bar)

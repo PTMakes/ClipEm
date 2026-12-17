@@ -486,3 +486,34 @@ def test_corners_each_have_their_own_radius():
 def test_the_gamepad_parts_go_to_the_editor_page():
     box = key_overlay.layout(_overlay({"kind": "panel", "shape": "gamepad"}))["boxes"][0]
     assert box["parts"] == [list(p) for p in input_overlays.GAMEPAD_PARTS]
+
+
+def test_settings_own_spot_places_it_unless_the_edit_has_one():
+    box_layout = key_overlay.layout(input_overlays.all_keys_overlay(["W"], False))
+    moved = _settings(x=0.5, y=0.5, position="top-left")
+    unit, left, top = key_overlay.placement(moved, box_layout, 1000, 1000)
+    width, height = key_overlay.overlay_size(box_layout, unit)
+    assert (left + width / 2, top + height / 2) == pytest.approx((500, 500), abs=1)
+    corner = key_overlay.placement(_settings(position="top-left"), box_layout, 1000, 1000)
+    assert corner[1:] != (left, top)
+    edited = key_overlay.placement(moved, box_layout, 1000, 1000, {"x": 0.0, "y": 0.0})
+    assert edited[1:] == (0, 0)  # the edit's own spot wins
+
+
+def test_face_button_marks_are_drawn_as_shapes():
+    from PIL import Image, ImageDraw
+
+    overlay = input_overlays.all_keys_overlay([], True)
+    boxes = {b["id"]: b for b in key_overlay.layout(overlay)["boxes"]}
+    assert [boxes[i].get("symbol") for i in ("Y", "B", "A", "X")] == ["triangle", "circle", "cross", "square"]
+    assert all(boxes[i]["label"] == "" for i in ("Y", "B", "A", "X"))
+    for symbol in ("triangle", "circle", "cross", "square"):
+        width, points = key_overlay.symbol_points(symbol, 40, 40)
+        assert width >= 1 and all(0 <= x <= 40 and 0 <= y <= 40 for x, y in points)
+        image = Image.new("RGBA", (40, 40))
+        key_overlay._symbol(ImageDraw.Draw(image), symbol, 40, 40, (255, 255, 255, 255))
+        assert image.getbbox(), symbol  # something drawn
+    picture = key_overlay.draw(key_overlay.layout(input_overlays.themed(overlay, None)),
+                               {"keys": set(), "buttons": {"A"}, "axes": {}}, _settings(opacity=1.0), 20,
+                               key_overlay.Images(overlay))
+    assert picture.size[0] > 100

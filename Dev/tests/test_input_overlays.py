@@ -41,13 +41,15 @@ def test_the_preset_is_listed_first_and_isnt_a_file(tmp_path):
 
 
 def test_the_preset_is_the_allowed_keys_on_a_keyboard_then_the_mouse():
-    overlay = input_overlays.load_overlay("preset:all", settings={"keys": WASD, "controller": False})
+    keys = WASD + ["Mouse1", "Mouse2"]
+    overlay = input_overlays.load_overlay("preset:all", settings={"keys": keys, "controller": False})
     boxes = _ids(overlay)
-    assert input_overlays.overlay_keys(overlay) == WASD  # every allowed key, nothing else
+    assert input_overlays.overlay_keys(overlay) == keys  # every allowed key, nothing else
     assert boxes["A"]["y"] == boxes["S"]["y"] == boxes["D"]["y"] > boxes["W"]["y"]
     assert boxes["A"]["x"] < boxes["S"]["x"] < boxes["D"]["x"]
-    keyboard = [e for e in overlay["elements"] if e["id"] in input_capture.KEYS and not e["id"].startswith("Mouse")]
-    mouse = [e for e in overlay["elements"] if e["id"].startswith("Mouse")]
+    mouse_ids = {*input_capture.MOUSE_KEYS, "MouseBody"}
+    keyboard = [e for e in overlay["elements"] if e["id"] in input_capture.KEYS and e["id"] not in mouse_ids]
+    mouse = [e for e in overlay["elements"] if e["id"] in mouse_ids]
     assert min(e["x"] for e in keyboard) == 0  # trimmed to the keys used
     assert min(e["x"] for e in mouse) > max(e["x"] + e["w"] for e in keyboard)  # to its right
     for i, a in enumerate(keyboard):
@@ -58,7 +60,7 @@ def test_the_preset_is_the_allowed_keys_on_a_keyboard_then_the_mouse():
 
 def test_the_mouse_has_both_side_buttons_lit_only_if_allowed():
     boxes = {e["id"]: e for e in input_overlays.mouse_elements(["Mouse1", "Mouse4"])}
-    assert set(boxes) == {"Mouse1", "Mouse2", "Mouse3", "Mouse4", "Mouse5", "MouseBody"}
+    assert set(boxes) == {"Mouse1", "Mouse2", "Mouse3", "Mouse4", "Mouse5", "WheelUp", "WheelDown", "MouseBody"}
     assert boxes["Mouse1"]["inputs"] == ["Mouse1"] and boxes["Mouse4"]["inputs"] == ["Mouse4"]
     assert boxes["Mouse2"]["inputs"] == [] and boxes["Mouse5"]["inputs"] == []  # drawn, never lit
     assert boxes["MouseBody"]["kind"] == "panel"
@@ -246,3 +248,37 @@ def test_new_elements_get_ids_of_their_own():
 def test_inputs_read_well_in_a_list(name, label):
     assert input_overlays.input_label(name) == label
     assert name in input_overlays.all_inputs()
+
+
+def test_the_nav_keys_sit_right_of_the_keyboard_and_dont_overlap():
+    keys = ["Backspace", "F12", "Enter", "PrintScreen", "Home", "End", "PageUp", "PageDown", "Up", "Left", "Down",
+            "Right"]
+    elements = input_overlays.keyboard_elements(keys)
+    for i, a in enumerate(elements):
+        for b in elements[i + 1:]:
+            assert _apart(a, b), (a["id"], b["id"])
+    boxes = {e["id"]: e for e in elements}
+    assert boxes["Home"]["x"] > boxes["Backspace"]["x"] + boxes["Backspace"]["w"]
+    assert boxes["PageUp"]["x"] > boxes["Home"]["x"] and boxes["End"]["y"] > boxes["Home"]["y"]
+
+
+def test_the_mouse_wheel_ticks_sit_around_its_click():
+    boxes = {e["id"]: e for e in input_overlays.mouse_elements(["WheelUp", "WheelDown"])}
+    assert boxes["WheelUp"]["inputs"] == ["WheelUp"] and boxes["WheelDown"]["inputs"] == ["WheelDown"]
+    assert boxes["Mouse3"]["inputs"] == []
+    assert boxes["WheelUp"]["y"] + boxes["WheelUp"]["h"] <= boxes["Mouse3"]["y"]
+    assert boxes["Mouse3"]["y"] + boxes["Mouse3"]["h"] <= boxes["WheelDown"]["y"]
+    assert input_overlays.all_keys_overlay(["WheelUp"], False)["elements"]  # the wheel alone shows the mouse
+
+
+def test_the_controller_looks_like_a_playstation_pad():
+    boxes = {e["id"]: e for e in input_overlays.gamepad_elements()}
+    assert [boxes[i]["label"] for i in ("Y", "B", "A", "X")] == ["△", "○", "✕", "□"]
+    assert [boxes[i]["label"] for i in ("LB", "RB", "LT", "RT")] == ["L1", "R1", "L2", "R2"]
+    assert boxes["Touchpad"]["kind"] == "panel" and boxes["PS"]["kind"] == "panel"
+    left, right = boxes["L"], boxes["R"]
+    assert left["y"] == right["y"] and left["x"] < boxes["PS"]["x"] < right["x"]  # side by side, PS between
+    assert left["y"] > boxes["DDown"]["y"]  # the sticks below the d-pad and face buttons
+    body = boxes["Body"]
+    for element in boxes.values():
+        assert element["x"] + element["w"] <= body["x"] + body["w"] + 0.01

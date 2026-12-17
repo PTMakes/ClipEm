@@ -246,9 +246,76 @@ def test_quick_selections():
     assert input_capture.QUICK_SELECTIONS["all"][1] == list(input_capture.KEYS)
     assert len(input_capture.KEYS) <= input_capture.MAX_KEYS  # ALL fits the allow list
     assert "Tab" in input_capture.QUICK_SELECTIONS["wasd"][1]
-    assert input_capture.normalize_settings(None)["keys"] == input_capture.QUICK_SELECTIONS["wasd"][1]
+    assert not set(input_capture.QUICK_SELECTIONS["wasd"][1]) & set(input_capture.MOUSE_KEYS)  # Mouse has them
+    assert input_capture.QUICK_SELECTIONS["mouse"][1] == list(input_capture.MOUSE_KEYS)
+    assert {"WheelUp", "WheelDown"} <= set(input_capture.QUICK_SELECTIONS["mouse"][1])
+    assert input_capture.QUICK_SELECTIONS[input_capture.CONTROLLER_SELECTION][1] == []  # controllers, no keys
+    assert input_capture.normalize_settings(None)["keys"] == input_capture.QUICK_SELECTIONS["wasd"][1] + [
+        "Mouse1", "Mouse2"]
     for _label, keys in input_capture.QUICK_SELECTIONS.values():
         assert input_capture.clean_keys(keys) == keys
+
+
+def test_the_new_keys_have_their_codes():
+    for key, vk, evdev in (("PrintScreen", 0x2C, 99), ("Home", 0x24, 102), ("End", 0x23, 107),
+                           ("PageUp", 0x21, 104), ("PageDown", 0x22, 109)):
+        assert input_capture.KEYS[key][1:] == ((vk,), (evdev,))
+    # The wheel: no key code on Windows (WindowsWheel), codes no key has for the Linux helper.
+    assert input_capture.KEYS["WheelUp"][1:] == ((), (0x2F0,))
+    assert input_capture.KEYS["WheelDown"][1:] == ((), (0x2F1,))
+    assert "752\n753\n" in input_capture.allow_file_text(["WheelUp", "WheelDown"])
+
+
+def test_windows_keys_never_asks_about_the_wheel():
+    asked = []
+
+    class User32:
+        def GetAsyncKeyState(self, code):
+            asked.append(code)
+            return 0
+
+    keys = input_capture.WindowsKeys(["W", "WheelUp", "WheelDown"], user32=User32())
+    keys.poll()
+    assert asked == [0x57]
+
+
+def test_a_wheel_tick_is_a_short_press():
+    assert input_capture.wheel_press("WheelUp", 0.5) == [
+        ("key", "WheelUp", True, 0.5 + input_capture.WHEEL_PRESS_SECONDS), ("key", "WheelUp", False, 0.5)]
+
+
+def test_windows_wheel_reads_only_the_wheel_from_raw_input():
+    import struct
+
+    wheel = object.__new__(input_capture.WindowsWheel)
+    wheel._keys = ["WheelUp", "WheelDown"]
+    wheel._clock = lambda: 10.0
+    wheel._queue = __import__("collections").deque()
+    header = 24
+
+    def raw(kind, flags, delta):
+        return struct.pack("<IIQQ", kind, 48, 0, 0) + struct.pack("<HHHhIiiI", 0, 0, flags, delta, 0, 0, 0, 0)
+
+    wheel._wheel(raw(0, 0x0400, 120), header)  # up
+    wheel._wheel(raw(0, 0x0400, -240), header)  # down
+    wheel._wheel(raw(0, 0x0001, 0), header)  # a button: not the wheel
+    wheel._wheel(raw(1, 0x0400, 120), header)  # a keyboard's: never
+    assert [key for _when, key in wheel._queue] == ["WheelUp", "WheelDown"]
+    wheel._keys = ["WheelDown"]
+    wheel._wheel(raw(0, 0x0400, 120), header)  # up isn't allowed
+    assert len(wheel._queue) == 2
+    changes = wheel.poll()
+    assert [c[:3] for c in changes] == [("key", "WheelUp", True), ("key", "WheelUp", False),
+                                         ("key", "WheelDown", True), ("key", "WheelDown", False)]
+
+
+def test_windows_backends_read_the_wheel_only_when_its_allowed(monkeypatch):
+    made = []
+    monkeypatch.setattr(input_capture, "WindowsKeys", lambda keys: made.append("keys") or "keys")
+    monkeypatch.setattr(input_capture, "WindowsWheel", lambda keys: made.append("wheel") or "wheel")
+    assert input_capture.default_backends({"keys": ["W"], "controller": False}, system="win32") == ["keys"]
+    assert input_capture.default_backends({"keys": ["W", "WheelDown"], "controller": False},
+                                          system="win32") == ["keys", "wheel"]
 
 
 class Snapshots:
@@ -299,4 +366,43 @@ def test_a_sidecar_is_checked_when_read(tmp_path):
 @pytest.mark.parametrize("key", sorted(input_capture.KEYS))
 def test_every_key_has_a_windows_and_linux_code(key):
     label, windows, linux = input_capture.KEYS[key]
-    assert label and windows and linux
+    assert label and linux and (windows or key in input_capture.WHEEL_KEYS)
+
+
+def test_settings_keep_a_dragged_spot_only_if_its_whole():
+    assert input_capture.normalize_settings({"x": 0.25, "y": 0.75})[("x")] == 0.25
+    settings = input_capture.normalize_settings({"x": 2, "y": -1})
+    assert (settings["x"], settings["y"]) == (1.0, 0.0)  # kept on the video
+    for bad in ({"x": 0.5}, {"x": 0.5, "y": None}, {"x": True, "y": 0.5}, {"x": "0.5", "y": 0.5},
+                {"x": float("nan"), "y": 0.5}):
+        settings = input_capture.normalize_settings(bad)
+        assert (settings["x"], settings["y"]) == (None, None), bad
+
+
+def test_linux_wheel_ticks_are_short_presses(tmp_path):
+    helper = tmp_path / "clipem-keys"
+    helper.write_text("#!/bin/sh\n")
+    helper.chmod(0o755)
+    lines = ["d 752\n", "u 752\n", "d 753\n", "u 753\n", "d 753\n", "u 753\n"]
+    keys = input_capture.LinuxKeys(["WheelUp", "WheelDown"], helper=str(helper),
+                                   popen=lambda *a, **k: FakeHelper(lines))
+    import time
+
+    deadline = time.monotonic() + 2
+    while len(keys._queue) < len(lines) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    changes = keys.poll()
+    assert [c[:3] for c in changes] == [("key", "WheelUp", True), ("key", "WheelUp", False)] + [
+        ("key", "WheelDown", True), ("key", "WheelDown", False)] * 2
+    down, up = changes[0][3], changes[1][3]
+    assert down - up == pytest.approx(input_capture.WHEEL_PRESS_SECONDS)  # a press that long, ending at the tick
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' Raw Input")
+def test_windows_wheel_registers_for_mice_and_stops():
+    wheel = input_capture.WindowsWheel(["WheelUp", "WheelDown"])
+    assert wheel._thread_id is not None and wheel._thread.is_alive()  # its window is listening
+    assert wheel.poll() == []  # nothing turned
+    wheel.close()
+    wheel._thread.join(2)
+    assert not wheel._thread.is_alive()

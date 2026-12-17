@@ -118,9 +118,94 @@ def test_on_windows_its_backing_is_see_through_pixel_by_pixel(root):
 def test_a_click_on_it_ends_it(root):
     stopped = []
     tester = input_overlay_test.OverlayTest(root, backends=lambda s: [FakeBackend()], on_stop=lambda: stopped.append(1),
-                                            system="linux")  # Tk's own click; Windows' is in windows_clicked_in
+                                            system="linux")  # Tk's own click; Windows' is _watch_mouse
     tester.start(input_overlays.all_keys_overlay(["W"], False),
                  {"keys": ["W"], "controller": False, "position": "top-left", "scale": 1.0, "opacity": 1.0})
     root.update()
-    tester.picture.event_generate("<Button-1>")
+    tester.picture.event_generate("<ButtonPress-1>", x=3, y=3)
+    assert tester.running  # a press could be a drag
+    tester.picture.event_generate("<ButtonRelease-1>", x=3, y=3)
     assert not tester.running and stopped == [1]
+
+
+def _tester(root, settings=None, system="linux"):
+    tester = input_overlay_test.OverlayTest(root, backends=lambda s: [FakeBackend()], system=system)
+    tester.start(input_overlays.all_keys_overlay(["W"], False),
+                 settings or {"keys": ["W"], "controller": False, "position": "top-left", "scale": 1.0,
+                              "opacity": 1.0})
+    root.update()
+    return tester
+
+
+def test_spots_are_centres_in_screen_fractions_kept_on_the_screen():
+    assert input_overlay_test.spot_of((1000, 500), (100, 50), 0.5, 0.5) == (450, 225)
+    assert input_overlay_test.spot_of((1000, 500), (100, 50), 0.0, 1.0) == (0, 450)  # kept on it
+    assert input_overlay_test.centre_of((1000, 500), (100, 50), 450, 225) == (0.5, 0.5)
+    assert input_overlay_test.centre_of((1000, 500), (100, 50), -500, 900) == (0.0, 1.0)
+
+
+def test_dragging_it_moves_it_and_says_where(root):
+    tester = _tester(root)
+    moved = []
+    tester.on_moved = lambda x, y: moved.append((x, y))
+    left, top = tester.window.winfo_x(), tester.window.winfo_y()
+    tester.press(left + 5, top + 5)
+    tester.drag(left + 7, top + 6)  # a few pixels: still a click
+    assert tester._moved_to is None
+    tester.drag(left + 205, top + 105)
+    assert tester._moved_to == (left + 200, top + 100)
+    tester.release(left + 205, top + 105)
+    assert tester.running and len(moved) == 1  # a drag doesn't stop it
+    size = (tester.window.winfo_width(), tester.window.winfo_height())
+    assert moved[0] == input_overlay_test.centre_of(tester._screen(), size, left + 200, top + 100)
+    tester.stop()
+
+
+def test_it_goes_to_settings_spot_when_theres_one(root):
+    tester = _tester(root, {"keys": ["W"], "controller": False, "position": "top-left", "x": 0.5, "y": 0.5,
+                            "scale": 1.0, "opacity": 1.0})
+    size = (tester.window.winfo_reqwidth(), tester.window.winfo_reqheight())
+    assert tester._spot(size) == input_overlay_test.spot_of(tester._screen(), size, 0.5, 0.5)
+    tester.stop()
+
+
+def test_windows_presses_on_it_come_from_watching_the_mouse(root):
+    tester = _tester(root)
+    stopped, moved = [], []
+    tester.on_stop, tester.on_moved = lambda: stopped.append(1), lambda x, y: moved.append((x, y))
+    left, top = tester.window.winfo_rootx(), tester.window.winfo_rooty()
+    tester._mouse_down = False
+    tester._watch_mouse(True, left - 50, top - 50)  # down outside it: nothing
+    tester._watch_mouse(False, left - 50, top - 50)
+    assert tester._grab is None and tester.running
+    tester._watch_mouse(True, left + 2, top + 2)
+    tester._watch_mouse(True, left + 100, top + 80)
+    tester._watch_mouse(False, left + 100, top + 80)
+    assert tester.running and len(moved) == 1
+    left, top = tester.window.winfo_rootx(), tester.window.winfo_rooty()
+    root.update()
+    left, top = tester.window.winfo_rootx(), tester.window.winfo_rooty()
+    tester._watch_mouse(True, left + 2, top + 2)
+    tester._watch_mouse(False, left + 2, top + 2)  # a click
+    assert not tester.running and stopped == [1]
+
+
+def test_a_tap_or_wheel_tick_flashes(root):
+    assert input_overlay_test.taps([("key", "WheelUp", True, 0.1), ("key", "WheelUp", False, 0.0),
+                                    ("key", "W", True), ("button", "A", False)]) == {("key", "WheelUp")}
+    backend = FakeBackend()
+    tester = input_overlay_test.OverlayTest(root, backends=lambda s: [backend], system="linux")
+    tester.start(input_overlays.all_keys_overlay(["WheelUp"], False),
+                 {"keys": ["WheelUp"], "controller": False, "position": "top-left", "scale": 1.0, "opacity": 1.0})
+    backend.queue += [("key", "WheelUp", True, 0.1), ("key", "WheelUp", False, 0.0)]
+    end = time.monotonic() + 1
+    while not tester.flashes and time.monotonic() < end:
+        root.update()
+        time.sleep(0.005)
+    assert "WheelUp" in tester.shown_state()["keys"] and not tester.state["keys"]  # lit, not held
+    end = time.monotonic() + 1
+    while tester.flashes and time.monotonic() < end:
+        root.update()
+        time.sleep(0.01)
+    assert not tester.flashes and not tester.shown_state()["keys"]
+    tester.stop()

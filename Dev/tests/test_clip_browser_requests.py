@@ -163,3 +163,33 @@ def test_restarting_obs_from_the_editor_reports_a_failure(server, monkeypatch):
     monkeypatch.setattr(clip_browser.obs_apply, "restart_obs_with_queued_settings", lambda log: "OBS didn't close")
     status, data = _post_json(server, "api/restart-obs", {})
     assert status == 409 and data["error"] == "OBS didn't close"
+
+
+def test_overlay_editor_opens_settings_on_the_input_overlay_page(server, monkeypatch):
+    opened = []
+    monkeypatch.setattr(clip_browser, "open_settings", lambda tab=clip_browser.EDITOR_SETTINGS_TAB:
+                        opened.append(tab) or True)
+    assert _post_json(server, "api/settings", {"tab": "overlay"}) == (200, {"ok": True})
+    assert _post_json(server, "api/settings", {}) == (200, {"ok": True})
+    assert opened == [clip_browser.OVERLAY_SETTINGS_TAB, clip_browser.EDITOR_SETTINGS_TAB]
+
+
+def test_open_settings_asks_the_tray_for_a_page(monkeypatch, tmp_path):
+    request = tmp_path / "settings-request"
+    monkeypatch.setattr(clip_browser, "SETTINGS_REQUEST_PATH", str(request))
+    monkeypatch.setattr(clip_browser, "tray_running", lambda: True)
+    assert clip_browser.open_settings(clip_browser.OVERLAY_SETTINGS_TAB)
+    assert request.read_text() == "tab=Input Overlay"
+    monkeypatch.setattr(clip_browser, "tray_running", lambda: False)
+    assert not clip_browser.open_settings()
+
+
+def test_the_overlays_and_settings_look_can_be_fetched_again(server, monkeypatch):
+    import input_capture
+
+    settings = input_capture.normalize_settings({"x": 0.2, "y": 0.4, "position": "top-right"})
+    monkeypatch.setattr(input_capture, "load_settings", lambda: settings)
+    data = _get_json(server, "api/input-overlays")
+    assert data["overlays"][0]["id"] == "preset:all"
+    assert data["settings"]["x"] == 0.2 and data["settings"]["y"] == 0.4
+    assert data["settings"]["position"] == "top-right"

@@ -156,7 +156,9 @@ def live_status(settings, system=sys.platform):
              ("Controllers", "Recorded" if settings["controller"] else "Not recorded", False)]
     if system == "win32":
         lines.append(("How", "Windows is asked about each allowed key, 125 times a second (GetAsyncKeyState) - "
-                             "no keyboard hook, so no other key ever reaches ClipEm.", False))
+                             "no keyboard hook, so no other key ever reaches ClipEm."
+                      + (" The mouse wheel comes from Windows' Raw Input for mice only - never keyboards."
+                         if set(settings["keys"]) & set(input_capture.WHEEL_KEYS) else ""), False))
     elif system.startswith("linux"):
         import input_helper
 
@@ -202,7 +204,8 @@ EXPLANATION = (
     ("Linux", "The user isn't put in the \"input\" group (that would let every program read every key). A small "
      "helper, clipem-keys, gets read access to keyboards and mice through its own group (clipem-input, set up "
      "with your password), opens them, drops that group for good, and can't be attached to by a debugger. Its "
-     "source is one short C file, built reproducibly - anyone can build it and compare the hash below."),
+     "source is one short C file, built reproducibly - anyone can build it and compare the hash below. The mouse "
+     "wheel, if it's allowed, is the only movement of a mouse it's told about."),
 )
 
 

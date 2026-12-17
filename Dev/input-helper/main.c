@@ -20,6 +20,10 @@
  *     nothing it does afterwards has that access;
  *   - can't be attached to by a debugger (PR_SET_DUMPABLE 0) - that would
  *     reach the devices it has open;
+ *   - the mouse wheel is allowed as two codes no key has, CLIPEM_WHEEL_UP
+ *     and CLIPEM_WHEEL_DOWN: with either, it's also delivered the wheel's
+ *     events (REL_WHEEL, nothing else of a mouse's movement), and reports a
+ *     tick as that code pressed and let go;
  *   - writes only "d <code>" (pressed) and "u <code>" (let go) lines to its
  *     standard output - to ClipEm, which keeps them in memory as long as the
  *     replay buffer - never a time, a device name or anything else; logs
@@ -56,6 +60,9 @@
 #define MAX_DEVICES 64
 #define EXIT_REPLUG 75
 #define EXIT_REFUSED 2
+/* The wheel, as codes no key has (between BTN_TRIGGER_HAPPY40 and KEY_MAX). */
+#define CLIPEM_WHEEL_UP 0x2f0
+#define CLIPEM_WHEEL_DOWN 0x2f1
 
 static unsigned char allowed[KEY_CNT];
 static int allowed_count;
@@ -96,7 +103,12 @@ static int has_bit(const unsigned char *bits, int bit) {
     return bits[bit / 8] & (1 << (bit % 8));
 }
 
-/* An event device with one of the allowed keys, told to send only those. */
+static int wheel_allowed(void) {
+    return allowed[CLIPEM_WHEEL_UP] || allowed[CLIPEM_WHEEL_DOWN];
+}
+
+/* An event device with one of the allowed keys (or a wheel, if it's
+   allowed), told to send only those. */
 static int open_device(int dirfd, const char *name) {
     int fd = openat(dirfd, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return -1;
@@ -105,8 +117,10 @@ static int open_device(int dirfd, const char *name) {
         close(fd);
         return -1;
     }
+    unsigned char rels[(REL_CNT + 7) / 8] = {0};
+    int wheel = wheel_allowed() && ioctl(fd, EVIOCGBIT(EV_REL, sizeof rels), rels) >= 0 && has_bit(rels, REL_WHEEL);
     unsigned char mask[(KEY_CNT + 7) / 8] = {0};
-    int any = 0;
+    int any = wheel;
     for (int code = 0; code < KEY_CNT; code++) {
         if (allowed[code] && has_bit(keys, code)) {
             mask[code / 8] |= 1 << (code % 8);
@@ -117,14 +131,20 @@ static int open_device(int dirfd, const char *name) {
         close(fd);
         return -1;
     }
-    /* Only key events, only the allowed ones (kernels from 4.4; older ones
-       still get the check in main()). */
+    /* Only key events, only the allowed ones - and the wheel's (kernels from
+       4.4; older ones still get the check in main()). */
     unsigned char types[(EV_CNT + 7) / 8] = {0};
     types[EV_KEY / 8] |= 1 << (EV_KEY % 8);
+    if (wheel) types[EV_REL / 8] |= 1 << (EV_REL % 8);
     struct input_mask type_mask = {.type = EV_SYN, .codes_size = sizeof types, .codes_ptr = (unsigned long)types};
     struct input_mask key_mask = {.type = EV_KEY, .codes_size = sizeof mask, .codes_ptr = (unsigned long)mask};
+    unsigned char rel_mask_bits[(REL_CNT + 7) / 8] = {0};
+    rel_mask_bits[REL_WHEEL / 8] |= 1 << (REL_WHEEL % 8);
+    struct input_mask rel_mask = {.type = EV_REL, .codes_size = sizeof rel_mask_bits,
+                                  .codes_ptr = (unsigned long)rel_mask_bits};
     ioctl(fd, EVIOCSMASK, &type_mask);
     ioctl(fd, EVIOCSMASK, &key_mask);
+    if (wheel) ioctl(fd, EVIOCSMASK, &rel_mask);
     return fd;
 }
 
@@ -190,6 +210,11 @@ int main(void) {
             if (got < 0) continue;
             for (size_t n = 0; n < (size_t)got / sizeof events[0]; n++) {
                 const struct input_event *ev = &events[n];
+                if (ev->type == EV_REL && ev->code == REL_WHEEL && ev->value != 0) {
+                    unsigned code = ev->value > 0 ? CLIPEM_WHEEL_UP : CLIPEM_WHEEL_DOWN;
+                    if (allowed[code] && printf("d %u\nu %u\n", code, code) < 0) return 0;
+                    continue;
+                }
                 if (ev->type != EV_KEY || ev->code >= KEY_CNT || !allowed[ev->code]) continue;
                 if (ev->value == 1 || ev->value == 0) {
                     if (printf("%c %u\n", ev->value ? 'd' : 'u', (unsigned)ev->code) < 0) return 0;

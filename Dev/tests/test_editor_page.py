@@ -1019,3 +1019,71 @@ def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch)
     tools.js("const s = $('panel').querySelectorAll('select')[1]; s.value = 'bottom-right'; "
              "s.dispatchEvent(new Event('change'))")
     assert tools.js("ed.inputs_overlay.x > 0.5 && ed.inputs_overlay.y > 0.5")
+
+
+def test_the_input_overlay_drags_on_the_video_and_opens_the_overlay_editor(tmp_path, page, monkeypatch):
+    import input_capture
+
+    folder = tmp_path / "clips"
+    folder.mkdir()
+    _clip(folder, "Replay-drag.mp4", seconds=3, size="640x360")
+    (folder / "Replay-drag-inputs.json").write_text(json.dumps(
+        {"version": 1, "latency": 0, "keys": {"W": [[-2, -1]]}, "pad": {"buttons": {}, "axes": {}}}))
+    settings = input_capture.normalize_settings({"auto_show": True, "position": "top-left", "keys": ["W"]})
+    monkeypatch.setattr(input_capture, "load_settings", lambda: settings)
+    opened = []
+    monkeypatch.setattr(clip_browser, "open_settings", lambda tab=None: opened.append(tab) or True)
+    tools = page(folder)
+    assert tools.wait_for("ed.name === 'Replay-drag.mp4' && !!ed.inputs"), "the clip's inputs didn't load"
+    tools.js("seek(1); drawInputs(1)")
+    centre = """(() => {
+      const r = $('stage').getBoundingClientRect(), f = exportFrame();
+      const p = overlayPlacement(overlaySettings(), f.w, f.h, overlayChoice(), currentOverlay().layout);
+      return [r.left + (f.x + p.left + p.width / 2) * r.width / ed.info.width,
+              r.top + (f.y + p.top + p.height / 2) * r.height / ed.info.height, r.width, r.height];
+    })()"""
+
+    def ready():
+        """Where the overlay's centre is on the screen, once it's drawn - the
+        headless window may leave the video no room (fitStage), so it's given some."""
+        sized = "($('stage').style.width = '640px', $('stage').style.height = '360px', true)"
+        assert tools.wait_for(f"{sized} && !!currentOverlay() && $('stage').getBoundingClientRect().width > 0 && "
+                              f"(!ed.inputsPanel || !!overlayBoxAt(...{centre}.slice(0, 2)))")
+        return tools.js(centre)
+
+    x, y, width, height = ready()
+    drag = """((x, y, dx, dy) => {
+      const o = { pointerId: 7, button: 0, bubbles: true, clientX: x, clientY: y };
+      $('stage').dispatchEvent(new PointerEvent('pointerdown', o));
+      document.dispatchEvent(new PointerEvent('pointermove', { ...o, clientX: x + dx, clientY: y + dy }));
+      document.dispatchEvent(new PointerEvent('pointerup', { ...o, clientX: x + dx, clientY: y + dy }));
+    })"""
+    # Without Edit open a press on it is the video's, not the overlay's.
+    tools.js(f"{drag}({x}, {y}, {width / 4}, {height / 4})")
+    assert tools.js("ed.inputs_overlay") is None
+    tools.js("document.querySelector('.inputs-row .toggle:not(.overlay-toggle)').click()")
+    x, y, width, height = ready()
+    tools.js(f"{drag}({x}, {y}, {width / 4}, {height / 4})")
+    moved = tools.js("ed.inputs_overlay")
+    assert moved["x"] is not None and moved["y"] is not None
+    before = tools.js(centre)
+    assert before[0] > x + width / 8 and before[1] > y + height / 8  # where it was dropped
+    assert tools.js("$('panel').querySelectorAll('select')[1].value") == "moved"
+    tools.js("undo()")  # one undo step
+    assert tools.js("ed.inputs_overlay === null || ed.inputs_overlay.x === null")
+    # Dragged far past the edge, it stays on the video.
+    x, y, width, height = ready()
+    tools.js(f"{drag}({x}, {y}, {-width * 3}, {-height * 3})")
+    spot = tools.js("ed.inputs_overlay")
+    assert 0 < spot["x"] < 0.5 and 0 < spot["y"] < 0.5
+
+    # Overlay Editor... opens Settings on Input Overlay; coming back, Settings' look is fetched again.
+    tools.js("Array.from($('panel').querySelectorAll('button')).find((b) => b.textContent === 'Overlay Editor...')"
+             ".click()")
+    assert tools.wait_for("$('status').textContent.includes('Input Overlay')")
+    assert opened == [clip_browser.OVERLAY_SETTINGS_TAB]
+    settings.update(x=0.25, y=0.75)
+    tools.js("refreshOverlays()")
+    assert tools.wait_for("ed.inputs.settings.x === 0.25 && ed.inputs.settings.y === 0.75")
+    assert tools.js("Array.from($('panel').querySelectorAll('select')[1].options)[0].textContent") == \
+        "As in Settings (its own spot)"

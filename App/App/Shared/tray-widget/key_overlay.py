@@ -28,12 +28,15 @@ LABEL_SIZE = 0.38  # text height, of a unit, unless the element says
 
 ARROWS = {"↑": "up", "↓": "down", "←": "left", "→": "right",
           "▲": "up", "▼": "down", "◀": "left", "▶": "right"}
+# A controller's face-button marks, drawn as outlines (fonts don't all have them).
+SYMBOLS = {"△": "triangle", "○": "circle", "✕": "cross", "□": "square"}
 
 
 def layout(overlay):
     """{"boxes", "width", "height", "style"} - the overlay's elements moved
     so the top left one is at 0, 0, in units; an arrow label as "arrow"
-    (drawn as a triangle: fonts don't all have them); a "gamepad" shape's
+    (drawn as a triangle: fonts don't all have them), a face-button mark as
+    "symbol" (SYMBOLS, drawn as lines); a "gamepad" shape's
     parts as "parts" (input_overlays.GAMEPAD_PARTS), for inputs.js too."""
     left, top, width, height = input_overlays.bounds(overlay)
     boxes = []
@@ -41,6 +44,8 @@ def layout(overlay):
         box = dict(element, x=round(element["x"] - left, 3), y=round(element["y"] - top, 3))
         if box["label"] in ARROWS:
             box["arrow"], box["label"] = ARROWS[box["label"]], ""
+        elif box["label"] in SYMBOLS:
+            box["symbol"], box["label"] = SYMBOLS[box["label"]], ""
         if box["shape"] == "gamepad":
             box["parts"] = [list(part) for part in input_overlays.GAMEPAD_PARTS]
         boxes.append(box)
@@ -50,10 +55,13 @@ def layout(overlay):
 def placement(settings, box_layout, frame_w, frame_h, place=None):
     """(unit px, left, top) of the overlay in a frame_w x frame_h frame.
     place: the editor's {"x", "y"} (its centre, in frame fractions), else
-    the corner from Settings."""
+    Settings' own spot (its "x", "y", if it's been moved), else its corner."""
     unit = max(4, round(frame_h * UNIT_OF_HEIGHT * settings["scale"]))
     pad = unit * box_layout["style"]["padding"]
     width, height = box_layout["width"] * unit + 2 * pad, box_layout["height"] * unit + 2 * pad
+    if not (place and place.get("x") is not None) and settings.get("x") is not None \
+            and settings.get("y") is not None:
+        place = {"x": settings["x"], "y": settings["y"]}
     if place and isinstance(place.get("x"), (int, float)) and isinstance(place.get("y"), (int, float)):
         left, top = frame_w * place["x"] - width / 2, frame_h * place["y"] - height / 2
     else:
@@ -348,6 +356,33 @@ def _arrow(canvas, direction, w, h, fill):
     canvas.polygon(points, fill=fill)
 
 
+def symbol_points(symbol, w, h):
+    """(the lines' width, [the shape's points]) of a face-button mark in a
+    w x h box - "circle" is its bounding box. inputs.js draws the same."""
+    cx, cy, r = w / 2, h / 2, min(w, h) * 0.26
+    width = max(1, round(min(w, h) * 0.09))
+    if symbol == "triangle":
+        return width, [(cx - r, cy + r * 0.75), (cx + r, cy + r * 0.75), (cx, cy - r * 0.95)]
+    if symbol == "square":
+        r *= 0.85
+        return width, [(cx - r, cy - r), (cx + r, cy - r), (cx + r, cy + r), (cx - r, cy + r)]
+    if symbol == "cross":
+        r *= 0.85
+        return width, [(cx - r, cy - r), (cx + r, cy + r), (cx + r, cy - r), (cx - r, cy + r)]
+    return width, [(cx - r, cy - r), (cx + r, cy + r)]
+
+
+def _symbol(canvas, symbol, w, h, fill):
+    width, points = symbol_points(symbol, w, h)
+    if symbol == "circle":
+        canvas.ellipse(points, outline=fill, width=width)
+    elif symbol == "cross":
+        canvas.line(points[:2], fill=fill, width=width)
+        canvas.line(points[2:], fill=fill, width=width)
+    else:
+        canvas.line(points + [points[0], points[1]], fill=fill, width=width, joint="curve")
+
+
 def _label(canvas, text, w, h, fill, size):
     font = _font(size)
     while size > 6 and canvas.textlength(text, font=font) > w * 0.86:
@@ -419,6 +454,8 @@ def draw_element(box, size, state, style, unit, images):
             canvas.ellipse([cx - dot, cy - dot, cx + dot, cy + dot], fill=colors["text"])
     if box.get("arrow"):
         _arrow(canvas, box["arrow"], w, h, colors["text"])
+    elif box.get("symbol"):
+        _symbol(canvas, box["symbol"], w, h, colors["text"])
     elif box["label"]:
         _label(canvas, box["label"], w, h, colors["text"],
                max(6, round(unit * (box["font_size"] or LABEL_SIZE))))

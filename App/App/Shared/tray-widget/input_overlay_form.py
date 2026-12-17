@@ -7,8 +7,9 @@ the overlay looks like is the overlay editor's, below it
 
 The allowed keys: Choose Keys opens a list with a checkbox for every key,
 and Quick Selections at its top (input_capture.QUICK_SELECTIONS: ALL, WASD+,
-MOBA) - ticking one adds its keys, its X takes them all away again, and one
-is ticked whenever all of its keys are, however they were chosen. Under it,
+Mouse, MOBA, Controller) - ticking one adds its keys, its X takes them all
+away again, and one is ticked whenever all of its keys are, however they
+were chosen. Controller has no keys: it's "Controllers too". Under it,
 every allowed key, each with an x to take it away.
 
 InputOverlayForm(parent, saved run_config["input_overlay"], ...).value()
@@ -39,8 +40,11 @@ def key_list_text(keys):
     return ", ".join(name(k) for k in keys)
 
 
-def quick_selection_active(name, keys):
-    """Whether all of a Quick Selection's keys are allowed."""
+def quick_selection_active(name, keys, controller=False):
+    """Whether all of a Quick Selection's keys are allowed (Controller:
+    whether controllers are recorded)."""
+    if name == input_capture.CONTROLLER_SELECTION:
+        return bool(controller)
     return set(input_capture.QUICK_SELECTIONS[name][1]) <= set(keys)
 
 
@@ -132,7 +136,7 @@ class KeyChooser:
         for key, var in self.key_vars.items():
             var.set(key in keys)
         for name, var in self.quick_vars.items():
-            var.set(quick_selection_active(name, keys))
+            var.set(quick_selection_active(name, keys, self.form.controller_var.get()))
 
     @property
     def open(self):
@@ -205,7 +209,8 @@ class InputOverlayForm(tk.Frame):
 
     def active_selections(self):
         """The Quick Selections all of whose keys are allowed."""
-        return [name for name in input_capture.QUICK_SELECTIONS if quick_selection_active(name, self.keys)]
+        return [name for name in input_capture.QUICK_SELECTIONS
+                if quick_selection_active(name, self.keys, self.controller_var.get())]
 
     def _keys_changed(self):
         self._render_keys()
@@ -239,11 +244,18 @@ class InputOverlayForm(tk.Frame):
             self._keys_changed()
 
     def use_selection(self, name):
-        """A Quick Selection's keys added to the list."""
-        self.allow(input_capture.QUICK_SELECTIONS[name][1])
+        """A Quick Selection's keys added to the list (Controller: controllers on)."""
+        self.allow(input_capture.QUICK_SELECTIONS[name][1], pad=name == input_capture.CONTROLLER_SELECTION)
 
     def clear_selection(self, name):
         """A Quick Selection's keys taken away - all of them."""
+        if name == input_capture.CONTROLLER_SELECTION:
+            if self.controller_var.get():
+                self.controller_var.set(False)
+                self._controller_changed()
+            elif self.chooser and self.chooser.open:
+                self.chooser.sync()
+            return
         gone = set(input_capture.QUICK_SELECTIONS[name][1])
         if gone & set(self.keys):
             self.keys = [k for k in self.keys if k not in gone]
@@ -284,6 +296,9 @@ class InputOverlayForm(tk.Frame):
         return True
 
     def _controller_changed(self):
+        self._render_keys()
+        if self.chooser and self.chooser.open:
+            self.chooser.sync()
         self._sync()
         self.on_change()
 

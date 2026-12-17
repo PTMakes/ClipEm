@@ -92,7 +92,8 @@ def editor(tmp_path, monkeypatch):
 def test_it_opens_on_settings_overlay_and_saves_what_it_shows(editor):
     # An old preset (Racing) is All Selected Keys now.
     assert editor.current_id == "preset:all" and editor.overlay_var.get() == "All Selected Keys (preset)"
-    assert editor.value() == {"overlay": "preset:all", "position": "bottom-left", "scale": 1.5, "opacity": 0.85}
+    assert editor.value() == {"overlay": "preset:all", "position": "bottom-left", "x": None, "y": None, "scale": 1.5,
+                              "opacity": 0.85}
     editor.new_overlay("blank", "Mine")
     assert editor.value()["overlay"] == "user:Mine"
     editor.overlay_combo.current(0)
@@ -355,3 +356,213 @@ def test_settings_save_writes_the_overlays_and_the_tray_reads_the_choice(editor,
     value = input_capture.normalize_settings(editor.value())
     assert value["overlay"] == "user:Pad"
     assert os.path.isfile(input_overlays.path_of("user:Pad", user_dir=str(editor.user_path)))
+
+
+# --- choosing several, undo and redo, the Save-first bar, the dragged spot ---
+
+
+def _event(x, y, state=0):
+    return type("E", (), {"x": x, "y": y, "state": state})()
+
+
+def _spot(editor, element_id, fx=0.5, fy=0.5):
+    """Canvas pixels inside an element (fx, fy of its box)."""
+    unit, ox, oy = editor._view or editor._fit()
+    e = editor.element(element_id) or next(e for e in editor.current["elements"] if e["id"] == element_id)
+    return ox + (e["x"] + e["w"] * fx) * unit, oy + (e["y"] + e["h"] * fy) * unit
+
+
+def _three(editor):
+    editor.new_overlay("blank", "Mine")
+    for x in (0.0, 2.0, 4.0):
+        editor.add_element("button", (x, 0.0))
+    editor.add_element("label", (0.0, 3.0))
+    editor.redraw()
+    return [e["id"] for e in editor.current["elements"]]
+
+
+def test_dragging_across_an_empty_spot_chooses_what_the_box_touches(editor):
+    ids = _three(editor)
+    unit, ox, oy = editor._view
+    editor._press(_event(ox + 6 * unit, oy + 2.4 * unit))  # empty: below the buttons, right of the label
+    editor._motion(_event(ox + 1.5 * unit, oy - 0.05 * unit))  # up and left, across the 2nd and 3rd buttons
+    assert editor.selection == ids[1:3]
+    editor._release(_event(ox + 1.5 * unit, oy - 0.05 * unit))
+    assert editor.selection == ids[1:3] and editor.selected in ids[1:3]
+    assert editor.menus_shown == []  # a drag isn't a click: no Add menu
+    # A click on an empty spot still offers Add, and chooses nothing.
+    editor._press(_event(ox + 6 * unit, oy + 2.4 * unit))
+    editor._release(_event(ox + 6 * unit, oy + 2.4 * unit))
+    assert editor.selection == [] and editor.menus_shown == [editor.add_menu]
+
+
+def test_shift_or_ctrl_click_adds_and_takes_away_and_ctrl_a_chooses_all(editor):
+    ids = _three(editor)
+    editor._press(_event(*_spot(editor, ids[0])))
+    editor._release(_event(*_spot(editor, ids[0])))
+    editor._press(_event(*_spot(editor, ids[2]), state=input_overlay_editor.SHIFT))
+    assert editor.selection == [ids[0], ids[2]] and editor.selected == ids[2]
+    editor._press(_event(*_spot(editor, ids[3]), state=input_overlay_editor.CONTROL))
+    assert editor.selection == [ids[0], ids[2], ids[3]]
+    editor._press(_event(*_spot(editor, ids[0]), state=input_overlay_editor.SHIFT))  # again: taken away
+    assert editor.selection == [ids[2], ids[3]] and editor.selected == ids[3]  # it wasn't the shown one
+    editor._press(_event(*_spot(editor, ids[3]), state=input_overlay_editor.SHIFT))  # the shown one goes
+    assert editor.selection == [ids[2]] and editor.selected == ids[2]
+    editor.select_all()
+    assert editor.selection == ids
+    assert "3 more chosen" in editor.props_title.cget("text")
+
+
+def test_dragging_one_of_the_chosen_moves_them_all_and_none_past_the_edge(editor):
+    ids = _three(editor)
+    editor.select_many(ids[1:3])
+    unit = editor._view[0]
+    x, y = _spot(editor, ids[1])
+    editor._press(_event(x, y))
+    assert editor.selection == ids[1:3]  # pressing one of them keeps them all
+    editor._motion(_event(x + unit, y + 2 * unit))
+    editor._release(_event(x + unit, y + 2 * unit))
+    moved = {e["id"]: (e["x"], e["y"]) for e in editor.current["elements"]}
+    assert moved[ids[1]] == (3.0, 2.0) and moved[ids[2]] == (5.0, 2.0)
+    assert moved[ids[0]] == (0.0, 0.0)  # not chosen: left
+    # Far left: the leftmost stops at 0, and the other keeps its distance.
+    x, y = _spot(editor, ids[1])
+    editor._press(_event(x, y))
+    editor._motion(_event(x - 20 * unit, y))
+    editor._release(_event(x - 20 * unit, y))
+    moved = {e["id"]: e["x"] for e in editor.current["elements"]}
+    assert moved[ids[1]] == 0.0 and moved[ids[2]] == 2.0
+
+
+def test_nudge_remove_and_copy_work_on_all_the_chosen(editor):
+    ids = _three(editor)
+    editor.select_many(ids[:2])
+    editor.nudge(0.5, 0.25)
+    xs = {e["id"]: (e["x"], e["y"]) for e in editor.current["elements"]}
+    assert xs[ids[0]] == (0.5, 0.25) and xs[ids[1]] == (2.5, 0.25) and xs[ids[2]] == (4.0, 0.0)
+    editor.nudge(-5, 0)  # the leftmost stops at 0, the rest keep their distance
+    xs = {e["id"]: e["x"] for e in editor.current["elements"]}
+    assert xs[ids[0]] == 0.0 and xs[ids[1]] == 2.0
+    copied = editor.duplicate_element()
+    assert len(editor.current["elements"]) == 6 and len(editor.selection) == 2
+    assert copied["id"] == editor.selected and copied["id"] not in ids
+    editor.delete_element()
+    assert [e["id"] for e in editor.current["elements"]] == ids
+
+
+def test_undo_and_redo_step_through_changes(editor):
+    ids = _three(editor)
+    editor.select(ids[0])
+    editor.nudge(1, 0)
+    editor.nudge(1, 0)  # a run of nudges: one step
+    editor.set_property("label", "G")
+    editor.set_property("label", "GO")  # typing: one step
+    assert editor.element(ids[0])["x"] == 2.0 and editor.element(ids[0])["label"] == "GO"
+    assert editor.undo_button.cget("state") == "normal" and editor.redo_button.cget("state") == "disabled"
+    assert editor.undo()
+    assert editor.element(ids[0])["label"] == "" and editor.element(ids[0])["x"] == 2.0
+    assert editor.selected == ids[0]  # still chosen
+    assert editor.undo()
+    assert editor.element(ids[0])["x"] == 0.0
+    assert editor.redo() and editor.element(ids[0])["x"] == 2.0
+    assert editor.redo() and editor.element(ids[0])["label"] == "GO"
+    assert not editor.redo() and editor.redo_button.cget("state") == "disabled"
+    editor.undo()
+    editor.delete_element()  # a new change: nothing left to redo
+    assert not editor._redo
+
+
+def test_undo_takes_back_the_presets_copy_and_new_overlays(editor):
+    assert editor.is_preset()
+    editor.select("W")
+    editor.nudge(1, 0)  # makes "(edited)"
+    assert not editor.is_preset() and editor.current_id in editor.changed
+    editor.undo()
+    assert editor.current_id == "preset:all" and not editor.changed
+    assert all(e["preset"] for e in editor.entries)
+    editor.new_overlay("blank", "Fresh")
+    editor.rename_overlay("Renamed")
+    editor.undo()
+    assert editor.current["name"] == "Fresh"
+    editor.undo()
+    assert editor.current_id == "preset:all" and not any(e["name"] == "Fresh" for e in editor.entries)
+    editor.redo()
+    assert editor.current["name"] == "Fresh"
+
+
+def test_ctrl_z_y_and_shift_z_are_undo_and_redo(editor):
+    ids = _three(editor)
+    editor.select(ids[0])
+    editor.nudge(1, 0)
+    root = editor.winfo_toplevel()
+    root.deiconify()  # keys go only to a shown window
+    root.update()
+    editor.canvas.focus_force()
+    root.update()
+    editor.canvas.event_generate("<Control-z>")
+    assert editor.element(ids[0])["x"] == 0.0
+    editor.canvas.event_generate("<Control-y>")
+    assert editor.element(ids[0])["x"] == 1.0
+    editor.undo()
+    editor.canvas.event_generate("<Control-Shift-Z>")
+    assert editor.element(ids[0])["x"] == 1.0
+
+
+def test_the_bar_says_to_save_while_the_allowed_keys_arent_saved(editor):
+    keys = ["W", "A"]
+    editor.keys_source = lambda: keys
+    editor.controller_source = lambda: False
+    editor.keys_changed()
+    assert not editor.notice.winfo_manager()  # as saved
+    keys.append("S")
+    editor.keys_changed()
+    assert editor.notice.winfo_manager() == "pack" and "Save" in editor.notice_label.cget("text")
+    editor.mark_saved(["W", "A", "S"], False)
+    assert not editor.notice.winfo_manager()
+    editor.controller_source = lambda: True  # controllers too
+    editor.keys_changed()
+    assert editor.notice.winfo_manager() == "pack"
+
+
+def test_add_and_undo_are_above_the_picture_test_it_right_of_it_and_settings_below(editor):
+    editor.winfo_toplevel().deiconify()  # laid out only once it's shown
+    editor.update()
+
+    def top(widget):
+        return widget.winfo_rooty()
+
+    assert top(editor.add_button) < top(editor.canvas) and top(editor.undo_button) < top(editor.canvas)
+    assert editor.test_button.master is editor.canvas.master
+    assert editor.test_button.winfo_x() >= editor.canvas.winfo_x() + editor.canvas.winfo_width()
+    assert top(editor.test_button) < top(editor.canvas) + editor.canvas.winfo_height()
+    assert top(editor.details_button) > top(editor.canvas) + editor.canvas.winfo_height() - 1
+
+
+def test_a_dragged_test_overlay_is_a_custom_spot_until_a_corner_is_picked(editor):
+    assert editor.tester.on_moved == editor.set_spot  # Test It reports where it was dragged
+    editor.set_spot(0.3, 0.6)
+    assert editor.position_var.get() == input_overlay_editor.CUSTOM_LABEL
+    value = editor.value()
+    assert (value["x"], value["y"], value["position"]) == (0.3, 0.6, "bottom-left")
+    assert input_overlay_editor.CUSTOM_LABEL in editor.position_combo.cget("values")
+    editor.position_var.set("Top right")
+    editor._on_position()
+    value = editor.value()
+    assert (value["x"], value["y"], value["position"]) == (None, None, "top-right")
+    assert input_overlay_editor.CUSTOM_LABEL not in editor.position_combo.cget("values")
+
+
+def test_a_saved_spot_opens_as_custom(tmp_path):
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    try:
+        made = input_overlay_editor.OverlayEditor(root, {"x": 0.1, "y": 0.2}, user_dir=str(tmp_path),
+                                                  tester=FakeTester())
+        assert made.position_var.get() == input_overlay_editor.CUSTOM_LABEL
+        assert (made.value()["x"], made.value()["y"]) == (0.1, 0.2)
+    finally:
+        root.destroy()

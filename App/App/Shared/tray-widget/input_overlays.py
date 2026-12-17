@@ -86,9 +86,12 @@ SHAPES = ("rounded", "rect", "circle", "gamepad")
 # The "gamepad" shape: the union of these, in fractions of the element's box -
 # ("rrect", left, top, right, bottom, radius of the height) and ("ellipse",
 # centre x, centre y, x radius, y radius). key_overlay.py and inputs.js draw them.
-GAMEPAD_PARTS = (("rrect", 0.07, 0.0, 0.93, 0.64, 0.22),
-                 ("ellipse", 0.2, 0.6, 0.19, 0.4),
-                 ("ellipse", 0.8, 0.6, 0.19, 0.4))
+# A PlayStation-style controller: the wide top, the middle the sticks are in,
+# and the two grips.
+GAMEPAD_PARTS = (("rrect", 0.04, 0.0, 0.96, 0.6, 0.2),
+                 ("rrect", 0.22, 0.3, 0.78, 0.86, 0.18),
+                 ("ellipse", 0.17, 0.62, 0.165, 0.38),
+                 ("ellipse", 0.83, 0.62, 0.165, 0.38))
 DIRECTIONS = ("up", "down", "left", "right")
 STICK_AXES = (("LX", "LY"), ("RX", "RY"))
 IMAGE_KEYS = ("image", "pressed_image", "knob_image")
@@ -520,10 +523,12 @@ for _y, _names, _widths in _ROWS:
     for _name, _width in zip(_names, _widths, strict=True):
         KEY_SPOTS[_name] = (_x, _y, _width)
         _x += _width
-KEY_SPOTS.update({"Up": (12.2, 3, 1), "Left": (11.2, 4, 1), "Down": (12.2, 4, 1), "Right": (13.2, 4, 1)})
-MOUSE_BUTTONS = ("Mouse1", "Mouse2", "Mouse3", "Mouse4", "Mouse5")
+KEY_SPOTS.update({"Up": (12.2, 3, 1), "Left": (11.2, 4, 1), "Down": (12.2, 4, 1), "Right": (13.2, 4, 1),
+                  "PrintScreen": (13.2, -1.2, 1), "Home": (13.2, 0, 1), "PageUp": (14.2, 0, 1),
+                  "End": (13.2, 1, 1), "PageDown": (14.2, 1, 1)})
+MOUSE_BUTTONS = input_capture.MOUSE_KEYS
 del _x, _y, _names, _widths, _name, _width
-SECTION_GAP = 0.6  # between the keyboard, the mouse and the controller
+SECTION_GAP = 0.35  # between the keyboard, the mouse and the controller
 # The preset's look (its colours are the theme's - themed()).
 ALL_KEYS_STYLE = {"background_opacity": 0.55, "radius": 0.16, "padding": 0.3, "outline_width": 0.06}
 
@@ -553,51 +558,59 @@ def keyboard_overlay(keys, name="Keyboard"):
 
 
 def mouse_elements(keys, left=0.0, top=0.0):
-    """A mouse: its two buttons, the wheel between them, its body and two
-    side buttons (back, forward) - each lit by its button if that's allowed,
-    else just drawn."""
+    """A mouse: its two buttons, the wheel between them (its click, and a
+    tick up or down above and below it), its body and two side buttons
+    (back, forward) - each lit by its input if that's allowed, else just
+    drawn."""
     allowed = set(keys)
 
-    def button(ident, x, y, w, h, corners):
-        return _el("button", ident, "", left + x, top + y, w, h, [ident] if ident in allowed else [], corners=corners)
+    def button(ident, x, y, w, h, corners, label=""):
+        return _el("button", ident, label, left + x, top + y, w, h, [ident] if ident in allowed else [],
+                   corners=corners)
 
     return [
         button("Mouse1", 0, 0, 1.34, 1.75, [1.0, 0.12, 0.12, 0.12]),
         button("Mouse2", 1.46, 0, 1.34, 1.75, [0.12, 1.0, 0.12, 0.12]),
         _el("panel", "MouseBody", "", left, top + 1.87, 2.8, 2.33, corners=[0.12, 0.12, 1.3, 1.3]),
-        button("Mouse3", 1.1, 0.35, 0.6, 1.05, [0.3] * 4),
+        button("WheelUp", 1.12, 0.12, 0.56, 0.34, [0.17, 0.17, 0.06, 0.06], "▲"),
+        button("Mouse3", 1.12, 0.52, 0.56, 0.71, [0.12] * 4),
+        button("WheelDown", 1.12, 1.29, 0.56, 0.34, [0.06, 0.06, 0.17, 0.17], "▼"),
         button("Mouse5", 0.16, 2.12, 0.36, 0.56, [0.12] * 4),
         button("Mouse4", 0.16, 2.8, 0.36, 0.56, [0.12] * 4),
     ]
 
 
 def gamepad_elements(left=0.0, top=0.0):
-    """A controller: its body, triggers (bars), bumpers, sticks, d-pad,
-    face buttons, Back and Start."""
+    """A controller, PlayStation style: its body, L2/R2 (bars), L1/R1, the
+    touchpad, Share and Options, the d-pad, the face buttons (△ ○ ✕ □ - a
+    controller's Y, B, A and X), the two sticks side by side at the bottom
+    and the PS button between them."""
     def at(kind, ident, label, x, y, w, h, inputs, **extra):
         return _el(kind, ident, label, left + x, top + y, w, h, inputs, **extra)
 
-    s = 0.6  # a face button or d-pad key
-    pad_x, pad_y = 2.55, 4.1  # the d-pad's centre
-    face_x, face_y = 5.95, 2.7  # the face buttons' centre
+    s = 0.58  # a face button or d-pad key
+    pad_x, pad_y = 1.3, 2.6  # the d-pad's centre
+    face_x, face_y = 6.3, 2.6  # the face buttons' centre
     return [
-        at("panel", "Body", "", 0, 1.2, 7.6, 4.45, [], shape="gamepad"),
-        at("bar", "LT", "LT", 0.95, 0, 1.45, 0.52, ["pad:LT"], direction="up", corners=[0.22, 0.22, 0.06, 0.06]),
-        at("bar", "RT", "RT", 5.2, 0, 1.45, 0.52, ["pad:RT"], direction="up", corners=[0.22, 0.22, 0.06, 0.06]),
-        at("button", "LB", "LB", 0.75, 0.6, 1.85, 0.52, ["pad:LB"], corners=[0.2, 0.2, 0.05, 0.05]),
-        at("button", "RB", "RB", 5.0, 0.6, 1.85, 0.52, ["pad:RB"], corners=[0.2, 0.2, 0.05, 0.05]),
-        at("stick", "L", "", 0.95, 1.8, 1.55, 1.55, ["pad:LS"], axes=["LX", "LY"], shape="circle"),
-        at("stick", "R", "", 4.4, 3.4, 1.55, 1.55, ["pad:RS"], axes=["RX", "RY"], shape="circle"),
-        at("button", "Back", "", 3.0, 2.2, 0.62, 0.32, ["pad:Back"], corners=[0.16] * 4),
-        at("button", "Start", "", 3.98, 2.2, 0.62, 0.32, ["pad:Start"], corners=[0.16] * 4),
+        at("panel", "Body", "", 0, 1.1, 7.6, 4.3, [], shape="gamepad"),
+        at("bar", "LT", "L2", 0.85, 0, 1.5, 0.5, ["pad:LT"], direction="up", corners=[0.22, 0.22, 0.06, 0.06]),
+        at("bar", "RT", "R2", 5.25, 0, 1.5, 0.5, ["pad:RT"], direction="up", corners=[0.22, 0.22, 0.06, 0.06]),
+        at("button", "LB", "L1", 0.7, 0.57, 1.8, 0.45, ["pad:LB"], corners=[0.2, 0.2, 0.05, 0.05]),
+        at("button", "RB", "R1", 5.1, 0.57, 1.8, 0.45, ["pad:RB"], corners=[0.2, 0.2, 0.05, 0.05]),
+        at("panel", "Touchpad", "", 2.45, 1.22, 2.7, 1.6, [], corners=[0.12, 0.12, 0.4, 0.4]),
+        at("button", "Back", "", 1.98, 1.32, 0.3, 0.6, ["pad:Back"], corners=[0.15] * 4),
+        at("button", "Start", "", 5.32, 1.32, 0.3, 0.6, ["pad:Start"], corners=[0.15] * 4),
         at("button", "DUp", "↑", pad_x - s / 2, pad_y - 1.5 * s, s, s, ["pad:DUp"], corners=[0.12] * 4),
         at("button", "DDown", "↓", pad_x - s / 2, pad_y + 0.5 * s, s, s, ["pad:DDown"], corners=[0.12] * 4),
         at("button", "DLeft", "←", pad_x - 1.5 * s, pad_y - s / 2, s, s, ["pad:DLeft"], corners=[0.12] * 4),
         at("button", "DRight", "→", pad_x + 0.5 * s, pad_y - s / 2, s, s, ["pad:DRight"], corners=[0.12] * 4),
-        at("button", "Y", "Y", face_x - s / 2, face_y - 1.55 * s, s, s, ["pad:Y"], shape="circle"),
-        at("button", "A", "A", face_x - s / 2, face_y + 0.55 * s, s, s, ["pad:A"], shape="circle"),
-        at("button", "X", "X", face_x - 1.55 * s, face_y - s / 2, s, s, ["pad:X"], shape="circle"),
-        at("button", "B", "B", face_x + 0.55 * s, face_y - s / 2, s, s, ["pad:B"], shape="circle"),
+        at("button", "Y", "△", face_x - s / 2, face_y - 1.55 * s, s, s, ["pad:Y"], shape="circle"),
+        at("button", "A", "✕", face_x - s / 2, face_y + 0.55 * s, s, s, ["pad:A"], shape="circle"),
+        at("button", "X", "□", face_x - 1.55 * s, face_y - s / 2, s, s, ["pad:X"], shape="circle"),
+        at("button", "B", "○", face_x + 0.55 * s, face_y - s / 2, s, s, ["pad:B"], shape="circle"),
+        at("stick", "L", "", 1.95, 3.2, 1.4, 1.4, ["pad:LS"], axes=["LX", "LY"], shape="circle"),
+        at("stick", "R", "", 4.25, 3.2, 1.4, 1.4, ["pad:RS"], axes=["RX", "RY"], shape="circle"),
+        at("panel", "PS", "", 3.55, 3.65, 0.5, 0.5, [], shape="circle"),
     ]
 
 
