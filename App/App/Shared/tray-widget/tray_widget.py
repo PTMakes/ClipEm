@@ -61,7 +61,6 @@ from app_recorder import AppRecorder  # noqa: E402
 from app_window import use_windows_app_id  # noqa: E402
 from clip_folder import ClipFolderWatch  # noqa: E402
 from clip_notices import ClipNotices, window_settings  # noqa: E402
-from detection_notices import DetectionNotices  # noqa: E402
 from clipem_common import (  # noqa: E402
     LOG_DIR,
     OBS_RESTART_FLAG,
@@ -75,6 +74,7 @@ from clipem_common import (  # noqa: E402
     start_clipem,
     stop_clip_editor,
 )
+from detection_notices import DetectionNotices  # noqa: E402
 from disk_space import DiskSpaceMonitor, format_size  # noqa: E402
 from input_activity import InputActivity  # noqa: E402
 from input_capture import InputRecorder, InputSaver  # noqa: E402
