@@ -61,6 +61,7 @@ from app_recorder import AppRecorder  # noqa: E402
 from app_window import use_windows_app_id  # noqa: E402
 from clip_folder import ClipFolderWatch  # noqa: E402
 from clip_notices import ClipNotices, window_settings  # noqa: E402
+from detection_notices import DetectionNotices  # noqa: E402
 from clipem_common import (  # noqa: E402
     LOG_DIR,
     OBS_RESTART_FLAG,
@@ -361,14 +362,18 @@ class TrayApp:
         self.obs_plugin = ObsPlugin(self._notify, on_window_change=self._on_obs_window_reported)
         self.input_activity = InputActivity(log)
         self.obs_crash = ObsCrashWatch(self._notify, lambda: start_clipem([OBS_RESTART_FLAG]), obs_process.obs_running)
+        # What the "Check for ... problems" settings find: ClipEm's alert window, with Silence.
+        self.detection_notices = DetectionNotices(self._notify)
         self.stuck_screen = StuckScreenMonitor(
-            self._notify,
+            self.detection_notices.notifier("stuck"),
             DisplayChoice(obs_config.load_setup_capture_display, obs_config.set_capture_display_user_changed),
             PipeWireStreamWatch(obs_config.OBS_LOG_DIR),
             input_seconds=self.input_activity.seconds_since_input,
+            notify_black=self.detection_notices.notifier("black"),
         )
-        self.disk_space = DiskSpaceMonitor(self._notify, fallback_dir=obs_config.load_clip_folder)
-        self.mic_check = MicCheck(self._notify)
+        self.disk_space = DiskSpaceMonitor(self.detection_notices.notifier("disk"),
+                                           fallback_dir=obs_config.load_clip_folder)
+        self.mic_check = MicCheck(self.detection_notices.notifier("audio"))
         self.app_recorder = AppRecorder(seconds=replay_buffer_seconds)
         # Settings > Input Overlay: the allowed keys, while the replay buffer runs (input_capture.py).
         self.input_recorder = InputRecorder(seconds=replay_buffer_seconds)
@@ -707,6 +712,7 @@ class TrayApp:
         self._stopping_children = True
         stop_clip_editor(log, timeout_seconds)
         self.clip_notices.stop()
+        self.detection_notices.stop()
         running = [child for child in self._children if child.poll() is None]
         for child in running:
             try:

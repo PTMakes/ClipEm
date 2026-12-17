@@ -358,8 +358,9 @@ class StuckScreenMonitor:
     """Call tick(client, stuck_enabled, black_enabled) often (the tray's poll
     loop does, every couple of seconds); it only checks once
     CHECK_INTERVAL_SECONDS have passed. The *_enabled arguments are callables
-    (the settings, re-read each check). notify(message) shows the tray
-    notification.
+    (the settings, re-read each check). notify(message) tells the user about
+    the stuck-screen check (and losing the screen), notify_black(message)
+    about the black-screen one - notify too, if not given.
 
     Logs to tray.log whenever its state changes (which checks are on, which
     source it's watching, no source found), every suspicious frame in a row,
@@ -367,8 +368,9 @@ class StuckScreenMonitor:
 
     def __init__(self, notify, display_choice=None, pipewire_watch=None, interval_seconds=CHECK_INTERVAL_SECONDS,
                  stuck_checks=STUCK_CHECKS, black_checks=BLACK_CHECKS, clock=time.monotonic,
-                 is_locked=session_locked, input_seconds=lambda: None):
+                 is_locked=session_locked, input_seconds=lambda: None, notify_black=None):
         self._notify = notify
+        self._notify_black = notify_black or notify
         self.display_choice = display_choice or DisplayChoice()
         self._pipewire_watch = pipewire_watch or PipeWireStreamWatch()
         self._last_pipewire_restart = None  # clock() of the last restart while the stream stays dead
@@ -501,6 +503,9 @@ class StuckScreenMonitor:
         if black_on and scene_name and self._check_black(client, scene_name):
             self._recover(client, capture, "black")
 
+    def _notifier(self, check):
+        return self._notify_black if check == "black" else self._notify
+
     def _kind_available(self, client, capture):
         """Whether OBS has the capture's source type at all - asked again only
         after forget() (a reconnect: OBS only loads its plugins at startup).
@@ -609,19 +614,19 @@ class StuckScreenMonitor:
             problem = f"OBS's output has been black for {seconds:.0f}s"
         if capture is None:
             log.warning(f"{problem}, but there's no screen-capture source to restart.")
-            self._notify_limited(f"{problem}. Check the sources in OBS.")
+            self._notify_limited(f"{problem}. Check the sources in OBS.", reason)
             return
         if reason == "black" and capture.kind in PIPEWIRE_INPUT_KINDS:
-            self._new_session(client, capture, problem)
+            self._new_session(client, capture, problem, reason)
             return
         log.warning(f"{problem}; recovering {capture.describe()}.")
         recover_capture_source(client, capture, self.display_choice)
         self._notify_limited(
             f"{problem}, so ClipEm restarted the screen capture. "
-            "If clips still look wrong, check the capture source in OBS."
+            "If clips still look wrong, check the capture source in OBS.", reason
         )
 
-    def _new_session(self, client, capture, problem):
+    def _new_session(self, client, capture, problem, check="stuck"):
         """Re-applying a PipeWire capture's settings can't bring its picture
         back, so it's a new session or nothing."""
         now = self._clock()
@@ -632,9 +637,9 @@ class StuckScreenMonitor:
         else:
             self._last_picture_restart = now
             log.warning(f"{problem}.")
-            self._restart_pipewire(client, capture, "no new picture", False)
+            self._restart_pipewire(client, capture, "no new picture", False, check)
 
-    def _restart_pipewire(self, client, capture, state, retry):
+    def _restart_pipewire(self, client, capture, state, retry, check="stuck"):
         self.forget()
         if retry:
             log.warning(f"PipeWire capture of {capture.describe()} still has no stream ({state}) "
@@ -649,12 +654,12 @@ class StuckScreenMonitor:
         # user picks a screen, and the first one may well have popped up
         # while the display was still disconnected.
         self._last_notified = self._clock()
-        self._notify(message)
+        self._notifier(check)(message)
 
-    def _notify_limited(self, message):
+    def _notify_limited(self, message, check="stuck"):
         now = self._clock()
         if self._last_notified is not None and now - self._last_notified < NOTIFY_COOLDOWN_SECONDS:
             log.info(f"Not notifying again yet (last notification {now - self._last_notified:.0f}s ago).")
             return
         self._last_notified = now
-        self._notify(message)
+        self._notifier(check)(message)

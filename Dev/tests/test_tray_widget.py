@@ -67,7 +67,7 @@ def app():
                                       update_menu=lambda: tray.steps.append("update_menu"),
                                       stop=lambda: tray.steps.append("icon.stop"))
     for name in ("obs_plugin", "app_recorder", "stuck_screen", "app_tracks", "mic_check", "obs_crash", "disk_space",
-                 "input_activity", "kde_windows", "clip_folder", "clip_notices", "input_recorder", "input_saver"):
+                 "input_activity", "kde_windows", "clip_folder", "clip_notices", "detection_notices", "input_recorder", "input_saver"):
         setattr(tray, name, Recorder(tray.steps, name))
     tray.clip_folder.missing_dir = None
     tray.input_recorder.running = False

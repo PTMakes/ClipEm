@@ -155,8 +155,17 @@ def _windows_device_peak(device_id, flow):
     return float(meter.GetPeakValue())
 
 
+def session_level(peak, muted, volume):
+    """What an audio session actually sends to the output: its peak meter
+    reads before the session's own mute and volume (the Volume Mixer's
+    slider for the app - and what apps like Wallpaper Engine set to go
+    quiet), so a muted app still reads at full level while nothing of it is
+    heard, by the speakers or by OBS."""
+    return 0.0 if muted else peak * volume
+
+
 def _windows_heard_apps(output_device):
-    from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+    from pycaw.pycaw import AudioUtilities, IAudioMeterInformation, ISimpleAudioVolume
 
     _com_init()
     heard = []
@@ -171,7 +180,9 @@ def _windows_heard_apps(output_device):
                 label = exe.rsplit(".", 1)[0]
             if app_audio.is_ignored(exe, label) or label in heard:
                 continue
-            peak = session._ctl.QueryInterface(IAudioMeterInformation).GetPeakValue()
+            volume = session._ctl.QueryInterface(ISimpleAudioVolume)
+            peak = session_level(session._ctl.QueryInterface(IAudioMeterInformation).GetPeakValue(),
+                                 volume.GetMute(), volume.GetMasterVolume())
         except Exception:
             continue  # e.g. the process just exited
         if peak >= HEARD_LEVEL:

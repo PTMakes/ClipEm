@@ -37,7 +37,7 @@ after the user was told, or after a switch of device, they're told that too.
 Mixer's meters: level numbers only, several times a second - never audio),
 so the tray's connection subscribes to them (EVENT_SUBSCRIPTIONS).
 Notifications go through the tray's notify(). Everything is off while the
-"missing-mic detection" setting is (obs_config.load_mic_check_enabled).
+"Check for audio device problems" setting is (obs_config.load_mic_check_enabled).
 """
 
 import logging

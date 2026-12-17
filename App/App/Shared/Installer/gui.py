@@ -1616,9 +1616,9 @@ class Wizard(tk.Tk):
             justify="left", wraplength=self.px(WRAP_WIDTH),
         ).pack(anchor="w", pady=(self.px(4), self.px(PAD)))
         for var, text, explanation in (
-            (self.stuck_check_var, "Enable stuck-screen detection", detection_help.STUCK_SCREEN),
-            (self.black_check_var, "Enable black-screen detection", detection_help.BLACK_SCREEN),
-            (self.disk_warnings_var, "Enable disk space warnings", detection_help.DISK_SPACE),
+            (self.stuck_check_var, "Check for stuck-screen problems", detection_help.STUCK_SCREEN),
+            (self.black_check_var, "Check for black-screen problems", detection_help.BLACK_SCREEN),
+            (self.disk_warnings_var, "Check for disk space problems", detection_help.DISK_SPACE),
         ):
             option = ttk.Frame(self.container)
             option.pack(anchor="w", fill="x", pady=(0, self.px(PAD // 2)))
@@ -1653,7 +1653,7 @@ class Wizard(tk.Tk):
         ttk.Label(ceiling_row, text="Peak ceiling after lowering (dB):").pack(side="left")
         ttk.Spinbox(ceiling_row, textvariable=self.peak_ceiling_var, from_=low, to=high, increment=0.1,
                     width=6).pack(side="left", padx=(self.px(6), 0))
-        option(self.mic_check_var, "Enable missing-mic detection", detection_help.MIC_CHECK)
+        option(self.mic_check_var, "Check for audio device problems", detection_help.MIC_CHECK)
         option(self.script_debug_var, "Enable debug messages in OBS's script log", detection_help.SCRIPT_DEBUG)
 
         def next_page():

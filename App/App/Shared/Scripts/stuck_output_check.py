@@ -439,7 +439,7 @@ def start_reload_requests():
 # -------------------------------------------------------------------------------------------------------------------------------------------------
 def script_description():
     return ("Audio peak guard: when an audio source's level gets within 1 dB of full scale (where OBS's meters show clipping), turns its volume down so the peak sits at the ceiling below - and back up a step at a time once it stops."
-            "\n\nAlso restarts a PipeWire screen capture's session when the ClipEm tray icon asks (its stuck-screen detection - see its Settings).")
+            "\n\nAlso restarts a PipeWire screen capture's session when the ClipEm tray icon asks (its 'Check for stuck-screen problems' setting).")
 
 # Default Config Variables
 debug_enabled = False

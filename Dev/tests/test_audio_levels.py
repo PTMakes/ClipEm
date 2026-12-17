@@ -127,3 +127,13 @@ def test_a_failing_probe_is_unknown_not_a_crash(monkeypatch):
     monkeypatch.setattr(audio_levels, "_windows_heard_apps", fail)
     assert audio_levels.device_peak("default", "input", system="Windows") is None
     assert audio_levels.heard_apps("default", system="Windows") == []
+
+
+def test_a_muted_or_turned_down_windows_app_isnt_heard():
+    # A session's peak meter reads before its own mute and volume (measured on
+    # Windows 11: muted, it still read 0.24 while the speakers read 0) - so an
+    # app muted in the Volume Mixer, like a Wallpaper Engine gone quiet,
+    # mustn't count as playing what OBS should hear.
+    assert audio_levels.session_level(0.24, muted=True, volume=1.0) == 0.0
+    assert audio_levels.session_level(0.24, muted=False, volume=0.0) < audio_levels.HEARD_LEVEL
+    assert audio_levels.session_level(0.24, muted=False, volume=0.5) >= audio_levels.HEARD_LEVEL

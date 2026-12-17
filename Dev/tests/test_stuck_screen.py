@@ -289,6 +289,20 @@ def test_black_program_output_recovers_the_capture(monitor):
     assert len(client.requests("SetInputSettings")) == 1
 
 
+def test_black_screen_alerts_go_to_their_own_notifier():
+    # So Silence on a black-screen alert silences that check, not the stuck-screen one.
+    stuck, black, clock = [], [], Clock()
+    mon = stuck_screen.StuckScreenMonitor(stuck.append, interval_seconds=10, stuck_checks=3, black_checks=2,
+                                          clock=clock, notify_black=black.append)
+    client = FakeClient()
+    client.program = BLACK
+    for frame in (b"a", b"b"):
+        client.frame = frame
+        mon.tick(client, lambda: False, lambda: True)
+        clock.now += 10
+    assert stuck == [] and len(black) == 1 and "black" in black[0]
+
+
 def test_picture_in_between_restarts_the_black_count(monitor):
     mon, notifications, run = monitor
     client = FakeClient()

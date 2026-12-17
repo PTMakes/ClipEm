@@ -1510,10 +1510,10 @@ def open_dialog(start_tab=None, highlight=()):
     disk_warnings_var = tk.BooleanVar(value=disk_warnings_enabled)
     mic_check_var = tk.BooleanVar(value=mic_check_enabled)
     for var, text, title, explanation in (
-        (stuck_var, "Enable stuck-screen detection", "Stuck-Screen Detection", detection_help.STUCK_SCREEN),
-        (black_var, "Enable black-screen detection", "Black-Screen Detection", detection_help.BLACK_SCREEN),
-        (disk_warnings_var, "Enable disk space warnings", "Disk Space Warnings", detection_help.DISK_SPACE),
-        (mic_check_var, "Enable missing-mic detection", "Missing-Mic Detection", detection_help.MIC_CHECK),
+        (stuck_var, "Check for stuck-screen problems", "Stuck-Screen Problems", detection_help.STUCK_SCREEN),
+        (black_var, "Check for black-screen problems", "Black-Screen Problems", detection_help.BLACK_SCREEN),
+        (disk_warnings_var, "Check for disk space problems", "Disk Space Problems", detection_help.DISK_SPACE),
+        (mic_check_var, "Check for audio device problems", "Audio Device Problems", detection_help.MIC_CHECK),
     ):
         script_row = tk.Frame(frame)
         script_row.grid(row=next_row, column=0, columnspan=2, sticky="w")

@@ -639,7 +639,7 @@ def load_black_check_enabled():
 
 
 def load_mic_check_enabled():
-    """The tray widget's missing-mic detection (run_config.json - see
+    """The tray widget's "Check for audio device problems" (run_config.json - see
     tray-widget/mic_check.py)."""
     run_config = load_json(clipem_common.RUN_CONFIG_PATH)
     if isinstance(run_config, dict) and "mic_check_enabled" in run_config:
