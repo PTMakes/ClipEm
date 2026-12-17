@@ -42,7 +42,6 @@ def test_the_topmost_old_window_showing_the_folder_is_picked():
 @pytest.mark.skipif(sys.platform == "win32", reason="the other systems' file managers")
 @pytest.mark.parametrize("platform, call, expected", [
     ("darwin", "reveal", ["open", "-R", "/clips/a.mp4"]),
-    ("linux", "reveal", ["xdg-open", "/clips"]),
     ("darwin", "open_folder", ["open", "/clips"]),
     ("linux", "open_folder", ["xdg-open", "/clips"]),
 ])
@@ -52,6 +51,49 @@ def test_other_systems_start_their_file_manager(monkeypatch, platform, call, exp
     monkeypatch.setattr(file_manager.subprocess, "Popen", started.append)
     getattr(file_manager, call)("/clips/a.mp4" if call == "reveal" else "/clips")
     assert started == [expected]
+
+
+def _fake_gdbus(monkeypatch, outcome):
+    """Linux, with gdbus answering as outcome says: a return code, or an
+    exception to raise. Gives (gdbus calls, Popen calls)."""
+    calls, started = [], []
+
+    def run(args, **_kwargs):
+        calls.append(args)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return subprocess.CompletedProcess(args, outcome, "", "no FileManager1")
+
+    monkeypatch.setattr(file_manager.sys, "platform", "linux")
+    monkeypatch.setattr(file_manager.subprocess, "run", run)
+    monkeypatch.setattr(file_manager.subprocess, "Popen", started.append)
+    return calls, started
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux's file managers")
+def test_linux_asks_the_file_manager_to_select_the_file(monkeypatch):
+    calls, started = _fake_gdbus(monkeypatch, 0)
+    file_manager.reveal("/clips/it's a clip.mp4")
+    assert calls == [["gdbus", "call", "--session", "--dest", "org.freedesktop.FileManager1",
+                      "--object-path", "/org/freedesktop/FileManager1",
+                      "--method", "org.freedesktop.FileManager1.ShowItems",
+                      "['file:///clips/it%27s%20a%20clip.mp4']", ""]]
+    assert started == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux's file managers")
+@pytest.mark.parametrize("outcome", [1, FileNotFoundError("gdbus")])
+def test_linux_opens_the_folder_if_the_file_manager_cant_select(monkeypatch, outcome):
+    _calls, started = _fake_gdbus(monkeypatch, outcome)
+    file_manager.reveal("/clips/a.mp4")
+    assert started == [["xdg-open", "/clips"]]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux's file managers")
+def test_linux_doesnt_open_a_second_window_when_the_file_manager_answers_late(monkeypatch):
+    _calls, started = _fake_gdbus(monkeypatch, subprocess.TimeoutExpired("gdbus", 5))
+    file_manager.reveal("/clips/a.mp4")
+    assert started == []
 
 
 # ---------------------------------------------------------------------------

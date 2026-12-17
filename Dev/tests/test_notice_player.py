@@ -537,3 +537,39 @@ def test_closed_while_fullscreen_doesnt_show_the_notice_again(preview):
     preview.close()
     preview.root.update()
     assert preview.fullscreen is None and preview.root.state() == "withdrawn"
+
+
+def test_fullscreen_has_the_speaker_and_its_volume_slider(preview, monkeypatch):
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    _run(preview.root, 0.1)
+    preview.toggle_play(by_user=True)
+    preview.enter_fullscreen()
+    icon = preview.fs_sound
+    assert icon is not None and [i for i in icon.find_all() if icon.type(i) == "line"]  # muted: the slash
+    assert icon.bind("<Button-1>")  # a click turns the sound on/off
+    preview.toggle_sound()
+    assert not preview.muted and not [i for i in icon.find_all() if icon.type(i) == "line"]
+    preview._show_volume(preview.fs_volume_box, icon)
+    assert preview.fs_volume_box.winfo_manager() == "place"
+    preview.volume_var.set(40)  # one variable: both sliders show it
+    assert preview.fs_volume_scale.get() == preview.volume_scale.get() == 40
+    preview._volume_moved("40")
+    assert preview.volume == 0.4
+    monkeypatch.setattr(preview.frame, "winfo_containing", lambda x, y: None)
+    preview._hide_volume_if_left()
+    assert preview.fs_volume_box.winfo_manager() == ""
+    preview.leave_fullscreen()
+    assert preview.fs_sound is None
+    preview._draw_speaker()  # only the small one is left to draw
+
+
+def test_the_play_button_over_the_picture_doesnt_change_its_height(preview):
+    # Tk adds a label's pady only while it has text: with any, the window
+    # below the picture jumped when a scrub-bar grab paused it.
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    preview.pack(fill="x")
+    preview.root.update_idletasks()
+    paused = preview.picture.winfo_reqheight()
+    preview._set_picture_text("")
+    preview.root.update_idletasks()
+    assert preview.picture.winfo_reqheight() == paused == preview.size[1]

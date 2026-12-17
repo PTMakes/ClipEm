@@ -11,6 +11,7 @@ brings it forward.
 
 import logging
 import os
+import pathlib
 import subprocess
 import sys
 import threading
@@ -24,11 +25,13 @@ POLL_SECONDS = 0.1
 # still open a new one, which would land in front of the old one raised.
 REUSED_AFTER_SECONDS = 0.7
 EXPLORER_CLASS = "CabinetWClass"
+DBUS_SECONDS = 5  # D-Bus may have to start the file manager first
 
 
 def reveal(path):
-    """Shows path selected in its folder (the folder alone, on Linux).
-    Raises OSError if the file manager can't be started."""
+    """Shows path selected in its folder (on Linux, the folder alone if no file
+    manager offers FileManager1 on D-Bus). Raises OSError if the file manager
+    can't be started."""
     if sys.platform == "win32":
         path = os.path.normpath(path)
         # A single quoted "/select,<path>" arg (paths with spaces) makes Explorer
@@ -36,8 +39,33 @@ def reveal(path):
         _windows_in_front(os.path.dirname(path), lambda: subprocess.Popen(["explorer", "/select,", path]))
     elif sys.platform == "darwin":
         subprocess.Popen(["open", "-R", path])
-    else:
+    elif not _show_items(path):
         subprocess.Popen(["xdg-open", os.path.dirname(path)])
+
+
+def _show_items(path):
+    """Asks the file manager to show path selected, through the freedesktop
+    FileManager1 D-Bus interface (Nautilus, Dolphin, Nemo, Thunar, Caja...).
+    False if that couldn't be asked, so only the folder should be opened."""
+    uri = pathlib.Path(os.path.abspath(path)).as_uri()  # percent-encodes quotes: safe in the GVariant text
+    try:
+        result = subprocess.run(
+            ["gdbus", "call", "--session", "--dest", "org.freedesktop.FileManager1",
+             "--object-path", "/org/freedesktop/FileManager1",
+             "--method", "org.freedesktop.FileManager1.ShowItems", f"['{uri}']", ""],
+            capture_output=True, text=True, timeout=DBUS_SECONDS)
+    except FileNotFoundError:
+        log.info("No gdbus to ask the file manager to select the file; opening its folder.")
+        return False
+    except subprocess.TimeoutExpired:
+        # A file manager starting cold may answer late but still show it: opening
+        # the folder as well would make a second window.
+        log.info(f"The file manager took over {DBUS_SECONDS}s to answer ShowItems.")
+        return True
+    if result.returncode:
+        log.info(f"ShowItems failed, opening the folder instead: {result.stderr.strip()}")
+        return False
+    return True
 
 
 def open_folder(path):

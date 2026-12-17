@@ -4,7 +4,7 @@ the bar's play button is clicked - with a speaker button (sound on/off; a
 volume slider over it while the mouse is on it), a scrub bar - both the
 editor's slider (dark_theme.RedSlider): a click on it jumps there - and a
 fullscreen button: the clip fills the screen, decoded at that size, with a
-play button, the scrub bar and the time under it (Esc, F or a double-click
+play button, the scrub bar, the time and the speaker (and its volume) under it (Esc, F or a double-click
 leaves it; Space plays/pauses; ← → jump 5 s).
 
 ffmpeg decodes it - ClipEm's build has raw video out (rawvideo, see
@@ -279,6 +279,7 @@ class Preview:
         self.can_play = None
         self.fullscreen = None  # the fullscreen Toplevel, while it's up
         self.fs_picture = self.fs_play = self.fs_time = self.fs_scrub = None
+        self.fs_sound = self.fs_volume_box = self.fs_volume_scale = None  # fullscreen's speaker and its volume
         self._fs_resize = None  # after() id: decoding at the new size, once it stops changing
         self._owner = None  # the notice's window, hidden while fullscreen
 
@@ -287,7 +288,7 @@ class Preview:
         self.picture = tk.Label(self.frame, bg="#000000", fg="#ffffff", text="", cursor="hand2",
                                 font=("", 44), compound="center",
                                 width=self.size[0], height=self.size[1], borderwidth=0, highlightthickness=0,
-                                image=self._blank())
+                                padx=0, pady=0, image=self._blank())
         self.picture.pack()
         self.picture.bind("<Button-1>", lambda _e: self.toggle_play(by_user=True))
         controls = self.controls = tk.Frame(self.frame, bg=theme.PANEL)
@@ -304,19 +305,8 @@ class Preview:
         self.sound_button = tk.Canvas(controls, width=px(28), height=px(22), bg=theme.PANEL, highlightthickness=0,
                                       cursor="hand2")
         self.sound_button.pack(side="right")
-        self.sound_button.bind("<Button-1>", lambda _e: self.toggle_sound())
-        self.sound_button.bind("<Enter>", lambda _e: self._show_volume())
-        self.sound_button.bind("<Leave>", lambda _e: self._hide_volume_soon())
-        # Over the picture, above the speaker, while the mouse is on either.
-        self.volume_box = tk.Frame(self.frame, bg=theme.PANEL, highlightthickness=1, highlightbackground=theme.LINE)
         self.volume_var = tk.IntVar(value=100)
-        self.volume_scale = theme.RedSlider(self.volume_box, from_=0, to=100, variable=self.volume_var,
-                                            command=self._volume_moved, orient="vertical", background=theme.PANEL)
-        self.volume_scale.config(height=px(96))
-        self.volume_scale.pack(padx=px(3), pady=px(4))
-        for widget in (self.volume_box, self.volume_scale):
-            widget.bind("<Enter>", lambda _e: self._show_volume(), add="+")
-            widget.bind("<Leave>", lambda _e: self._hide_volume_soon(), add="+")
+        self.volume_box, self.volume_scale = self._volume_slider(self.frame, self.sound_button)
         self._draw_speaker()
         self.time_label = tk.Label(controls, text="0:00", bg=theme.PANEL, fg=theme.MUTED, width=5)
         self.time_label.pack(side="right", padx=(px(4), px(4)))
@@ -330,6 +320,33 @@ class Preview:
         self.scrub.bind("<ButtonRelease-1>", lambda _e: self._drag(False), add="+")
         self._set_controls("disabled")
 
+    def _volume_slider(self, parent, button):
+        """The volume slider for a speaker button: over the picture, above
+        the speaker, while the mouse is on either. Both speakers' sliders
+        share volume_var."""
+        tk, theme, px = self.tk, self.theme, self.px
+        button.bind("<Button-1>", lambda _e: self.toggle_sound())
+        box = tk.Frame(parent, bg=theme.PANEL, highlightthickness=1, highlightbackground=theme.LINE)
+        scale = theme.RedSlider(box, from_=0, to=100, variable=self.volume_var, command=self._volume_moved,
+                                orient="vertical", background=theme.PANEL)
+        scale.config(height=px(96))
+        scale.pack(padx=px(3), pady=px(4))
+        for widget in (button, box, scale):
+            widget.bind("<Enter>", lambda _e: self._show_volume(box, button), add="+")
+            widget.bind("<Leave>", lambda _e: self._hide_volume_soon(), add="+")
+        return box, scale
+
+    def _speakers(self):
+        """(button, volume box, slider) of each speaker that's up."""
+        speakers = [(self.sound_button, self.volume_box, self.volume_scale)]
+        if self.fs_sound is not None:
+            speakers.append((self.fs_sound, self.fs_volume_box, self.fs_volume_scale))
+        return speakers
+
+    def _hide_volumes(self):
+        for _button, box, _scale in self._speakers():
+            box.place_forget()
+
     def _blank(self):
         self.photo = self.tk.PhotoImage(width=self.size[0], height=self.size[1])
         return self.photo
@@ -338,7 +355,8 @@ class Preview:
         for widget in (self.play_button, self.scrub, self.fs_play, self.fs_scrub):
             if widget is not None:
                 widget.config(state=state)
-        self.sound_button.config(state=state)
+        for button, _box, _scale in self._speakers():
+            button.config(state=state)
         self.fullscreen_button.config(state=state)
         self._draw_speaker()
         self._draw_fullscreen_icon(self.fullscreen_button, self.theme.TEXT if state != "disabled" else self.theme.MUTED)
@@ -397,7 +415,7 @@ class Preview:
         bar.pack(side="bottom", fill="x")
         self.fs_picture = tk.Label(top, bg="#000000", fg="#ffffff", text=self.picture.cget("text"),
                                    font=("", 64), compound="center", cursor="hand2", borderwidth=0,
-                                   highlightthickness=0)
+                                   highlightthickness=0, padx=0, pady=0)
         self.fs_picture.pack(fill="both", expand=True)
         self.fs_picture.bind("<Button-1>", lambda _e: self.toggle_play(by_user=True))
         self.fs_picture.bind("<Double-Button-1>", lambda _e: self._fs_double_click())
@@ -408,6 +426,11 @@ class Preview:
         leave.pack(side="right", padx=(0, px(8)))
         leave.bind("<Button-1>", lambda _e: self.leave_fullscreen())
         self._draw_fullscreen_icon(leave, theme.TEXT, leave=True)
+        self.fs_sound = tk.Canvas(bar, width=px(32), height=px(26), bg=theme.PANEL, highlightthickness=0,
+                                  cursor="hand2", state=self.sound_button.cget("state"))
+        self.fs_sound.pack(side="right", padx=(px(4), px(4)))
+        self.fs_volume_box, self.fs_volume_scale = self._volume_slider(top, self.fs_sound)
+        self._draw_speaker()
         self.fs_time = tk.Label(bar, text=self.time_label.cget("text"), bg=theme.PANEL, fg=theme.MUTED, width=5)
         self.fs_time.pack(side="right", padx=px(6))
         # The same variable as the small one: they move together.
@@ -463,6 +486,7 @@ class Preview:
         top, self.fullscreen = self.fullscreen, None
         owner, self._owner = self._owner, None
         self.fs_picture = self.fs_play = self.fs_time = self.fs_scrub = None
+        self.fs_sound = self.fs_volume_box = self.fs_volume_scale = None
         try:
             top.destroy()
         except self.tk.TclError:
@@ -506,7 +530,11 @@ class Preview:
         return not self.no_sound and str(self.sound_button.cget("state")) != "disabled"
 
     def _draw_speaker(self):
-        icon, px = self.sound_button, self.px
+        for icon, _box, _scale in self._speakers():
+            self._draw_speaker_on(icon)
+
+    def _draw_speaker_on(self, icon):
+        px = self.px
         icon.delete("all")
         color = self.theme.TEXT if self._sound_usable() else self.theme.MUTED
         w, h = int(icon.cget("width")), int(icon.cget("height"))
@@ -527,15 +555,17 @@ class Preview:
             icon.create_arc(x - r, mid - r, x + r, mid + r, start=-50, extent=100, style="arc", outline=color,
                             width=line)
 
-    def _show_volume(self):
+    def _show_volume(self, box=None, button=None):
+        if box is None:
+            box, button = self.volume_box, self.sound_button
         if self._volume_hide is not None:
             self.frame.after_cancel(self._volume_hide)
             self._volume_hide = None
-        if not self._sound_usable() or self.volume_box.winfo_manager():
+        if not self._sound_usable() or box.winfo_manager():
             return
         self.volume_var.set(0 if self.muted else round(self.volume * 100))
-        self.volume_box.place(in_=self.sound_button, relx=0.5, rely=0.0, y=-self.px(2), anchor="s")
-        self.volume_box.lift()
+        box.place(in_=button, relx=0.5, rely=0.0, y=-self.px(2), anchor="s")
+        box.lift()
 
     def _hide_volume_soon(self):
         if self._volume_hide is not None:
@@ -549,9 +579,10 @@ class Preview:
             under = self.frame.winfo_containing(x, y)
         except (KeyError, self.tk.TclError):
             under = None
-        if under in (self.sound_button, self.volume_box, self.volume_scale):
-            return
-        self.volume_box.place_forget()
+        for button, box, scale in self._speakers():
+            if under in (button, box, scale):
+                return
+        self._hide_volumes()
 
     def _volume_moved(self, value):
         level = max(0, min(100, int(float(value)))) / 100
@@ -702,7 +733,7 @@ class Preview:
             self.audio = None
             self.muted = True
             self.no_sound = True  # no player for it: the speaker stays crossed out
-            self.volume_box.place_forget()
+            self._hide_volumes()
             self._draw_speaker()
 
     def _dragged(self):
