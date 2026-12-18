@@ -1043,37 +1043,46 @@ def test_the_input_overlay_drags_on_the_video_and_opens_the_overlay_editor(tmp_p
               r.top + (f.y + p.top + p.height / 2) * r.height / ed.info.height, r.width, r.height];
     })()"""
 
+    # The headless window may leave the video no room, and the editor's
+    # ResizeObserver (fitStage) can size the stage back down between two
+    # calls: so it's given room, and the overlay found and dragged, in one.
+    sized = "($('stage').style.width = '640px', $('stage').style.height = '360px', true)"
+
     def ready():
-        """Where the overlay's centre is on the screen, once it's drawn - the
-        headless window may leave the video no room (fitStage), so it's given some."""
-        sized = "($('stage').style.width = '640px', $('stage').style.height = '360px', true)"
+        """Waits for the overlay to be drawn (and, with Edit open, to be under its own centre)."""
         assert tools.wait_for(f"{sized} && !!currentOverlay() && $('stage').getBoundingClientRect().width > 0 && "
                               f"(!ed.inputsPanel || !!overlayBoxAt(...{centre}.slice(0, 2)))")
-        return tools.js(centre)
 
-    x, y, width, height = ready()
-    drag = """((x, y, dx, dy) => {
-      const o = { pointerId: 7, button: 0, bubbles: true, clientX: x, clientY: y };
-      $('stage').dispatchEvent(new PointerEvent('pointerdown', o));
-      document.dispatchEvent(new PointerEvent('pointermove', { ...o, clientX: x + dx, clientY: y + dy }));
-      document.dispatchEvent(new PointerEvent('pointerup', { ...o, clientX: x + dx, clientY: y + dy }));
-    })"""
+    def drag(fx, fy):
+        """Drags the overlay from its centre by fx, fy of the stage's size:
+        returns where it started [x, y, width, height]."""
+        return tools.js(f"""(({sized}), ((fx, fy) => {{
+          const [x, y, width, height] = {centre};
+          const o = {{ pointerId: 7, button: 0, bubbles: true, clientX: x, clientY: y }};
+          const to = {{ ...o, clientX: x + width * fx, clientY: y + height * fy }};
+          $('stage').dispatchEvent(new PointerEvent('pointerdown', o));
+          document.dispatchEvent(new PointerEvent('pointermove', to));
+          document.dispatchEvent(new PointerEvent('pointerup', to));
+          return [x, y, width, height];
+        }})({fx}, {fy}))""")
+
+    ready()
     # Without Edit open a press on it is the video's, not the overlay's.
-    tools.js(f"{drag}({x}, {y}, {width / 4}, {height / 4})")
+    drag(1 / 4, 1 / 4)
     assert tools.js("ed.inputs_overlay") is None
     tools.js("document.querySelector('.inputs-row .toggle:not(.overlay-toggle)').click()")
-    x, y, width, height = ready()
-    tools.js(f"{drag}({x}, {y}, {width / 4}, {height / 4})")
+    ready()
+    x, y, width, height = drag(1 / 4, 1 / 4)
     moved = tools.js("ed.inputs_overlay")
     assert moved["x"] is not None and moved["y"] is not None
-    before = tools.js(centre)
+    before = tools.js(f"({sized}) && {centre}")
     assert before[0] > x + width / 8 and before[1] > y + height / 8  # where it was dropped
     assert tools.js("$('panel').querySelectorAll('select')[1].value") == "moved"
     tools.js("undo()")  # one undo step
     assert tools.js("ed.inputs_overlay === null || ed.inputs_overlay.x === null")
     # Dragged far past the edge, it stays on the video.
-    x, y, width, height = ready()
-    tools.js(f"{drag}({x}, {y}, {-width * 3}, {-height * 3})")
+    ready()
+    drag(-3, -3)
     spot = tools.js("ed.inputs_overlay")
     assert 0 < spot["x"] < 0.5 and 0 < spot["y"] < 0.5
 

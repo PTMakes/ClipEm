@@ -86,7 +86,8 @@ def still_command(ffmpeg, path, at, width, height):
 def linux_audio_sink(which=shutil.which):
     """The command that plays raw s16 stereo 48 kHz from stdin, or None."""
     if which("pw-cat"):
-        return [which("pw-cat"), "--playback", "--format", "s16", "--rate", str(RATE), "--channels", str(CHANNELS),
+        # --raw: without it pw-cat reads stdin as a sound file, and headerless PCM isn't one.
+        return [which("pw-cat"), "--playback", "--raw", "--format", "s16", "--rate", str(RATE), "--channels", str(CHANNELS),
                 "-"]
     if which("paplay"):
         return [which("paplay"), "--raw", "--format=s16le", f"--rate={RATE}", f"--channels={CHANNELS}"]

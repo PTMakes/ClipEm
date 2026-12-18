@@ -293,25 +293,17 @@ def test_elsewhere_it_plays_as_soon_as_obs_has_saved_it(window, monkeypatch):
     assert window.loaded == [window.clip.path] and window._preview_state == "shown"
 
 
-def test_the_preview_playing_keeps_the_window_open(window):
+def test_only_a_click_on_the_preview_keeps_the_window_open(window):
     window.statuses[0] = dict(window.statuses[0], stage=clip_claim.DONE)
     window.clip.poll()
-    assert not window.paused()
     window._preview_state = "shown"
-    window.preview.playing, window.preview.poster = True, False  # playing by itself (autoplay), muted
+    window.preview.playing, window.preview.poster = True, False  # playing by itself (autoplay)
+    window.preview.muted = False  # even with its sound
     assert not window.paused()
-    window.preview.muted = False  # with its sound: it's being listened to
-    assert window.paused()
-    window.preview.volume = 0  # turned all the way down: as good as muted
-    assert not window.paused()
-    window.preview.volume, window.preview.muted = 1.0, True
     window._used_preview()  # clicked
-    window.preview.playing, window.preview.poster = True, True  # just its first frame
-    assert not window.paused()
-    window.preview.poster = False  # playing
     assert window.paused()
-    window.preview.playing = False  # paused again: the countdown goes on
-    assert not window.paused()
+    window.preview.playing = False  # paused again: it still stays, till it's closed
+    assert window.paused()
 
 
 def test_renaming_lets_go_of_the_clip_then_plays_on(window, monkeypatch):

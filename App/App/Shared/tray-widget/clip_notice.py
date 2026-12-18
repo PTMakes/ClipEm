@@ -12,8 +12,9 @@ script) after OBS saves it, so until that's done (clip_claim.status) the
 buttons wait: Copy once it has its name, the rest once it's finished.
 
 The window closes by itself after Settings' number of seconds once the clip
-is ready - not while the mouse is over it or the preview plays, and the
-countdown starts again from the top each time the mouse leaves it. Silence Notifications
+is ready, counting down at its top left - not while the mouse is over it (the
+countdown starts again from the top each time the mouse leaves it), and not at
+all once it's been clicked: then it stays until it's closed. Silence Notifications
 (at the top) stops these windows for a while: until the clip's game is
 closed, for some minutes, or for good - the tray keeps track (clip_notices.py,
 told "silence <for>" on stdout). On Linux a Copy can leave the clipboard to Tk (file_clipboard.py),
@@ -248,6 +249,7 @@ class NoticeWindow:
         self.small_seconds = small_copy_seconds()
         self.left_ms = seconds * 1000
         self.hovered = False  # the mouse is over it: no countdown
+        self.pinned = False  # clicked in: no countdown at all, it stays till closed
         self.hidden = False  # closed, but holding the clipboard
         self.game_list = None  # the open list - games, or Silence's (a Frame over the window)
         self._list_button = None  # what opened it
@@ -283,6 +285,9 @@ class NoticeWindow:
 
         head = tk.Frame(body, bg=theme.PANEL)
         head.pack(fill="x")
+        # Seconds until it closes by itself.
+        self.countdown = tk.Label(head, text="", bg=theme.PANEL, fg=theme.MUTED, font=("", 9), width=3, anchor="w")
+        self.countdown.pack(side="left")
         self.title = tk.Label(head, text="Clip saved", bg=theme.PANEL, fg=theme.MUTED, font=("", 9))
         self.title.pack(side="left")
         close = tk.Label(head, text="✕", bg=theme.PANEL, fg=theme.MUTED, cursor="hand2", padx=px(4))
@@ -359,7 +364,7 @@ class NoticeWindow:
         self.bar.pack(fill="x", pady=(px(10), 0))
 
         root.bind("<Enter>", lambda _e: self._hover(True), add="+")
-        root.bind("<Leave>", lambda _e: self._hover(False), add="+")
+        root.bind("<Leave>", lambda e: self._hover(False, e), add="+")
         root.bind("<ButtonPress>", self._on_click, add="+")
         root.bind("<Escape>", lambda _e: self.close_games(), add="+")
         root.bind("<FocusOut>", lambda _e: root.after_idle(self._focus_left), add="+")
@@ -446,6 +451,7 @@ class NoticeWindow:
 
     def _used_preview(self):
         self.preview_used = True
+        self.pinned = True
 
     def _let_go_of_clip(self):
         """Stops the preview reading the clip, before it's renamed or deleted
@@ -507,25 +513,25 @@ class NoticeWindow:
         self.message.config(text=text, fg=self.theme.ERROR if error else self.theme.MUTED)
 
     def paused(self):
-        return (self.hovered or self.busy or self.confirming or self.editing or self._preview_playing()
+        """No counting down: a preview playing by itself (Settings' autoplay),
+        even with its sound, doesn't hold it open - a click on it does."""
+        return (self.pinned or self.hovered or self.busy or self.confirming or self.editing
                 or (self.preview is not None and self.preview.fullscreen is not None) or self.clip.stage != READY)
 
-    def _preview_playing(self):
-        """Being watched: playing since it was clicked, or playing with its
-        sound on (one playing by itself and muted - Settings' autoplay -
-        doesn't hold the window open)."""
-        preview = self.preview
-        if self._preview_state != "shown" or not preview.playing or preview.poster:
-            return False
-        audible = not preview.muted and preview.volume > 0 and not preview.no_sound
-        return self.preview_used or audible
-
-    def _hover(self, inside):
-        # <Leave> also fires going into a child widget: check where the mouse is.
+    def _hover(self, inside, event=None):
+        # <Leave> also fires going into a child widget: check where the mouse
+        # went. The event's own place, not winfo_pointerxy(): under XWayland
+        # that keeps the last place the pointer was over an X window, so it
+        # would look like it never left.
         if not inside:
             try:
-                x, y = self.root.winfo_pointerxy()
-                inside = self.root.winfo_containing(x, y) is not None
+                if event is not None and isinstance(getattr(event, "x_root", None), int):
+                    x, y = event.x_root, event.y_root
+                    left, top = self.root.winfo_rootx(), self.root.winfo_rooty()
+                    inside = left <= x < left + self.root.winfo_width() and top <= y < top + self.root.winfo_height()
+                else:
+                    x, y = self.root.winfo_pointerxy()
+                    inside = self.root.winfo_containing(x, y) is not None
             except (KeyError, self.tk.TclError):
                 inside = False
         if self.hovered and not inside:
@@ -535,6 +541,8 @@ class NoticeWindow:
         self._draw_bar()
 
     def _on_click(self, event):
+        self.pinned = True  # clicked in: it stays till it's closed
+        self._draw_bar()
         if self.game_list is not None and not self._in_game_list(event.widget):
             self.close_games()
             if self._renaming():
@@ -558,6 +566,11 @@ class NoticeWindow:
         width = max(1, bar.winfo_width())
         fraction = 1.0 if self.clip.stage != READY else max(0.0, self.left_ms / (self.seconds * 1000))
         bar.create_rectangle(0, 0, width * fraction, self.px(3), fill=self.theme.ACCENT, width=0)
+        left = self.seconds if self.clip.stage != READY else max(0, -(-int(self.left_ms) // 1000))
+        if self.pinned:
+            self.countdown.pack_forget()
+        else:
+            self.countdown.config(text=f"{left}s")
 
     def _tick(self):
         if self.closed:

@@ -186,6 +186,39 @@ def test_leaving_it_starts_the_countdown_again(window, monkeypatch):
     assert notice.closed
 
 
+def test_leaving_it_is_told_by_the_event_not_the_pointer(window, monkeypatch):
+    notice = window()
+    notice._hover(True)
+    # XWayland: the pointer still reads as over the window once it's left it.
+    monkeypatch.setattr(notice.root, "winfo_containing", lambda x, y: notice.root)
+    monkeypatch.setattr(notice.root, "winfo_rootx", lambda: 100)
+    monkeypatch.setattr(notice.root, "winfo_rooty", lambda: 100)
+    monkeypatch.setattr(notice.root, "winfo_width", lambda: 200)
+    monkeypatch.setattr(notice.root, "winfo_height", lambda: 100)
+    notice._hover(False, type("Event", (), {"x_root": 150, "y_root": 150})())  # into a child
+    assert notice.hovered
+    notice._hover(False, type("Event", (), {"x_root": 99, "y_root": 150})())
+    assert not notice.hovered
+
+
+def test_the_seconds_left_show_at_the_top_left_until_its_clicked(window):
+    notice = window()
+    notice.statuses[0] = dict(notice.statuses[0], stage=clip_claim.DONE)
+    notice.clip.poll()
+    notice.left_ms = notice.seconds * 1000
+    notice._draw_bar()
+    assert notice.countdown.cget("text") == f"{notice.seconds}s"
+    notice.left_ms = 3200
+    notice._draw_bar()
+    assert notice.countdown.cget("text") == "4s"
+    notice._on_click(type("Event", (), {"widget": notice.message})())
+    assert notice.pinned and notice.paused() and notice.countdown.winfo_manager() == ""
+    notice.left_ms = 1
+    notice._last_tick -= 1
+    notice._tick()
+    assert not notice.closed  # clicked in: it stays till it's closed
+
+
 def test_silence_offers_the_game_then_times_then_forever_and_tells_the_tray(window):
     notice = window()
     notice.statuses[0] = dict(notice.statuses[0], stage=clip_claim.DONE)
