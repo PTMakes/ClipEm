@@ -484,6 +484,21 @@ def test_fullscreen_shares_the_scrub_bar_and_goes_with_the_preview(preview):
     assert preview.fullscreen is None and not top.winfo_exists()
 
 
+def test_scrubbing_in_fullscreen_plays_on(preview):
+    # A frame shown fullscreen replaces the small picture's image: freed, it
+    # made every change to the small picture fail - play() too, so it froze.
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
+    _run(preview.root, 0.1)
+    preview.toggle_play(by_user=True)
+    preview.enter_fullscreen()
+    preview.show_frame(bytes(preview.size[0] * preview.size[1] * 3))
+    preview._drag(True)
+    preview.scrub_var.set(4.0)
+    preview._drag(False)
+    assert preview.playing and _FakeFrames.made[-1].args[1] == pytest.approx(4.0)
+    assert preview.picture.cget("text") == ""
+
+
 def test_fullscreen_waits_for_something_to_play(preview):
     preview.enter_fullscreen()  # nothing loaded yet
     assert preview.fullscreen is None

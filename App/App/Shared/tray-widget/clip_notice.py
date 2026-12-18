@@ -11,8 +11,8 @@ A clip is renamed and cut by whichever finishes it (the tray or ClipEm's OBS
 script) after OBS saves it, so until that's done (clip_claim.status) the
 buttons wait: Copy once it has its name, the rest once it's finished.
 
-The window closes by itself after Settings' number of seconds once the clip
-is ready, counting down at its top left - not while the mouse is over it (the
+The window closes by itself after Settings' number of seconds from when it
+opens (finishing the clip doesn't hold it), counting down at its top left - not while the mouse is over it (the
 countdown starts again from the top each time the mouse leaves it), and not at
 all once it's been clicked: then it stays until it's closed. Silence Notifications
 (at the top) stops these windows for a while: until the clip's game is
@@ -407,6 +407,7 @@ class NoticeWindow:
     def show(self):
         self.place()
         self.root.deiconify()
+        self._last_tick = time.monotonic()  # the countdown starts now it's up
         if sys.platform == "win32":
             self.root.after(10, lambda: _windows_no_activate(self.root, True))
         self.root.after(POLL_MS, self._tick)
@@ -516,7 +517,7 @@ class NoticeWindow:
         """No counting down: a preview playing by itself (Settings' autoplay),
         even with its sound, doesn't hold it open - a click on it does."""
         return (self.pinned or self.hovered or self.busy or self.confirming or self.editing
-                or (self.preview is not None and self.preview.fullscreen is not None) or self.clip.stage != READY)
+                or (self.preview is not None and self.preview.fullscreen is not None))
 
     def _hover(self, inside, event=None):
         # <Leave> also fires going into a child widget: check where the mouse
@@ -564,9 +565,9 @@ class NoticeWindow:
         bar = self.bar
         bar.delete("all")
         width = max(1, bar.winfo_width())
-        fraction = 1.0 if self.clip.stage != READY else max(0.0, self.left_ms / (self.seconds * 1000))
+        fraction = max(0.0, self.left_ms / (self.seconds * 1000))
         bar.create_rectangle(0, 0, width * fraction, self.px(3), fill=self.theme.ACCENT, width=0)
-        left = self.seconds if self.clip.stage != READY else max(0, -(-int(self.left_ms) // 1000))
+        left = max(0, -(-int(self.left_ms) // 1000))
         if self.pinned:
             self.countdown.pack_forget()
         else:

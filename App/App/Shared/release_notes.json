@@ -1,14 +1,11 @@
 [
   {
     "version": "1.5.4",
-    "date": "2026-12-16",
+    "date": "2026-12-18",
     "sections": {
       "New Features": [
-        "Input Overlay: record the keys, mouse buttons and controller you press, and show them over your clips in the editor and in exports. It's off until you turn it on in Settings > Input Overlay, and only sees the keys your overlay uses.",
-        "Overlay Editor: one view shows your chosen keys in a QWERTY layout beside a mouse with side buttons or a controller. Pick keys from a checklist with ALL, WASD+ and MOBA quick selections, build your own overlays, set colors in UI Customization, and use Test It to see it live on screen (nothing is recorded).",
-        "Input Overlay's i button shows what it can see right now and checks ClipEm's files against the signed release.",
-        "Clip-Saved Window: shown in the corner after each clip without taking focus from your game. You can rename the clip, change its game, Copy, Edit Now or Delete it, and preview it, with sound and fullscreen.",
-        "Silence Notifications stops that window until the game closes, for a while, or for good."
+        "Input Overlay: record the keys, mouse buttons and controller you press, and show them in an editable layout over your clips. It's off until you turn it on in Settings > Input Overlay",
+        "Clip-Saved Window: shown in the corner after each clip without taking focus from your game. You can rename the clip, change its game, Copy, Edit Now or Delete it, and preview it, with sound and fullscreen."
       ],
       "Improvements": [
         "Show in Folder and Open Clips Folder always bring File Explorer to the front.",

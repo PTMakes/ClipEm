@@ -283,6 +283,10 @@ class Preview:
         self.fs_sound = self.fs_volume_box = self.fs_volume_scale = None  # fullscreen's speaker and its volume
         self._fs_resize = None  # after() id: decoding at the new size, once it stops changing
         self._owner = None  # the notice's window, hidden while fullscreen
+        # The small picture's image, kept while fullscreen: frames there replace
+        # self.photo, and a freed image would make the small label's every
+        # config() fail - play() among them, which then never shows a frame.
+        self._small_photo = None
 
         self.frame = tk.Frame(parent, bg=theme.PANEL)
         # The play button over the picture: Tk draws a label's text over its image.
@@ -408,6 +412,7 @@ class Preview:
             return
         self.on_use()
         tk, theme, px = self.tk, self.theme, self.px
+        self._small_photo = self.photo
         top = self.fullscreen = tk.Toplevel(self.frame, bg="#000000")
         top.title("ClipEm preview")
         # On the notice's screen.
@@ -500,6 +505,7 @@ class Preview:
             # Always drawn again: the small picture's frame went with the
             # fullscreen one's PhotoImage, even if the size is the same.
             self._resize_to(preview_size(*self.video_size, self.box_width, self.max_height), force=True)
+        self._small_photo = None
 
     def _resize_to(self, size, force=False):
         """Frames this size from here on: decoding restarts at the same place."""

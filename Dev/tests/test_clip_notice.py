@@ -148,9 +148,9 @@ def test_delete_asks_in_the_window_and_cancel_puts_the_buttons_back(window):
     assert not notice.confirming and notice.actions.winfo_manager() == "pack" and notice.confirm.winfo_manager() == ""
 
 
-def test_the_countdown_waits_for_the_clip_and_the_mouse(window):
+def test_the_countdown_starts_at_once_and_waits_for_the_mouse(window):
     notice = window()
-    assert notice.paused()  # still finishing
+    assert notice.clip.stage != clip_notice.READY and not notice.paused()  # finishing doesn't hold it
     notice.statuses[0] = dict(notice.statuses[0], stage=clip_claim.DONE)
     notice.clip.poll()
     assert not notice.paused()
