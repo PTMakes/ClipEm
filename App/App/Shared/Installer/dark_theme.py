@@ -330,6 +330,9 @@ class RangeSlider(tk.Canvas):
     _span = RedSlider._span
     _round = RedSlider._round
 
+    def _length(self):  # _span measures with it
+        return self.winfo_width()
+
     def __init__(self, master, from_=0.0, to=1.0, start=None, end=None, min_gap=0.0, command=None, height=22, **kw):
         kw.setdefault("background", BG)
         kw.setdefault("highlightthickness", 0)

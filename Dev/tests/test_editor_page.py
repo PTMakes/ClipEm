@@ -137,7 +137,10 @@ def test_a_clip_opened_before_its_copy_is_finished_is_opened_again_from_it(tmp_p
         wanted, mark = "/media/Replay-x-extra.mkv", 5
     else:
         subprocess.run([FFMPEG, "-v", "error", "-y", "-i", str(staging / "Replay-x-extra.mkv"), "-map", "0", "-c", "copy",
-                        "-metadata", "CLIPEM_MARK=", str(folder / "Replay-x-tracks.mkv")], check=True)
+                        "-metadata", "CLIPEM_MARK=", str(staging / "Replay-x-tracks.mkv")], check=True)
+        # Finished aside and moved in whole, as clip_reexport.split_tracks does - the editor
+        # mustn't see it half written.
+        replace_file.replace(staging / "Replay-x-tracks.mkv", folder / "Replay-x-tracks.mkv")
         wanted, mark = None, None
     # The list is polled every few seconds.
     if not tools.wait_for("ed.info && ed.info.tracks.length === 3 && player.readyState >= 1", seconds=20):

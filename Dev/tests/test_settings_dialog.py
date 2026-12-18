@@ -867,8 +867,9 @@ def _cut_off_choices(root):
         for widget in _widgets(root):
             if not isinstance(widget, ttk.Combobox):  # shown or not (Element Settings, closed, too)
                 continue
-            font = tkfont.nametofont(widget.cget("font") or "TkTextFont") if not isinstance(
-                widget.cget("font"), tuple) else tkfont.Font(font=widget.cget("font"))
+            # cget gives a name, a tuple or (on Windows) a Tcl font object - Font(font=) takes each.
+            given = widget.cget("font")
+            font = tkfont.Font(root=widget, font=given if isinstance(given, tuple) else (str(given) or "TkTextFont"))
             # Its text area: `width` zeros wide (ttk sizes it so) - plus whatever it's stretched by.
             text_area = font.measure("0") * int(widget.cget("width"))
             stretched = widget.winfo_width() - widget.winfo_reqwidth() if widget.winfo_ismapped() else 0
