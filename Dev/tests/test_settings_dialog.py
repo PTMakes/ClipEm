@@ -852,3 +852,34 @@ def test_the_input_overlay_tab_saves_a_dragged_spot_and_clears_the_save_first_ba
     assert (saved["x"], saved["y"]) == (0.3, 0.7)
     assert "WheelUp" in saved["keys"]
     assert seen["bar"] and not seen.get("after")
+
+
+def _cut_off_choices(root):
+    """[(tab, combobox, text)] for every choice a dropdown in Settings can't show whole - its
+    list's entries as the closed box shows them, in its text area."""
+    import tkinter.font as tkfont
+    from tkinter import ttk
+
+    cut = []
+    for tab in root.layout["tabs"]:
+        root.layout["show_tab"](tab)
+        root.update()
+        for widget in _widgets(root):
+            if not isinstance(widget, ttk.Combobox):  # shown or not (Element Settings, closed, too)
+                continue
+            font = tkfont.nametofont(widget.cget("font") or "TkTextFont") if not isinstance(
+                widget.cget("font"), tuple) else tkfont.Font(font=widget.cget("font"))
+            # Its text area: `width` zeros wide (ttk sizes it so) - plus whatever it's stretched by.
+            text_area = font.measure("0") * int(widget.cget("width"))
+            stretched = widget.winfo_width() - widget.winfo_reqwidth() if widget.winfo_ismapped() else 0
+            room = text_area + max(0, stretched)
+            for text in [*widget.cget("values"), widget.get()]:
+                if font.measure(str(text)) > room:
+                    cut.append((tab, str(widget), str(text)))
+    return cut
+
+
+def test_no_dropdown_in_settings_cuts_off_what_it_offers(fake_obs_config, monkeypatch):
+    found = {}
+    _in_settings(monkeypatch, lambda root: found.update(cut=_cut_off_choices(root)))
+    assert found["cut"] == []

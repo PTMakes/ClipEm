@@ -4,7 +4,7 @@
     "date": "2026-12-18",
     "sections": {
       "New Features": [
-        "Input Overlay: record the keys, mouse buttons and controller you press, and show them in an editable layout over your clips. It's off until you turn it on in Settings > Input Overlay",
+        "Input Overlay: record the keys, mouse buttons, and controller inputs you press, and show them in an editable layout over your clips. It's off until you turn it on in Settings > Input Overlay.",
         "Clip-Saved Window: shown in the corner after each clip without taking focus from your game. You can rename the clip, change its game, Copy, Edit Now or Delete it, and preview it, with sound and fullscreen."
       ],
       "Improvements": [

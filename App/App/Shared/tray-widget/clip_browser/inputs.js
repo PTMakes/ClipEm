@@ -546,11 +546,29 @@ function spotXY(x, y) {
   return `X:${Math.round(x * frameBox.w)} Y:${Math.round(y * frameBox.h)}`;
 }
 
-function spotLabel(x, y) {
-  return `Custom (${spotXY(x, y)})`;
+// The overlay's centre where it's drawn now, in the frame's fractions - or null.
+function currentSpot() {
+  const overlay = currentOverlay();
+  if (!overlay || !ed.info) return null;
+  const frameBox = exportFrame();
+  const place = overlayPlacement(overlaySettings(), frameBox.w, frameBox.h, overlayChoice(), overlay.layout);
+  return { x: (place.left + place.width / 2) / frameBox.w, y: (place.top + place.height / 2) / frameBox.h };
 }
 
-// The Overlay list's last entry: opens Settings > Input Overlay's editor.
+// A typed X, Y (the centre, in the exported video's pixels) as a spot - the
+// overlay kept inside the frame, as a drag keeps it.
+function typedSpot(px, py) {
+  const overlay = currentOverlay();
+  const frameBox = exportFrame();
+  if (!overlay || !frameBox.w || !frameBox.h) return null;
+  const place = overlayPlacement(overlaySettings(), frameBox.w, frameBox.h, overlayChoice(), overlay.layout);
+  const halfW = Math.min(0.5, place.width / 2 / frameBox.w);
+  const halfH = Math.min(0.5, place.height / 2 / frameBox.h);
+  return { x: Math.round(clamp(px / frameBox.w, halfW, 1 - halfW) * 1000) / 1000,
+    y: Math.round(clamp(py / frameBox.h, halfH, 1 - halfH) * 1000) / 1000 };
+}
+
+// The Preset list's last entry: opens Settings > Input Overlay's editor.
 const EDIT_OVERLAYS = "edit-in-settings";
 
 function renderInputsPanel(panel) {
@@ -564,7 +582,7 @@ function renderInputsPanel(panel) {
   for (const overlay of ed.inputs.overlays) which.append(new Option(overlay.name, overlay.id));
   const line = new Option("──────────", "-");
   line.disabled = true;
-  which.append(line, new Option("Edit Overlays In Settings", EDIT_OVERLAYS));
+  which.append(line, new Option("Edit In Settings", EDIT_OVERLAYS));
   which.value = choice.overlay || "";
   which.addEventListener("change", () => {
     if (which.value === EDIT_OVERLAYS) {
@@ -574,7 +592,7 @@ function renderInputsPanel(panel) {
     }
     change(() => setOverlay({ overlay: which.value || null }));
   });
-  panel.append(el("span", "muted", "Overlay"), which);
+  panel.append(el("span", "muted", "Preset"), which);
   const where = el("select", "overlay-where");
   where.title = "Where the overlay goes - or drag it on the video";
   const saved = ed.inputs.settings;
@@ -583,15 +601,45 @@ function renderInputsPanel(panel) {
     : OVERLAY_CORNERS.find(([v]) => v === saved.position)[1];
   where.append(new Option(`As in Settings (${savedWhere})`, ""));
   for (const [value, label] of OVERLAY_CORNERS) where.append(new Option(label, value));
+  where.append(new Option("Custom", "moved"));
   const corner = choice.x == null ? null : spotCorner(choice.x, choice.y);
-  if (choice.x != null && !corner) where.append(new Option(spotLabel(choice.x, choice.y), "moved"));
   where.value = choice.x == null ? "" : corner || "moved";
   where.addEventListener("change", () => change(() => {
+    if (where.value === "moved") {
+      // Custom: from where it is now - then typed, or dragged, somewhere else.
+      const spot = currentSpot();
+      if (spot) setOverlay({ x: Math.round(spot.x * 1000) / 1000, y: Math.round(spot.y * 1000) / 1000 });
+      return;
+    }
     const spot = where.value ? cornerSpot(where.value) : null;
     if (where.value && !spot) return;
     setOverlay(spot || { x: null, y: null });
   }));
   panel.append(el("span", "muted", "Position"), where);
+  // Custom's X and Y: the centre, in the exported video's pixels - typed, or followed while dragged.
+  const coords = el("span", "overlay-coords");
+  coords.hidden = where.value !== "moved";
+  const frameBox = ed.info ? exportFrame() : { w: 0, h: 0 };
+  for (const [axis, size] of [["x", frameBox.w], ["y", frameBox.h]]) {
+    const input = el("input", `overlay-${axis}`);
+    input.type = "number";
+    input.min = 0;
+    input.max = size;
+    input.step = 1;
+    input.title = `The overlay's centre, ${axis === "x" ? "across" : "down"} the video, in pixels`;
+    if (choice.x != null) input.value = Math.round(choice[axis] * size);
+    input.addEventListener("change", () => {
+      const x = Number(coords.querySelector("input.overlay-x").value);
+      const y = Number(coords.querySelector("input.overlay-y").value);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      change(() => {
+        const spot = typedSpot(x, y);
+        if (spot) setOverlay(spot);
+      });
+    });
+    coords.append(el("span", "muted", axis.toUpperCase()), input);
+  }
+  panel.append(coords);
 
   const slider = (label, min, max, step, value, key, format) => {
     const input = el("input");
@@ -614,20 +662,19 @@ function renderInputsPanel(panel) {
   panel.append(closeButton());
 }
 
-// While it's dragged: Position shows where it is.
+// While it's dragged: Position shows Custom, and where it is.
 function showDraggedSpot(spot) {
   const where = $("panel").querySelector("select.overlay-where");
-  if (!where) return;
-  let option = where.querySelector('option[value="moved"]');
-  if (!option) {
-    option = new Option("", "moved");
-    where.append(option);
-  }
-  option.textContent = spotLabel(spot.x, spot.y);
+  const coords = $("panel").querySelector(".overlay-coords");
+  if (!where || !coords) return;
   where.value = "moved";
+  coords.hidden = false;
+  const frameBox = exportFrame();
+  coords.querySelector("input.overlay-x").value = Math.round(spot.x * frameBox.w);
+  coords.querySelector("input.overlay-y").value = Math.round(spot.y * frameBox.h);
 }
 
-// Edit Overlays In Settings: Settings on its Input Overlay page. Once this window is
+// Edit In Settings: Settings on its Input Overlay page. Once this window is
 // back in front, the overlays and Settings' look are fetched again, so what
 // was saved there shows here.
 function openOverlayEditor() {

@@ -205,7 +205,9 @@ body.resizing-sidebar * { pointer-events: none; }
   font-size: 12px;
 }
 #clip-filters label { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); cursor: pointer; }
-#clip-filters > label, .filter-row > label { flex: 1 1 0; min-width: 0; }
+.filter-row > label { flex: 1 1 0; min-width: 0; }
+/* Game and Date side by side while their choices fit whole - else each on its own line. */
+#clip-filters > label { flex: 1 1 auto; max-width: 100%; }
 #filter-search {
   flex-basis: 100%;
   min-width: 0;
@@ -219,7 +221,7 @@ body.resizing-sidebar * { pointer-events: none; }
 }
 #filter-search:focus { outline: 1px solid var(--accent); }
 #filter-search.active { border-color: var(--accent); }
-#clip-filters select { flex: 1 1 0; min-width: 0; padding: 2px 4px; font-size: 12px; }
+#clip-filters select { flex: 1 1 auto; max-width: 100%; padding: 2px 4px; font-size: 12px; }
 #clip-filters select.active { border-color: var(--accent); }
 #clip-filters input[type="checkbox"] { margin: 0; accent-color: var(--accent); cursor: pointer; }
 #clip-filters label:has(:checked), #clip-filters label:has(select.active) { color: var(--text); }
@@ -1244,6 +1246,10 @@ button.toggle.open { box-shadow: 0 0 0 2px var(--accent); }
 }
 
 #panel input.wide { width: 220px; }
+/* Position's Custom X and Y (inputs.js). */
+.overlay-coords { display: inline-flex; align-items: center; gap: 4px; }
+.overlay-coords[hidden] { display: none; }
+.overlay-coords input[type="number"] { width: 58px; }
 
 #export-bar { margin-top: 10px; }
 #discord-note { font-size: 12px; }

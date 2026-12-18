@@ -49,12 +49,18 @@ import key_overlay
 
 POSITION_LABELS = {"top-left": "Top left", "top-right": "Top right", "bottom-left": "Bottom left",
                    "bottom-right": "Bottom right"}
-CUSTOM_PREFIX = "Custom ("  # "Custom (X:960 Y:540)": the dragged spot's centre, in the screen's pixels
+# Its own spot: X and Y beside it say where (its centre, in the screen's pixels) - typed, or Test It dragged.
+CUSTOM_LABEL = "Custom"
 
 
-def custom_label(spot, screen):
-    """Position's text for a dragged spot (x, y fractions) on a screen (width, height)."""
-    return f"{CUSTOM_PREFIX}X:{round(spot[0] * screen[0])} Y:{round(spot[1] * screen[1])})"
+def _combobox(*args, **kw):
+    """A ttk.Combobox wide enough for its longest entry (dark_theme.FitCombobox, where it's there)."""
+    try:
+        import dark_theme
+
+        return dark_theme.FitCombobox(*args, **kw)
+    except (ImportError, AttributeError):
+        return ttk.Combobox(*args, **kw)
 
 
 KIND_LABELS = {"button": "Button", "bar": "Bar", "stick": "Stick", "label": "Label", "panel": "Shape"}
@@ -182,7 +188,9 @@ class OverlayEditor(tk.Frame):
         self.overlay_var = tk.StringVar()
         # Where the overlay's centre is, in fractions of the video, once it's dragged - else None.
         self.spot = (s["x"], s["y"]) if s["x"] is not None and s["y"] is not None else None
-        self.position_var = tk.StringVar(value=self._custom_label() if self.spot else POSITION_LABELS[s["position"]])
+        self.position_var = tk.StringVar(value=CUSTOM_LABEL if self.spot else POSITION_LABELS[s["position"]])
+        self.spot_x_var, self.spot_y_var = tk.StringVar(), tk.StringVar()
+        self._corner = s["position"]  # the last corner: where Custom starts from
         self.scale_var = tk.StringVar(value=str(round(s["scale"] * 100)))
         self.opacity_var = tk.StringVar(value=str(round(s["opacity"] * 100)))
         self.details_open = False
@@ -199,10 +207,23 @@ class OverlayEditor(tk.Frame):
         place = tk.Frame(self)
         place.pack(anchor="w")
         tk.Label(place, text="Corner:").pack(side="left")
-        self.position_combo = ttk.Combobox(place, textvariable=self.position_var, values=self._position_values(),
-                                           state="readonly", width=15)
+        self.position_combo = _combobox(place, textvariable=self.position_var, values=self._position_values(),
+                                        state="readonly", width=8)
         self.position_combo.pack(side="left", padx=(px(4), 0))
         self.position_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_position())
+        # Custom's X and Y: shown while it's Custom.
+        self.spot_box = tk.Frame(place)
+        screen = self._screen()
+        self.spot_spins = {}
+        for axis, var, size in (("X", self.spot_x_var, screen[0]), ("Y", self.spot_y_var, screen[1])):
+            tk.Label(self.spot_box, text=f"{axis}:").pack(side="left", padx=(px(6), 0))
+            spin = tk.Spinbox(self.spot_box, from_=0, to=size, increment=1, textvariable=var, width=5,
+                              command=self._on_spot_typed)
+            spin.pack(side="left")
+            spin.bind("<Return>", lambda _e: self._on_spot_typed())
+            spin.bind("<FocusOut>", lambda _e: self._on_spot_typed())
+            self.spot_spins[axis] = spin
+        self._show_spot()
         tk.Label(place, text="Size:").pack(side="left", padx=(px(10), 0))
         tk.Spinbox(place, from_=25, to=400, increment=5, textvariable=self.scale_var, width=4).pack(side="left")
         tk.Label(place, text="%  Opacity:").pack(side="left")
@@ -220,7 +241,7 @@ class OverlayEditor(tk.Frame):
         top = tk.Frame(self)
         top.pack(anchor="w", fill="x", pady=(px(4), 0))
         tk.Label(top, text="Preset:").pack(side="left")
-        self.overlay_combo = ttk.Combobox(top, textvariable=self.overlay_var, state="readonly", width=26)
+        self.overlay_combo = _combobox(top, textvariable=self.overlay_var, state="readonly", width=22)
         self.overlay_combo.pack(side="left", padx=(px(4), 0))
         self.overlay_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_pick())
         self.new_menu = tk.Menu(self, tearoff=False)
@@ -340,11 +361,11 @@ class OverlayEditor(tk.Frame):
         self.props_title.grid(row=row, column=0, columnspan=4, sticky="w")
         row += 1
         put(tk.Label(frame, text="Kind"), 0)
-        kind = put(ttk.Combobox(frame, textvariable=self.prop_vars["kind"], values=list(KIND_LABELS.values()),
+        kind = put(_combobox(frame, textvariable=self.prop_vars["kind"], values=list(KIND_LABELS.values()),
                                 state="readonly", width=8), 1)
         kind.bind("<<ComboboxSelected>>", lambda _e: self._set_from_combo("kind", KIND_LABELS))
         put(tk.Label(frame, text="Shape"), 2, padx=(px(6), 0))
-        shape = put(ttk.Combobox(frame, textvariable=self.prop_vars["shape"], values=list(SHAPE_LABELS.values()),
+        shape = put(_combobox(frame, textvariable=self.prop_vars["shape"], values=list(SHAPE_LABELS.values()),
                                  state="readonly", width=11), 3)
         shape.bind("<<ComboboxSelected>>", lambda _e: self._set_from_combo("shape", SHAPE_LABELS))
         row += 1
@@ -364,7 +385,7 @@ class OverlayEditor(tk.Frame):
         row += 1
         put(tk.Label(frame, text="Add input"), 0)
         self._input_choices = {input_overlays.input_label(name): name for name in input_overlays.all_inputs()}
-        add = put(ttk.Combobox(frame, textvariable=self.prop_vars["add_input"], values=list(self._input_choices),
+        add = put(_combobox(frame, textvariable=self.prop_vars["add_input"], values=list(self._input_choices),
                                state="readonly", width=22, height=18), 1, columnspan=3)
         add.bind("<<ComboboxSelected>>", lambda _e: self._on_add_input())
         row += 1
@@ -380,12 +401,12 @@ class OverlayEditor(tk.Frame):
                 self.number_spins[key] = spin
             row += 1
         put(tk.Label(frame, text="Bar"), 0)
-        self.direction_combo = put(ttk.Combobox(frame, textvariable=self.prop_vars["direction"],
+        self.direction_combo = put(_combobox(frame, textvariable=self.prop_vars["direction"],
                                                 values=list(DIRECTION_LABELS.values()), state="readonly", width=10), 1)
         self.direction_combo.bind("<<ComboboxSelected>>", lambda _e: self._set_from_combo("direction",
                                                                                           DIRECTION_LABELS))
         put(tk.Label(frame, text="Stick"), 2, padx=(px(6), 0))
-        self.stick_combo = put(ttk.Combobox(frame, textvariable=self.prop_vars["stick"],
+        self.stick_combo = put(_combobox(frame, textvariable=self.prop_vars["stick"],
                                             values=list(STICK_LABELS.values()), state="readonly", width=11), 3)
         self.stick_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_stick())
         row += 1
@@ -549,23 +570,69 @@ class OverlayEditor(tk.Frame):
     # --- Test It ------------------------------------------------------------
 
     def _position_values(self):
-        return list(POSITION_LABELS.values()) + ([self._custom_label()] if self.spot else [])
+        return list(POSITION_LABELS.values()) + [CUSTOM_LABEL]
 
-    def _custom_label(self):
-        return custom_label(self.spot, (self.winfo_screenwidth(), self.winfo_screenheight()))
+    def _screen(self):
+        return self.winfo_screenwidth(), self.winfo_screenheight()
+
+    def _show_spot(self):
+        """X and Y beside Corner while it's Custom, saying where."""
+        if self.position_var.get() == CUSTOM_LABEL and self.spot:
+            width, height = self._screen()
+            self.spot_x_var.set(str(round(self.spot[0] * width)))
+            self.spot_y_var.set(str(round(self.spot[1] * height)))
+            if not self.spot_box.winfo_manager():
+                self.spot_box.pack(side="left", after=self.position_combo)
+        elif self.spot_box.winfo_manager():
+            self.spot_box.pack_forget()
+
+    def _corner_spot(self, corner):
+        """Where the overlay's centre is in that corner, in fractions of the screen."""
+        width, height = self._screen()
+        box_layout = key_overlay.layout(self._themed())
+        settings = dict(self.settings, x=None, y=None, scale=self._scale(), position=corner)
+        unit, left, top = key_overlay.placement(settings, box_layout, width, height)
+        w, h = key_overlay.overlay_size(box_layout, unit)
+        return round((left + w / 2) / width, 4), round((top + h / 2) / height, 4)
+
+    def _scale(self):
+        try:
+            return min(4.0, max(0.25, int(self.scale_var.get()) / 100))
+        except ValueError:
+            return self.settings["scale"]
 
     def _on_position(self):
-        """A corner picked: the dragged spot is forgotten."""
-        if not self.position_var.get().startswith(CUSTOM_PREFIX) and self.spot:
+        """A corner picked: the spot is forgotten. Custom: from where it is now, to type or drag."""
+        corner = next((k for k, v in POSITION_LABELS.items() if v == self.position_var.get()), None)
+        if corner:
+            self._corner = corner
             self.spot = None
-            self.position_combo.config(values=self._position_values())
+        elif not self.spot:
+            self.spot = self._corner_spot(self._corner)
+        self._show_spot()
+        self._test_refresh()
+
+    def _on_spot_typed(self):
+        """X or Y typed: the overlay's centre there (kept on the screen)."""
+        if self.position_var.get() != CUSTOM_LABEL:
+            return
+        width, height = self._screen()
+        try:
+            x, y = float(self.spot_x_var.get()), float(self.spot_y_var.get())
+        except ValueError:
+            self._show_spot()
+            return
+        spot = (round(min(1.0, max(0.0, x / width)), 4), round(min(1.0, max(0.0, y / height)), 4))
+        if spot != self.spot:
+            self.spot = spot
             self._test_refresh()
+        self._show_spot()
 
     def set_spot(self, x, y):
         """Test It's overlay was dragged: its centre at x, y (fractions of the screen - the video)."""
         self.spot = (round(min(1.0, max(0.0, x)), 4), round(min(1.0, max(0.0, y)), 4))
-        self.position_combo.config(values=self._position_values())
-        self.position_var.set(self._custom_label())  # Test It follows (the trace)
+        self.position_var.set(CUSTOM_LABEL)  # Test It follows (the trace)
+        self._show_spot()
         self.set_status("Moved: the overlay goes there on clips - pick a corner to put it back in one.")
 
     def toggle_test(self):

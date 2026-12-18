@@ -937,7 +937,7 @@ def open_dialog(start_tab=None, highlight=()):
     def combo_row(label, width):
         nonlocal next_row
         tk.Label(frame, text=label).grid(row=next_row, column=0, sticky="w")
-        combo = ttk.Combobox(frame, state="disabled", width=width)
+        combo = dark_theme.FitCombobox(frame, state="disabled", width=width)  # its devices' names whole
         combo.grid(row=next_row, column=1, sticky="w", padx=(px(6), 0), pady=px(2))
         next_row += 1
         return combo

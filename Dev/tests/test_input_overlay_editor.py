@@ -589,17 +589,40 @@ def test_add_and_undo_are_above_the_picture_test_it_right_of_it_and_settings_bel
 
 def test_a_dragged_test_overlay_is_a_custom_spot_until_a_corner_is_picked(editor):
     assert editor.tester.on_moved == editor.set_spot  # Test It reports where it was dragged
+    width, height = editor.winfo_screenwidth(), editor.winfo_screenheight()
     editor.set_spot(0.3, 0.6)
-    custom = input_overlay_editor.custom_label((0.3, 0.6), (editor.winfo_screenwidth(), editor.winfo_screenheight()))
-    assert editor.position_var.get() == custom and custom.startswith("Custom (X:")
+    assert editor.position_var.get() == input_overlay_editor.CUSTOM_LABEL
+    # X and Y beside it say where: its centre, in the screen's pixels.
+    assert editor.spot_box.winfo_manager() == "pack"
+    assert (editor.spot_x_var.get(), editor.spot_y_var.get()) == (str(round(0.3 * width)), str(round(0.6 * height)))
     value = editor.value()
     assert (value["x"], value["y"], value["position"]) == (0.3, 0.6, "bottom-left")
-    assert custom in editor.position_combo.cget("values")
     editor.position_var.set("Top right")
     editor._on_position()
     value = editor.value()
     assert (value["x"], value["y"], value["position"]) == (None, None, "top-right")
-    assert not any(v.startswith("Custom (") for v in editor.position_combo.cget("values"))
+    assert not editor.spot_box.winfo_manager()
+
+
+def test_custom_x_and_y_can_be_typed(editor):
+    width, height = editor.winfo_screenwidth(), editor.winfo_screenheight()
+    editor.position_var.set("Top right")
+    editor._on_position()
+    editor.position_var.set(input_overlay_editor.CUSTOM_LABEL)  # Custom: from where it is now
+    editor._on_position()
+    assert editor.spot and editor.spot[0] > 0.5 and editor.spot[1] < 0.5  # top right
+    assert editor.spot_box.winfo_manager() == "pack"
+    editor.spot_x_var.set(str(width // 4))
+    editor.spot_y_var.set(str(height // 2))
+    editor._on_spot_typed()
+    assert editor.spot == pytest.approx((0.25, 0.5), abs=0.001)
+    assert (editor.value()["x"], editor.value()["y"]) == pytest.approx((0.25, 0.5), abs=0.001)
+    editor.spot_x_var.set("nonsense")
+    editor._on_spot_typed()  # put back as it was
+    assert editor.spot_x_var.get() == str(round(editor.spot[0] * width))
+    editor.spot_x_var.set(str(width * 5))  # kept on the screen
+    editor._on_spot_typed()
+    assert editor.spot[0] == 1.0
 
 
 def test_a_saved_spot_opens_as_custom(tmp_path):
@@ -612,11 +635,24 @@ def test_a_saved_spot_opens_as_custom(tmp_path):
     try:
         made = input_overlay_editor.OverlayEditor(root, {"x": 0.1, "y": 0.2}, user_dir=str(tmp_path),
                                                   tester=FakeTester())
-        assert made.position_var.get().startswith(input_overlay_editor.CUSTOM_PREFIX + "X:")
+        assert made.position_var.get() == input_overlay_editor.CUSTOM_LABEL
         assert (made.value()["x"], made.value()["y"]) == (0.1, 0.2)
     finally:
         root.destroy()
 
 
-def test_a_custom_spot_says_where_in_pixels():
-    assert input_overlay_editor.custom_label((0.5, 0.25), (1920, 1080)) == "Custom (X:960 Y:270)"
+def test_every_dropdown_shows_its_longest_choice_whole(editor):
+    import tkinter.font as tkfont
+    from tkinter import ttk
+
+    def combos(widget):
+        if isinstance(widget, ttk.Combobox):
+            yield widget
+        for child in widget.winfo_children():
+            yield from combos(child)
+
+    font = tkfont.nametofont("TkTextFont")
+    for combo in combos(editor):
+        room = font.measure("0") * int(combo.cget("width"))
+        for text in [*combo.cget("values"), combo.get()]:
+            assert font.measure(str(text)) <= room, (str(combo), text)

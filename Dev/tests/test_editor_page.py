@@ -613,8 +613,9 @@ def test_only_the_thumbnails_in_view_load_two_at_a_time(clips, page, monkeypatch
     tools = page(folder)
     tools.js(COUNT_THUMB_FETCHES)
     tools.call("Emulation.setDeviceMetricsOverride", width=1600, height=900, deviceScaleFactor=1, mobile=False)
-    in_view = tools.js("[...document.querySelectorAll('#clip-list .clip')].filter((li) =>"
-                       " li.getBoundingClientRect().top < list.getBoundingClientRect().bottom + 300).length")
+    # By the thumbnail's own box, as the page's IntersectionObserver (300px past the list) sees it.
+    in_view = tools.js("[...document.querySelectorAll('#clip-list .clip .thumb img')].filter((img) =>"
+                       " img.getBoundingClientRect().top < list.getBoundingClientRect().bottom + 300).length")
     assert 0 < in_view < 30
     assert tools.wait_for(f"{LOADED_THUMBS} >= {in_view}", 30), "the thumbnails in view didn't load"
     time.sleep(0.5)
@@ -905,6 +906,24 @@ def open_requests(tmp_path, monkeypatch):
     monkeypatch.setattr(clip_browser, "OPEN_REQUEST_PATH", str(tmp_path / "open-request.json"))
 
 
+# Every shown <select>'s choices whose text is wider than the box shows (less its arrow).
+CUT_OFF_SELECTS = """(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  const cut = [];
+  for (const select of document.querySelectorAll('select')) {
+    if (!select.offsetParent) continue;
+    const style = getComputedStyle(select);
+    ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const room = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 16;
+    for (const option of select.options) {
+      if (option.hidden || option.disabled) continue;
+      if (ctx.measureText(option.textContent).width > room) cut.push([select.id || select.className, option.textContent]);
+    }
+  }
+  return cut;
+})()"""
+
+
 def _clip(folder, name, seconds=2, size="160x90"):
     subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=s={size}:r=30:d={seconds}",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", str(folder / name)], check=True)
@@ -1010,11 +1029,12 @@ def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch)
     tools.js("document.querySelector('.inputs-row .toggle:not(.overlay-toggle)').click()")
     assert tools.js("!$('panel').hidden && $('panel').textContent.includes('Input overlay')")
     # Its first choice is which overlay: the edit's own, kept apart from Settings' - the presets
-    # among them, and last, Edit Overlays In Settings.
+    # among them, and last, Edit In Settings. Its label says Preset.
     names = tools.js("Array.from($('panel').querySelector('select.overlay-which').options).map((o) => o.value)")
     assert "user:Mine" in names and "preset:wasd-mouse" in names and "preset:controller" in names
     assert tools.js("$('panel').querySelector('select.overlay-which').options[" + str(len(names) - 1) + "]"
-                    ".textContent") == "Edit Overlays In Settings"
+                    ".textContent") == "Edit In Settings"
+    assert tools.js("$('panel').querySelector('select.overlay-which').previousElementSibling.textContent") == "Preset"
     tools.js("const o = $('panel').querySelector('select.overlay-which'); o.value = 'user:Mine'; "
              "o.dispatchEvent(new Event('change'))")
     assert tools.js("ed.inputs_overlay.overlay") == "user:Mine"
@@ -1082,9 +1102,18 @@ def test_the_input_overlay_drags_on_the_video_and_opens_the_overlay_editor(tmp_p
     before = tools.js(f"({sized}) && {centre}")
     assert before[0] > x + width / 8 and before[1] > y + height / 8  # where it was dropped
     assert tools.js("$('panel').querySelector('select.overlay-where').value") == "moved"
-    assert tools.js("$('panel').querySelector('select.overlay-where').selectedOptions[0].textContent") == \
-        "Custom (X:{} Y:{})".format(*(round(v) for v in tools.js(
-            "[ed.inputs_overlay.x * exportFrame().w, ed.inputs_overlay.y * exportFrame().h]")))
+    assert tools.js("$('panel').querySelector('select.overlay-where').selectedOptions[0].textContent") == "Custom"
+    # Custom's X and Y say where - its centre, in the video's pixels - and can be typed.
+    assert tools.js("$('panel').querySelector('.overlay-coords').hidden") is False
+    assert tools.js("[+$('panel').querySelector('input.overlay-x').value, +$('panel').querySelector('input.overlay-y')"
+                    ".value]") == [round(v) for v in tools.js(
+                        "[ed.inputs_overlay.x * exportFrame().w, ed.inputs_overlay.y * exportFrame().h]")]
+    frame_w, frame_h = tools.js("[exportFrame().w, exportFrame().h]")
+    tools.js(f"(() => {{ const x = $('panel').querySelector('input.overlay-x'); x.value = {frame_w // 2};"
+             f" $('panel').querySelector('input.overlay-y').value = {frame_h // 2};"
+             " x.dispatchEvent(new Event('change')); })()")
+    assert tools.js("[ed.inputs_overlay.x, ed.inputs_overlay.y]") == [0.5, 0.5]
+    tools.js("undo()")
     # The overlay and its spot are the panel's two lists; Done its one button.
     assert tools.js("$('panel').querySelectorAll('select').length") == 2
     assert tools.js("Array.from($('panel').querySelectorAll('button')).map((b) => b.textContent)") == ["Done"]
@@ -1101,7 +1130,7 @@ def test_the_input_overlay_drags_on_the_video_and_opens_the_overlay_editor(tmp_p
     spot = tools.js("ed.inputs_overlay")
     assert 0 < spot["x"] < 0.5 and 0 < spot["y"] < 0.5
 
-    # Edit Overlays In Settings opens Settings on Input Overlay (the clip's overlay stays as it was);
+    # Edit In Settings opens Settings on Input Overlay (the clip's overlay stays as it was);
     # coming back, Settings' look is fetched again.
     before_overlay = tools.js("overlayChoice().overlay")
     tools.js("const o = $('panel').querySelector('select.overlay-which'); o.value = 'edit-in-settings'; "
@@ -1116,3 +1145,20 @@ def test_the_input_overlay_drags_on_the_video_and_opens_the_overlay_editor(tmp_p
     assert tools.js("$('panel').querySelector('select.overlay-where').options[0].textContent") == \
         "As in Settings (X:{} Y:{})".format(*(round(v) for v in tools.js(
             "[0.25 * exportFrame().w, 0.75 * exportFrame().h]")))
+
+    # An open dropdown isn't closed by the clip list's refresh (every few seconds): while one is
+    # being chosen from, the panel and the export bar aren't rebuilt under it - then they catch up.
+    tools.js("window.heldWhich = $('panel').querySelector('select.overlay-which'); heldWhich.focus()")
+    tools.js("window.heldHeight = $('custom-height').options[0]")
+    tools.js("loadClips()")
+    time.sleep(0.5)
+    assert tools.js("heldWhich.isConnected && document.activeElement === heldWhich")
+    assert tools.js("heldHeight.isConnected")  # the export bar's lists kept, as they're the same
+    tools.js("heldWhich.blur()")
+    assert tools.wait_for("!heldWhich.isConnected")  # let go of: redrawn
+
+    # No dropdown on the page cuts off any of its choices.
+    # At a real window's size (the test window has none), the sidebar at its narrowest.
+    tools.call("Emulation.setDeviceMetricsOverride", width=1600, height=900, deviceScaleFactor=1, mobile=False)
+    tools.js("$('sidebar').style.width = '360px'; renderList()")
+    assert tools.js(CUT_OFF_SELECTS) == []

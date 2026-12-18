@@ -1936,9 +1936,13 @@ function renderExportBar() {
 }
 
 // The custom export's dropdowns: the clip's options, keeping what was
-// picked, with each bitrate's file size for the clip's current length.
+// picked, with each bitrate's file size for the clip's current length -
+// rebuilt only when they change (that closes an open list).
 function fillSelect(select, options, fallback) {
   const previous = select.value;
+  const signature = JSON.stringify(options);
+  if (select.dataset.signature === signature && select.options.length) return;
+  select.dataset.signature = signature;
   select.replaceChildren(...options.map(([value, label]) => {
     const option = el("option", null, label);
     option.value = value;

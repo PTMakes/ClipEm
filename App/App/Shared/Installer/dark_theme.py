@@ -146,6 +146,49 @@ def _title_bar(root):
     root.bind("<Map>", on_map, add="+")
 
 
+class FitCombobox(ttk.Combobox):
+    """A ttk.Combobox that's always wide enough to show the longest of its
+    values (and what it's set to) whole - widened, never narrowed below the
+    width it was made with, each time its values change."""
+
+    def __init__(self, master=None, **kw):
+        self._min_width = int(kw.get("width") or 10)
+        super().__init__(master, **kw)
+        self._fit()
+
+    def configure(self, cnf=None, **kw):
+        result = super().configure(cnf, **kw)
+        if "values" in kw or (isinstance(cnf, dict) and "values" in cnf):
+            self._fit()
+        return result
+
+    config = configure
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        if key == "values":
+            self._fit()
+
+    def set(self, value):
+        super().set(value)
+        self._fit()
+
+    def _fit(self):
+        import tkinter.font as tkfont
+
+        font = self.cget("font")
+        try:
+            font = tkfont.Font(font=font) if font else tkfont.nametofont("TkTextFont")
+        except tk.TclError:
+            return
+        zero = max(1, font.measure("0"))
+        texts = [str(v) for v in self.cget("values")] + [self.get()]
+        need = max([0] + [-(-font.measure(t) // zero) for t in texts]) + 1
+        width = max(self._min_width, need)
+        if int(self.cget("width")) != width:
+            super().configure(width=width)
+
+
 class RedSlider(tk.Canvas):
     """The editor's slider (clip_browser/app.css): a dark grooved bar with a
     tick every tenth, a red line from the start to the thumb, and a red thumb.

@@ -881,7 +881,9 @@ function renderBulkBar() {
   $("bulk-count").textContent = `${names.length} selected`;
   $("bulk-ok").disabled = !bulkReady();
   // Move All needs ClipEm's own window (its folder dialog).
-  bulkAction.querySelector('option[value="move"]').hidden = !(window.clipem && window.clipem.chooseFolder);
+  const move = bulkAction.querySelector('option[value="move"]');
+  const noMove = !(window.clipem && window.clipem.chooseFolder);
+  if (move.hidden !== noMove) move.hidden = noMove; // only when it changes: that closes the list
   for (const li of list.children) {
     const name = li.dataset.name;
     li.classList.toggle("picked", names.length > 1 && state.picked.has(name));
@@ -1492,6 +1494,22 @@ async function loadTheme() {
   document.dispatchEvent(new Event("clipem-theme"));
 }
 
+// A <select> being chosen from - open, or just used: a refresh redraw would
+// replace it and close it. Runs redraw once it's let go of instead (true), or
+// returns false when nothing is.
+function afterChoosing(redraw) {
+  const active = document.activeElement;
+  if (!active || active.tagName !== "SELECT" || !active.isConnected) return false;
+  if (!active.dataset.redrawPending) {
+    active.dataset.redrawPending = "1";
+    active.addEventListener("blur", () => {
+      delete active.dataset.redrawPending;
+      redraw();
+    }, { once: true });
+  }
+  return true;
+}
+
 // The file a clip is edited from (clip_browser.file_to_edit): its
 // "-extra.mkv", else its "-tracks.mkv", else the clip - or null if it isn't listed.
 function editSource(clips, name) {
@@ -1540,7 +1558,8 @@ async function loadClips(open = null) {
       select(name);
     } else {
       if (!first && newest && newest !== hadNewest) setStatus(`New clip: ${newest}`);
-      renderDetails();
+      // Only a refresh: not while a dropdown is open (redrawing it would close it).
+      if (!afterChoosing(renderDetails)) renderDetails();
     }
   } catch (err) {
     setStatus(`Can't reach ClipEm: ${err.message}`, true);
