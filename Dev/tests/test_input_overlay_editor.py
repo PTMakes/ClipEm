@@ -264,7 +264,7 @@ def test_a_drag_moves_and_its_corner_sizes(editor):
     drag(*corner, corner[0] + unit, corner[1])
     assert editor.element(element["id"])["w"] == pytest.approx(width + 1, abs=0.06)
     drag(2, 2, 3, 3)  # nothing there: nothing chosen, and what to add offered
-    assert editor.selected is None and editor.menus_shown == [editor.add_menu]
+    assert editor.selected is None and editor.add_list_shown()
 
 
 def test_the_picture_is_drawn_in_ui_customizations_colours(editor):
@@ -286,31 +286,77 @@ def test_the_preset_follows_the_allowed_keys(editor):
     assert {"W", "A", "Mouse1", "MouseBody", "Body", "LT"} <= ids
 
 
-def test_an_empty_spot_offers_what_to_add_there(editor, monkeypatch):
-    shown = []
-    monkeypatch.setattr(input_overlay_editor, "popup_menu", lambda menu, x, y: shown.append(menu))
+def test_an_empty_spot_offers_what_to_add_there(editor):
     editor.new_overlay("blank", "Mine")
     editor.redraw()
     unit, ox, oy = editor._view
     editor.show_add_menu(ox + 2 * unit, oy + unit)
-    assert shown == [editor.add_menu] and editor._add_at == (2.0, 1.0)
+    assert editor.add_list_shown() and editor._add_at == (2.0, 1.0)
+    # A list on the picture itself, headed "Add:" - not a popup over other apps.
+    assert editor.add_list.master is editor.canvas and editor.canvas.find_withtag("addlist")
+    assert editor.add_list.winfo_children()[0].cget("text") == "Add:"
+    editor.redraw()
+    assert editor.canvas.find_withtag("addlist")  # kept through a redraw
+    editor.add_list_buttons["label"].invoke()  # picked: added there, and the list goes
+    assert not editor.add_list_shown() and editor.element()["kind"] == "label"
+    assert (editor.element()["x"], editor.element()["y"]) == (2.0, 1.0)
+    editor.show_add_menu(ox + 2 * unit, oy + unit)
+    editor._press(_event(ox + 9 * unit, oy + 3 * unit))  # a click away only closes it
+    assert not editor.add_list_shown() and editor._drag is None
     element = editor.add_element("button", editor._add_at)
     assert (element["x"], element["y"]) == (2.0, 1.0) and editor.selected == element["id"]
     # Right-click on an empty spot too; on an element it chooses it.
     event = type("E", (), {"x": ox + 10 * unit, "y": oy + 10 * unit})()
     editor._right_press(event)
-    assert len(shown) == 2 and editor.selected is None
+    assert editor.add_list_shown() and editor.selected is None
     event.x, event.y = ox + 2.2 * unit, oy + 1.2 * unit
     editor._right_press(event)
-    assert editor.selected == element["id"] and len(shown) == 2
+    assert editor.selected == element["id"] and not editor.add_list_shown()
 
 
-def test_copy_and_remove_show_over_the_chosen_element(editor):
+def test_copy_remove_and_scale_show_under_the_picture_while_any_are_chosen(editor):
     editor.select("W")
-    editor.update()
-    assert editor.canvas.find_withtag("tools")
-    editor.select(None)
+    # In one place under the picture - never moved about over it.
+    assert editor.element_tools.winfo_manager() == "pack" and editor.element_tools.master is editor.details_button.master
     assert not editor.canvas.find_withtag("tools")
+    editor.select("A")
+    assert editor.element_tools.winfo_manager() == "pack"
+    editor.select(None)
+    assert not editor.element_tools.winfo_manager()
+
+
+def test_scale_sizes_the_chosen_together_gaps_and_all(editor):
+    ids = _three(editor)[:2]  # buttons at x 0 and 2
+    editor.select_many(ids)
+    before = [dict(editor.element(i)) for i in ids]
+    editor.scale_selection(2.0)
+    after = [editor.element(i) for i in ids]
+    assert after[0]["x"] == before[0]["x"] and after[1]["x"] == pytest.approx(before[1]["x"] * 2)
+    assert after[0]["w"] == pytest.approx(before[0]["w"] * 2) and after[1]["h"] == pytest.approx(before[1]["h"] * 2)
+    editor.scale_selection(0.5)
+    editor.scale_selection(0.001)  # never smaller than MIN_SIZE
+    assert min(e["w"] for e in editor.chosen()) >= input_overlays.MIN_SIZE - 1e-9
+    editor.undo()
+    editor.undo()
+    editor.undo()
+    assert [editor.element(i)["w"] for i in ids] == pytest.approx([b["w"] for b in before])
+
+
+def test_the_box_round_several_chosen_sizes_them_by_its_corner(editor):
+    ids = _three(editor)[:2]
+    editor.select_many(ids)
+    editor.redraw()
+    unit, ox, oy = editor._view
+    left, top, right, bottom = editor._group_box()
+    corner = (ox + right * unit + 3, oy + bottom * unit + 3)
+    assert editor._at(*corner) == (editor.selected, "group")
+    width = right - left
+    editor._press(_event(*corner))
+    editor._motion(_event(corner[0] + width * unit, corner[1] + (bottom - top) * unit))  # twice as big
+    editor._release(_event(corner[0] + width * unit, corner[1] + (bottom - top) * unit))
+    new = editor._group_box()
+    assert new[0] == left and new[2] - new[0] == pytest.approx(2 * width, abs=0.1)
+    assert editor.element(ids[1])["x"] == pytest.approx(2 * editor.element(ids[0])["x"] + 4.0, abs=0.1)
 
 
 def test_element_settings_are_closed_until_opened(editor):
@@ -389,11 +435,11 @@ def test_dragging_across_an_empty_spot_chooses_what_the_box_touches(editor):
     assert editor.selection == ids[1:3]
     editor._release(_event(ox + 1.5 * unit, oy - 0.05 * unit))
     assert editor.selection == ids[1:3] and editor.selected in ids[1:3]
-    assert editor.menus_shown == []  # a drag isn't a click: no Add menu
+    assert not editor.add_list_shown()  # a drag isn't a click: no Add list
     # A click on an empty spot still offers Add, and chooses nothing.
     editor._press(_event(ox + 6 * unit, oy + 2.4 * unit))
     editor._release(_event(ox + 6 * unit, oy + 2.4 * unit))
-    assert editor.selection == [] and editor.menus_shown == [editor.add_menu]
+    assert editor.selection == [] and editor.add_list_shown()
 
 
 def test_shift_or_ctrl_click_adds_and_takes_away_and_ctrl_a_chooses_all(editor):
@@ -535,21 +581,25 @@ def test_add_and_undo_are_above_the_picture_test_it_right_of_it_and_settings_bel
     assert editor.test_button.master is editor.canvas.master
     assert editor.test_button.winfo_x() >= editor.canvas.winfo_x() + editor.canvas.winfo_width()
     assert top(editor.test_button) < top(editor.canvas) + editor.canvas.winfo_height()
+    # Level with the picture's middle.
+    middle = top(editor.canvas) + editor.canvas.winfo_height() / 2
+    assert abs(top(editor.test_button) + editor.test_button.winfo_height() / 2 - middle) <= 2
     assert top(editor.details_button) > top(editor.canvas) + editor.canvas.winfo_height() - 1
 
 
 def test_a_dragged_test_overlay_is_a_custom_spot_until_a_corner_is_picked(editor):
     assert editor.tester.on_moved == editor.set_spot  # Test It reports where it was dragged
     editor.set_spot(0.3, 0.6)
-    assert editor.position_var.get() == input_overlay_editor.CUSTOM_LABEL
+    custom = input_overlay_editor.custom_label((0.3, 0.6), (editor.winfo_screenwidth(), editor.winfo_screenheight()))
+    assert editor.position_var.get() == custom and custom.startswith("Custom (X:")
     value = editor.value()
     assert (value["x"], value["y"], value["position"]) == (0.3, 0.6, "bottom-left")
-    assert input_overlay_editor.CUSTOM_LABEL in editor.position_combo.cget("values")
+    assert custom in editor.position_combo.cget("values")
     editor.position_var.set("Top right")
     editor._on_position()
     value = editor.value()
     assert (value["x"], value["y"], value["position"]) == (None, None, "top-right")
-    assert input_overlay_editor.CUSTOM_LABEL not in editor.position_combo.cget("values")
+    assert not any(v.startswith("Custom (") for v in editor.position_combo.cget("values"))
 
 
 def test_a_saved_spot_opens_as_custom(tmp_path):
@@ -562,7 +612,11 @@ def test_a_saved_spot_opens_as_custom(tmp_path):
     try:
         made = input_overlay_editor.OverlayEditor(root, {"x": 0.1, "y": 0.2}, user_dir=str(tmp_path),
                                                   tester=FakeTester())
-        assert made.position_var.get() == input_overlay_editor.CUSTOM_LABEL
+        assert made.position_var.get().startswith(input_overlay_editor.CUSTOM_PREFIX + "X:")
         assert (made.value()["x"], made.value()["y"]) == (0.1, 0.2)
     finally:
         root.destroy()
+
+
+def test_a_custom_spot_says_where_in_pixels():
+    assert input_overlay_editor.custom_label((0.5, 0.25), (1920, 1080)) == "Custom (X:960 Y:270)"

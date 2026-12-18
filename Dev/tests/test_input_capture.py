@@ -233,7 +233,9 @@ def test_settings_are_cleaned():
 
 @pytest.mark.parametrize("old, overlay", [
     ({"layout": "racing"}, "preset:all"), ({"layout": "keys", "keys": ["Q"]}, "preset:all"),
-    ({"overlay": "preset:wasd"}, "preset:all"), ({"overlay": "preset:controller"}, "preset:all"),
+    ({"overlay": "preset:wasd"}, "preset:all"), ({"overlay": "preset:fps"}, "preset:all"),
+    # Today's presets are kept.
+    ({"overlay": "preset:wasd-mouse"}, "preset:wasd-mouse"), ({"overlay": "preset:controller"}, "preset:controller"),
     ({"layout": "racing", "overlay": "user:Mine"}, "user:Mine"),
 ])
 def test_the_old_presets_and_layouts_are_all_selected_keys_now(old, overlay):

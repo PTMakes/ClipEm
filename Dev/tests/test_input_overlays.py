@@ -34,10 +34,39 @@ def _ids(overlay):
     return {e["id"]: e for e in overlay["elements"]}
 
 
-def test_the_preset_is_listed_first_and_isnt_a_file(tmp_path):
+def test_the_presets_are_listed_first_and_arent_files(tmp_path):
     listed = input_overlays.list_overlays(user_dir=str(tmp_path))
-    assert listed == [{"id": "preset:all", "name": "All Selected Keys", "preset": True}]
-    assert input_overlays.path_of("preset:all") is None
+    assert listed == [{"id": "preset:all", "name": "All Selected Keys", "preset": True},
+                      {"id": "preset:wasd-mouse", "name": "WASD+ and Mouse", "preset": True},
+                      {"id": "preset:controller", "name": "Controller Only", "preset": True}]
+    assert all(input_overlays.path_of(e["id"]) is None for e in listed)
+    assert input_capture.DEFAULT_SETTINGS["overlay"] == "preset:all"  # All Selected Keys stays the default
+
+
+def test_wasd_and_mouse_is_the_keys_packed_beside_a_small_mouse():
+    overlay = input_overlays.load_overlay("preset:wasd-mouse", settings={"keys": ["Q"], "controller": True})
+    boxes = _ids(overlay)
+    assert overlay["id"] == "preset:wasd-mouse" and overlay["name"] == "WASD+ and Mouse"
+    # Its own keys, whatever's allowed - and the mouse's buttons.
+    keys = input_overlays.overlay_keys(overlay)
+    assert {"Tab", "Shift", "Ctrl", "W", "A", "S", "D", "Space", "Mouse1", "Mouse2"} <= set(keys)
+    assert not input_overlays.overlay_uses_pad(overlay)
+    assert boxes["Tab"]["x"] == boxes["Shift"]["x"] == boxes["Ctrl"]["x"] == 0
+    assert boxes["Tab"]["y"] < boxes["Shift"]["y"] < boxes["Ctrl"]["y"]
+    assert boxes["A"]["y"] == boxes["S"]["y"] == boxes["D"]["y"] == boxes["Shift"]["y"] > boxes["W"]["y"]
+    assert boxes["A"]["x"] < boxes["W"]["x"] < boxes["S"]["x"]  # as on a keyboard
+    assert boxes["Space"]["y"] == boxes["Ctrl"]["y"] and boxes["Space"]["x"] > boxes["Ctrl"]["x"]
+    keys_right = boxes["D"]["x"] + boxes["D"]["w"]
+    mouse = [e for e in overlay["elements"] if e["id"].startswith(("Mouse", "Wheel"))]
+    assert min(e["x"] for e in mouse) - keys_right < 0.5  # close beside them
+    _left, _top, _width, height = input_overlays.bounds(overlay)
+    assert height < 3  # the mouse no taller than the three rows of keys
+
+
+def test_controller_only_is_just_the_controller():
+    overlay = input_overlays.load_overlay("preset:controller", settings={"keys": ["W", "Mouse1"], "controller": False})
+    assert overlay["id"] == "preset:controller" and input_overlays.overlay_keys(overlay) == []
+    assert input_overlays.overlay_uses_pad(overlay) and "Body" in _ids(overlay)
 
 
 def test_the_preset_is_the_allowed_keys_on_a_keyboard_then_the_mouse():

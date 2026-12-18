@@ -431,7 +431,9 @@ def test_inputs_payload_maps_the_presses_onto_the_edited_file(tmp_path, monkeypa
     import ui_colors
 
     assert overlay["layout"]["style"]["pressed"] == ui_colors.configured_overlay_style()["pressed"]  # the theme's
-    assert payload["overlays"] == [{"id": "preset:all", "name": "All Selected Keys"}]
+    assert payload["overlays"] == [{"id": "preset:all", "name": "All Selected Keys"},
+                                   {"id": "preset:wasd-mouse", "name": "WASD+ and Mouse"},
+                                   {"id": "preset:controller", "name": "Controller Only"}]
     # The edit's own overlay, else Settings'.
     input_overlays.save_user_overlay("user:Bars", _overlay(*RACING), str(tmp_path / "mine"))
     chosen = clip_browser.inputs_payload(str(path), _info(12.0), _settings(),

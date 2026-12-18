@@ -5,11 +5,13 @@ clip_browser/inputs.js in the editor.
 
 Where they are:
 
-- The one preset, "preset:all" - All Selected Keys: made here, not a file
-  (all_keys_overlay): the allowed keys where they are on a keyboard, and to
-  their right the mouse (if a mouse button is allowed) and the controller
-  (if controllers are recorded). The presets before it (WASD+, FPS,
-  Controller...) are this one now.
+- The presets (PRESETS), made here, not files:
+  "preset:all" - All Selected Keys, the default (all_keys_overlay): the
+  allowed keys where they are on a keyboard, and to their right the mouse
+  (if a mouse button is allowed) and the controller (if controllers are
+  recorded); "preset:wasd-mouse" - WASD+ and Mouse (wasd_mouse_overlay):
+  Tab, Shift, Ctrl, W A S D and Space, the mouse beside them; and
+  "preset:controller" - Controller Only (controller_overlay).
 - The user's own: App/Shared/input-overlays/<name>.json - ids "user:<name>"
   (kept by updates, as Settings are).
 
@@ -81,6 +83,8 @@ FORMAT = "clipem-input-overlay"
 VERSION = 1
 DEFAULT_ID = input_capture.ALL_KEYS_OVERLAY
 ALL_KEYS_NAME = "All Selected Keys"
+WASD_MOUSE_ID, WASD_MOUSE_NAME = input_capture.WASD_MOUSE_OVERLAY, "WASD+ and Mouse"
+CONTROLLER_ID, CONTROLLER_NAME = input_capture.CONTROLLER_OVERLAY, "Controller Only"
 KINDS = ("button", "bar", "stick", "label", "panel")
 SHAPES = ("rounded", "rect", "circle", "gamepad")
 # The "gamepad" shape: the union of these, in fractions of the element's box -
@@ -369,7 +373,7 @@ def read_file(path, name=None):
 
 
 def list_overlays(user_dir=None):
-    """[{"id", "name", "preset"}] - the preset, then the user's by name."""
+    """[{"id", "name", "preset"}] - the presets, then the user's by name."""
     found = []
     folder = user_dir or USER_DIR
     try:
@@ -386,13 +390,13 @@ def list_overlays(user_dir=None):
             continue
         found.append({"id": overlay_id, "name": overlay["name"], "preset": False})
     found.sort(key=lambda e: e["name"].lower())
-    return [{"id": DEFAULT_ID, "name": ALL_KEYS_NAME, "preset": True}] + found
+    return [{"id": overlay_id, "name": name, "preset": True} for overlay_id, name in PRESETS] + found
 
 
 def load_overlay(overlay_id, user_dir=None, settings=None):
-    """The overlay with this id - else the preset (an overlay that's gone or
-    broken still shows something). settings: input_capture's, for the
-    preset's keys and controller (else Settings' saved ones)."""
+    """The overlay with this id - else All Selected Keys (an overlay that's
+    gone or broken still shows something). settings: input_capture's, for
+    that preset's keys and controller (else Settings' saved ones)."""
     path = path_of(overlay_id, user_dir=user_dir) if str(overlay_id).startswith("user:") else None
     if path and os.path.isfile(path):
         try:
@@ -401,9 +405,15 @@ def load_overlay(overlay_id, user_dir=None, settings=None):
             return overlay
         except OverlayError:
             pass
-    settings = settings or input_capture.load_settings()
-    overlay = all_keys_overlay(settings["keys"], settings["controller"])
-    overlay["id"] = DEFAULT_ID
+    if overlay_id == WASD_MOUSE_ID:
+        overlay = wasd_mouse_overlay()
+    elif overlay_id == CONTROLLER_ID:
+        overlay = controller_overlay()
+    else:
+        settings = settings or input_capture.load_settings()
+        overlay = all_keys_overlay(settings["keys"], settings["controller"])
+        overlay_id = DEFAULT_ID
+    overlay["id"] = overlay_id
     return overlay
 
 
@@ -557,21 +567,22 @@ def keyboard_overlay(keys, name="Keyboard"):
     return all_keys_overlay(keys, False, name)
 
 
-def mouse_elements(keys, left=0.0, top=0.0):
+def mouse_elements(keys, left=0.0, top=0.0, scale=1.0):
     """A mouse: its two buttons, the wheel between them (its click, and a
     tick up or down above and below it), its body and two side buttons
     (back, forward) - each lit by its input if that's allowed, else just
-    drawn."""
+    drawn. scale: its size (1: 2.8 x 4.2 units)."""
     allowed = set(keys)
 
     def button(ident, x, y, w, h, corners, label=""):
-        return _el("button", ident, label, left + x, top + y, w, h, [ident] if ident in allowed else [],
-                   corners=corners)
+        return _el("button", ident, label, left + x * scale, top + y * scale, w * scale, h * scale,
+                   [ident] if ident in allowed else [], corners=[r * scale for r in corners])
 
     return [
         button("Mouse1", 0, 0, 1.34, 1.75, [1.0, 0.12, 0.12, 0.12]),
         button("Mouse2", 1.46, 0, 1.34, 1.75, [0.12, 1.0, 0.12, 0.12]),
-        _el("panel", "MouseBody", "", left, top + 1.87, 2.8, 2.33, corners=[0.12, 0.12, 1.3, 1.3]),
+        _el("panel", "MouseBody", "", left, top + 1.87 * scale, 2.8 * scale, 2.33 * scale,
+            corners=[r * scale for r in (0.12, 0.12, 1.3, 1.3)]),
         button("WheelUp", 1.12, 0.12, 0.56, 0.34, [0.17, 0.17, 0.06, 0.06], "▲"),
         button("Mouse3", 1.12, 0.52, 0.56, 0.71, [0.12] * 4),
         button("WheelDown", 1.12, 1.29, 0.56, 0.34, [0.06, 0.06, 0.17, 0.17], "▼"),
@@ -630,6 +641,32 @@ def all_keys_elements(keys, controller):
 
 def all_keys_overlay(keys, controller, name=ALL_KEYS_NAME):
     return normalize_overlay({"name": name, "style": ALL_KEYS_STYLE, "elements": all_keys_elements(keys, controller)})
+
+
+# WASD+ and Mouse: Tab, Shift and Ctrl down the left, W A S D beside them
+# (W over A and S, as on a keyboard), Space under, the mouse to their right
+# as tall as the keys - packed close. (key, x, y, width), in units.
+WASD_KEYS = (("Tab", 0, 0, 1.5), ("W", 3.0, 0, 1), ("Shift", 0, 1, 2.25), ("A", 2.25, 1, 1), ("S", 3.25, 1, 1),
+             ("D", 4.25, 1, 1), ("Ctrl", 0, 2, 1.5), ("Space", 1.5, 2, 3.75))
+WASD_MOUSE_SCALE = 0.65
+
+
+def wasd_mouse_elements():
+    elements = [_el("button", key, input_capture.KEYS[key][0], x, y, w - GAP, 1 - GAP, [key])
+                for key, x, y, w in WASD_KEYS]
+    right = max(e["x"] + e["w"] for e in elements) + 0.3
+    return elements + mouse_elements(MOUSE_BUTTONS, right, 0.0, WASD_MOUSE_SCALE)
+
+
+def wasd_mouse_overlay(name=WASD_MOUSE_NAME):
+    return normalize_overlay({"name": name, "style": ALL_KEYS_STYLE, "elements": wasd_mouse_elements()})
+
+
+def controller_overlay(name=CONTROLLER_NAME):
+    return normalize_overlay({"name": name, "style": ALL_KEYS_STYLE, "elements": gamepad_elements()})
+
+
+PRESETS = ((DEFAULT_ID, ALL_KEYS_NAME), (WASD_MOUSE_ID, WASD_MOUSE_NAME), (CONTROLLER_ID, CONTROLLER_NAME))
 
 
 def new_element(kind, overlay, x=0.0, y=0.0):

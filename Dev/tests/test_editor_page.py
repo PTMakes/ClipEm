@@ -1009,16 +1009,20 @@ def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch)
     # Its panel moves and sizes it.
     tools.js("document.querySelector('.inputs-row .toggle:not(.overlay-toggle)').click()")
     assert tools.js("!$('panel').hidden && $('panel').textContent.includes('Input overlay')")
-    # Its first choice is which overlay: the edit's own, kept apart from Settings'.
-    assert tools.js("Array.from($('panel').querySelector('select').options).map((o) => o.value)"
-                    ".includes('user:Mine')")
-    tools.js("const o = $('panel').querySelector('select'); o.value = 'user:Mine'; "
+    # Its first choice is which overlay: the edit's own, kept apart from Settings' - the presets
+    # among them, and last, Edit Overlays In Settings.
+    names = tools.js("Array.from($('panel').querySelector('select.overlay-which').options).map((o) => o.value)")
+    assert "user:Mine" in names and "preset:wasd-mouse" in names and "preset:controller" in names
+    assert tools.js("$('panel').querySelector('select.overlay-which').options[" + str(len(names) - 1) + "]"
+                    ".textContent") == "Edit Overlays In Settings"
+    tools.js("const o = $('panel').querySelector('select.overlay-which'); o.value = 'user:Mine'; "
              "o.dispatchEvent(new Event('change'))")
     assert tools.js("ed.inputs_overlay.overlay") == "user:Mine"
     assert tools.wait_for("currentOverlay() && currentOverlay().id === 'user:Mine'")
-    tools.js("const s = $('panel').querySelectorAll('select')[1]; s.value = 'bottom-right'; "
+    tools.js("const s = $('panel').querySelector('select.overlay-where'); s.value = 'bottom-right'; "
              "s.dispatchEvent(new Event('change'))")
     assert tools.js("ed.inputs_overlay.x > 0.5 && ed.inputs_overlay.y > 0.5")
+    assert tools.js("$('panel').querySelector('select.overlay-where').value") == "bottom-right"  # not Custom
 
 
 def test_the_input_overlay_drags_on_the_video_and_opens_the_overlay_editor(tmp_path, page, monkeypatch):
@@ -1077,7 +1081,18 @@ def test_the_input_overlay_drags_on_the_video_and_opens_the_overlay_editor(tmp_p
     assert moved["x"] is not None and moved["y"] is not None
     before = tools.js(f"({sized}) && {centre}")
     assert before[0] > x + width / 8 and before[1] > y + height / 8  # where it was dropped
-    assert tools.js("$('panel').querySelectorAll('select')[1].value") == "moved"
+    assert tools.js("$('panel').querySelector('select.overlay-where').value") == "moved"
+    assert tools.js("$('panel').querySelector('select.overlay-where').selectedOptions[0].textContent") == \
+        "Custom (X:{} Y:{})".format(*(round(v) for v in tools.js(
+            "[ed.inputs_overlay.x * exportFrame().w, ed.inputs_overlay.y * exportFrame().h]")))
+    # The overlay and its spot are the panel's two lists; Done its one button.
+    assert tools.js("$('panel').querySelectorAll('select').length") == 2
+    assert tools.js("Array.from($('panel').querySelectorAll('button')).map((b) => b.textContent)") == ["Done"]
+    # A corner picked shows as that corner, not as a custom spot.
+    tools.js("(() => { const w = $('panel').querySelector('select.overlay-where'); w.value = 'top-right';"
+             " w.dispatchEvent(new Event('change')); })()")
+    assert tools.js("$('panel').querySelector('select.overlay-where').value") == "top-right"
+    tools.js("undo()")
     tools.js("undo()")  # one undo step
     assert tools.js("ed.inputs_overlay === null || ed.inputs_overlay.x === null")
     # Dragged far past the edge, it stays on the video.
@@ -1086,13 +1101,18 @@ def test_the_input_overlay_drags_on_the_video_and_opens_the_overlay_editor(tmp_p
     spot = tools.js("ed.inputs_overlay")
     assert 0 < spot["x"] < 0.5 and 0 < spot["y"] < 0.5
 
-    # Overlay Editor... opens Settings on Input Overlay; coming back, Settings' look is fetched again.
-    tools.js("Array.from($('panel').querySelectorAll('button')).find((b) => b.textContent === 'Overlay Editor...')"
-             ".click()")
+    # Edit Overlays In Settings opens Settings on Input Overlay (the clip's overlay stays as it was);
+    # coming back, Settings' look is fetched again.
+    before_overlay = tools.js("overlayChoice().overlay")
+    tools.js("const o = $('panel').querySelector('select.overlay-which'); o.value = 'edit-in-settings'; "
+             "o.dispatchEvent(new Event('change'))")
     assert tools.wait_for("$('status').textContent.includes('Input Overlay')")
+    assert tools.js("overlayChoice().overlay") == before_overlay
+    assert tools.js("$('panel').querySelector('select.overlay-which').value") == (before_overlay or "")
     assert opened == [clip_browser.OVERLAY_SETTINGS_TAB]
     settings.update(x=0.25, y=0.75)
     tools.js("refreshOverlays()")
     assert tools.wait_for("ed.inputs.settings.x === 0.25 && ed.inputs.settings.y === 0.75")
-    assert tools.js("Array.from($('panel').querySelectorAll('select')[1].options)[0].textContent") == \
-        "As in Settings (its own spot)"
+    assert tools.js("$('panel').querySelector('select.overlay-where').options[0].textContent") == \
+        "As in Settings (X:{} Y:{})".format(*(round(v) for v in tools.js(
+            "[0.25 * exportFrame().w, 0.75 * exportFrame().h]")))

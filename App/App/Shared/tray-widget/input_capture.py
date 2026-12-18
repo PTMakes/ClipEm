@@ -118,8 +118,12 @@ QUICK_SELECTIONS = {
     "moba": ("MOBA", ["Q", "W", "E", "R", "D", "F", "1", "2", "3", "4", "B", "Tab", "Mouse1", "Mouse2"]),
     CONTROLLER_SELECTION: ("Controller", []),
 }
-# The one preset overlay: every allowed key, the mouse and the controller (input_overlays.py).
+# The preset overlays (input_overlays.PRESETS): every allowed key, the mouse and the
+# controller - the default; WASD+ and the mouse; and the controller alone.
 ALL_KEYS_OVERLAY = "preset:all"
+WASD_MOUSE_OVERLAY = "preset:wasd-mouse"
+CONTROLLER_OVERLAY = "preset:controller"
+PRESET_OVERLAYS = (ALL_KEYS_OVERLAY, WASD_MOUSE_OVERLAY, CONTROLLER_OVERLAY)
 DEFAULT_SETTINGS = {
     "record": False, "auto_show": True, "keys": QUICK_SELECTIONS["wasd"][1] + ["Mouse1", "Mouse2"],
     "controller": False,
@@ -163,9 +167,9 @@ def normalize_settings(saved):
     if "keys" in saved:
         settings["keys"] = clean_keys(saved["keys"])
     overlay = clean_overlay_id(saved.get("overlay"))
-    # The presets before "All Selected Keys" (WASD+, FPS, Controller...) - and
-    # the layouts before those - are all it now.
-    if overlay and overlay.startswith("user:"):
+    # Older presets (WASD+, FPS, Racing...) - and the layouts before those -
+    # are All Selected Keys now.
+    if overlay and (overlay.startswith("user:") or overlay in PRESET_OVERLAYS):
         settings["overlay"] = overlay
     if saved.get("position") in POSITIONS:
         settings["position"] = saved["position"]
