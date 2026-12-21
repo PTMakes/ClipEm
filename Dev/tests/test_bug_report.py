@@ -290,9 +290,11 @@ def test_the_error_a_report_was_sent_from_is_kept_redacted(install, temp_zips, m
         assert "error.txt" not in zf.namelist()  # Settings' own report: no error to keep
 
 
-def test_a_report_from_an_error_starts_with_it_without_the_home_folder(monkeypatch, tmp_path):
+def test_error_details_stay_out_of_the_public_draft(monkeypatch, tmp_path):
     import bug_report_dialog
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     text = bug_report_dialog.starting_description(f"Couldn't write {tmp_path}{os.sep}Videos{os.sep}a.mp4")
-    assert str(tmp_path) not in text and f"~{os.sep}Videos{os.sep}a.mp4" in text
+    assert str(tmp_path) not in text and "a.mp4" not in text
+    monkeypatch.setattr(bug_report, "_secrets", lambda: ["private-value"])
+    assert bug_report.public_description(f"{tmp_path} private-value") == f"~ {bug_report.REDACTED}"

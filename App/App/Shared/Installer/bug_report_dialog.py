@@ -2,8 +2,7 @@
 ClipEm's bug report relay (bug_report.py) or saved as a zip instead.
 
 Settings' Troubleshooting opens it, and so does every error popup's "Send Bug
-Report..." (popups.showerror), with that error to start the description and
-kept exactly in the report. The clip editor's page, which has no Tk, runs
+Report..." (popups.showerror), with the full error kept in the private report. The clip editor's page, which has no Tk, runs
 this file instead:
 
   bug_report_dialog.py [--title TEXT] [--message TEXT]
@@ -61,17 +60,13 @@ def _in_background(widget, work, on_done):
 
 
 def starting_description(error):
-    """The description a report from an error popup starts with: the error -
-    the home folder shortened to ~, as the description is posted publicly."""
-    home = os.path.expanduser("~")
-    if home and home not in ("~", os.sep):
-        error = error.replace(home, "~")
-    return f"I got this error:\n{error}\n\nWhat I was doing: "
+    """Keep diagnostic text and file names out of the public draft."""
+    return "ClipEm reported an error.\n\nWhat I was doing: " if error else ""
 
 
 def open_bug_report(parent, error=None, log=None, wait=False):
     """Opens the Send Bug Report window over parent. error: the error popup
-    it's sent from (popups.error_text()), which starts the description. wait: return
+    it's sent from (popups.error_text()), included privately. wait: return
     only once the window (and what it opens) has closed - for an error popup
     whose caller may close everything next."""
     log = log or (lambda message: None)
@@ -100,7 +95,7 @@ def open_bug_report(parent, error=None, log=None, wait=False):
     body = tk.Frame(dialog, padx=px(16), pady=px(12))
     body.pack(fill="both", expand=True)
     tk.Label(body, justify="left", wraplength=px(380),
-             text="What happened? What were you doing when it went wrong?").pack(anchor="w")
+             text="Public GitHub issue — describe what happened. Leave out personal details.").pack(anchor="w")
     description_text = tk.Text(body, width=52, height=8, wrap="word")
     description_text.pack(anchor="w", fill="x", pady=(px(6), 0))
     if error:
@@ -108,16 +103,26 @@ def open_bug_report(parent, error=None, log=None, wait=False):
         description_text.mark_set("insert", "end-1c")
     tk.Label(
         body, fg=dark_theme.MUTED, justify="left", wraplength=px(380),
-        text=("Your description is posted publicly as a GitHub issue. ClipEm's and OBS's logs and "
-              "a summary of this install (versions, settings and folder paths) are uploaded "
-              "privately." + (" So is the error, exactly as shown." if error else "")),
+        text="Private upload — ClipEm and OBS logs, settings and folder paths"
+             + (", and the original error." if error else "."),
     ).pack(anchor="w", pady=(px(6), 0))
+    fields = bug_report.public_fields()
+    tk.Label(body, justify="left", wraplength=px(380),
+             text=f"Public details — ClipEm {fields['version']} · {fields['platform']} · report ID").pack(anchor="w")
+    preview = {"active": False}
+
+    def edit_again():
+        preview["active"] = False
+        description_text.config(state="normal")
+        send_button.config(text="Preview")
+        edit_button.pack_forget()
+        description_text.focus_set()
 
     def set_sending(sending):
         state = "disabled" if sending else "normal"
         for child in dialog_buttons.winfo_children():
             child.config(state=state)
-        description_text.config(state=state)
+        description_text.config(state="disabled" if sending or preview["active"] else "normal")
         send_button.config(text="Sending..." if sending else "Send")
 
     def on_save_instead():
@@ -126,9 +131,21 @@ def open_bug_report(parent, error=None, log=None, wait=False):
         save_to_file()
 
     def on_send():
-        description = description_text.get("1.0", "end").strip()
+        description = bug_report.public_description(description_text.get("1.0", "end"))
         if not description:
             popups.showwarning(TITLE, "Describe what happened first.", parent=dialog)
+            return
+        if len(description.encode("utf-16-le")) > 10000:
+            popups.showwarning(TITLE, "Shorten the public description to 5,000 characters.", parent=dialog)
+            return
+        if not preview["active"]:
+            description_text.delete("1.0", "end")
+            description_text.insert("1.0", description)
+            description_text.see("1.0")
+            description_text.config(state="disabled")
+            preview["active"] = True
+            send_button.config(text="Send")
+            edit_button.pack(side="left", padx=px(4), before=send_button)
             return
         set_sending(True)
         _in_background(owner, lambda: bug_report.send_bug_report(description, error=error), on_sent)
@@ -192,7 +209,8 @@ def open_bug_report(parent, error=None, log=None, wait=False):
     dialog_buttons.pack(side="bottom", anchor="e", pady=(px(12), 0))
     tk.Button(dialog_buttons, text="Cancel", command=finish, width=10).pack(side="left", padx=px(4))
     tk.Button(dialog_buttons, text="Save to File Instead...", command=on_save_instead).pack(side="left", padx=px(4))
-    send_button = tk.Button(dialog_buttons, text="Send", command=on_send, width=10)
+    edit_button = tk.Button(dialog_buttons, text="Edit", command=edit_again)
+    send_button = tk.Button(dialog_buttons, text="Preview", command=on_send, width=10)
     send_button.pack(side="left", padx=px(4))
     dialog.bind("<Escape>", lambda _event: finish())
     dialog.protocol("WM_DELETE_WINDOW", finish)

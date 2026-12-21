@@ -115,6 +115,7 @@ Settings > Release Notes shows the whole history.
      the Windows app-capture helper and ClipEm's OBS plugin
    - the Linux OBS tarball
    - the ffmpeg Linux and Windows builds and their source tarball
+   - the Whisper Linux and Windows builds, fonts, speech and voice detection models, and source tarball
    - the Xft-repacked Linux Python
    - `install-manifest.json` (it also links the ffmpeg source tarball, which
      clipem.app's "Source code & licenses" section shows)
@@ -224,6 +225,7 @@ working.
 | Linux OBS | the build in `Dev/obs-install` (`libobsConfigVersion.cmake`) |
 | Linux Python | `LINUX_PYTHON_VERSION` and `LINUX_PYTHON_PBS_TAG` in `release.sh` |
 | Electron (clip editor window) | `ELECTRON_VERSION` in `App/App/Shared/Installer/editor_window.py` |
+| Local captions | Whisper, model and font pins in `Dev/build/build-whisper.sh` |
 | ffmpeg | `FFMPEG_TAG`, `FFMPEG_COMMIT`, `X264_COMMIT` and `BUILD_REV` in `Dev/build/build-ffmpeg.sh` |
 
 The clip editor (`tray-widget/clip_browser.py` and `clip_browser/`) runs in
@@ -319,6 +321,19 @@ of `Scripts/clip_post.py`.
 
 To move to a newer FFmpeg, update `FFMPEG_TAG` and `FFMPEG_COMMIT` (and
 optionally `X264_COMMIT`) at the top of the script, then run it with `--force`.
+
+## Local captions
+
+The editor transcribes audio on the user's computer. The first transcription
+requires an internet connection to fetch the platform archive, selected speech
+model and voice detector. Subsequent transcriptions use the installed files.
+The editor removes temporary audio after each job and clears abandoned
+transcription files when it acquires the editor lock on startup.
+
+Run `Dev/build/build-whisper.sh` to prepare both archives, the corresponding
+source and the five model files in `Dev/dist/whisper/`. The release script
+includes their hashes and URLs in the signed install manifest. Keep the file
+names in `tray-widget/captions.py` aligned with the model pins when upgrading.
 
 ## ClipEm OBS plugin
 

@@ -1524,7 +1524,11 @@ button.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(
   color: var(--muted);
 }
 
-#status.error { color: var(--cut); }
+#save-state { flex: none; color: var(--muted); font-size: 12px; }
+#save-state:empty { display: none; }
+#retry-save[hidden] { display: none; }
+:is(button, [tabindex="0"]):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#save-state.error, #status.error { color: var(--cut); }
 
 #status-actions { display: flex; flex: none; gap: 10px; }
 #status-actions[hidden] { display: none; }

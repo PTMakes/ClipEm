@@ -238,10 +238,10 @@ if [[ "$ALLOW_DIRTY" == 0 ]] && is_dirty; then
   [[ -n "$PRE_COMMIT_MSG" ]] || die "Aborted - nothing was modified"
 fi
 
-# Preflight, lint/tests, shared, Linux OBS, ffmpeg, Python, manifest,
+# Preflight, lint/tests, shared, Linux OBS, ffmpeg, Whisper, Python, manifest,
 # Windows installer, portable bundle, signing - plus the optional ones
 # (editor screenshot for a real release; upload; website + commit for a real release).
-STEP_TOTAL=$((12 + WINDOWS_TESTS + (DEV == 0 ? 1 : 0) + (${#PRE_COMMIT_MSG} > 0 ? 1 : 0) + (UPLOAD == 1 ? (DEV == 1 ? 1 : 3) : 0)))
+STEP_TOTAL=$((13 + WINDOWS_TESTS + (DEV == 0 ? 1 : 0) + (${#PRE_COMMIT_MSG} > 0 ? 1 : 0) + (UPLOAD == 1 ? (DEV == 1 ? 1 : 3) : 0)))
 
 VERSION_MANIFEST="$WEBSITE_UPDATES/install-manifest.json"
 [[ -f "$VERSION_MANIFEST" ]] || die "Current manifest not found: $VERSION_MANIFEST"
@@ -406,6 +406,15 @@ LINUX_FFMPEG="$RELEASE_DIR/ffmpeg-$FFMPEG_VERSION-linux-x86_64.tar.gz"
 WINDOWS_FFMPEG="$RELEASE_DIR/ffmpeg-$FFMPEG_VERSION-windows-x86_64.zip"
 FFMPEG_SOURCE="$RELEASE_DIR/ffmpeg-$FFMPEG_VERSION-source.tar.gz"
 
+step "Whisper for local captions"
+"$SCRIPT_DIR/build/build-whisper.sh"
+mapfile -t whisper_assets < <("$SCRIPT_DIR/build/build-whisper.sh" --list-assets)
+WHISPER_FILES=()
+for asset in "${whisper_assets[@]}"; do
+  cp "$asset" "$RELEASE_DIR/"
+  WHISPER_FILES+=("$RELEASE_DIR/${asset##*/}")
+done
+
 step "Xft-enabled portable Linux Python (see build/repack-linux-python-xft.sh)"
 "$SCRIPT_DIR/build/repack-linux-python-xft.sh" "$LINUX_PYTHON_VERSION" "$LINUX_PYTHON_PBS_TAG"
 LINUX_PYTHON_XFT_NAME="cpython-${LINUX_PYTHON_VERSION}+${LINUX_PYTHON_PBS_TAG}-x86_64-unknown-linux-gnu-install_only-xft.tar.gz"
@@ -422,6 +431,8 @@ python3 "$SCRIPT_DIR/release/generate_install_manifest.py" \
   --linux-ffmpeg "$LINUX_FFMPEG" \
   --windows-ffmpeg "$WINDOWS_FFMPEG" \
   --ffmpeg-source "$FFMPEG_SOURCE" \
+  --linux-whisper "${WHISPER_FILES[0]}" --windows-whisper "${WHISPER_FILES[1]}" \
+  --whisper-source "${WHISPER_FILES[2]}" --whisper-models "${WHISPER_FILES[@]:3}" \
   --windows-obs-version "$WINDOWS_OBS_VERSION" \
   --windows-python-version "$WINDOWS_PYTHON_VERSION" \
   --windows-python-pbs-tag "$WINDOWS_PYTHON_PBS_TAG" \
@@ -508,6 +519,7 @@ fi
 RELEASE_FILES=(
   "$SHARED_ZIP" "$LINUX_OBS_TAR" "$LINUX_PYTHON_XFT_TAR"
   "$LINUX_FFMPEG" "$WINDOWS_FFMPEG" "$FFMPEG_SOURCE"
+  "${WHISPER_FILES[@]}"
   "$RELEASE_DIR/ClipEmSetupWindows.exe" "$APP_DIR/App/Shared/Installer/Scripts/ClipEmSetupLinux.sh"
   "$PORTABLE_ZIP" "$WINDOWS_PORTABLE_ZIP" "$RELEASE_DIR/build-info.json"
   "$RELEASE_DIR/install-manifest.json" "$RELEASE_DIR/install-manifest.json.sig"

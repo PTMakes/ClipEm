@@ -2394,9 +2394,12 @@ def open_dialog(start_tab=None, highlight=()):
             if exc is not None:
                 popups.showwarning("Clip Folder", f"Couldn't finish: {exc}", parent=root)
             elif result["skipped"] or result["failed"]:
-                lines = [f"{len(result['skipped'])} already in the new folder, so left where they are."
-                         if result["skipped"] else ""]
-                lines += [f"{name}: {why}" for name, why in result["failed"][:5]]
+                lines = [f"{name}: left in place because a related file already exists in the new folder."
+                         for name in result["skipped"]]
+                lines += [f"{name}: {why}" for name, why in result["failed"]]
+                if len(lines) > 10:
+                    log.warning("Clip folder transfer: %s", lines)
+                    lines = lines[:10] + [f"See the log for {len(lines) - 10} more."]
                 popups.showwarning("Clip Folder", f"{result['done']} done.\n" + "\n".join(filter(None, lines)),
                                    parent=root)
             for child in button_frame.winfo_children():

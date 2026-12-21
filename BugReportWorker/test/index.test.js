@@ -177,8 +177,8 @@ test("the logs stay private: only the description, version and platform are publ
   const [{ title, body, labels }] = issues;
   assert.equal(title, "[App report] It crashed");
   assert.match(body, /^```text\nIt crashed\n```\n/);
-  assert.match(body, /\*\*ClipEm version:\*\* 1\.4\.8/);
-  assert.match(body, /\*\*Platform:\*\* Linux/);
+  assert.match(body, /\*\*ClipEm version:\*\* `1\.4\.8`/);
+  assert.match(body, /\*\*Platform:\*\* `Linux`/);
   assert.ok(body.includes(`private report \`${id}\``));
   assert.ok(!body.includes("system-info"));
   assert.deepEqual(labels, ["bug-report", "from-app"]);
@@ -204,8 +204,14 @@ test("a description can't break out of its code block", async () => {
 test("version and platform can't add Markdown or lines to the issue", async () => {
   await worker.fetch(reportWith({ version: "1.0\n# Heading`*", platform: "<b>[x]</b>" }), fakeEnv());
   const [{ body }] = issues;
-  assert.ok(body.includes("**ClipEm version:** 1.0  # Heading"));
-  assert.ok(body.includes("**Platform:** b  x  /b"));
+  assert.ok(body.includes("**ClipEm version:** `1.0  # Heading`"));
+  assert.ok(body.includes("**Platform:** `b  x  /b`"));
+});
+
+test("public metadata stays literal", async () => {
+  await worker.fetch(reportWith({ version: "@user #42", platform: "GH-12" }), fakeEnv());
+  assert.ok(issues[0].body.includes("`@user #42`"));
+  assert.ok(issues[0].body.includes("`GH-12`"));
 });
 
 test("missing version and platform read unknown", async () => {

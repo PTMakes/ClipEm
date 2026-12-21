@@ -89,6 +89,30 @@ function start() {
     win.webContents.on("will-navigate", (event, target) => {
       if (new URL(target).origin !== origin) event.preventDefault();
     });
+    // A pending write can defer close. Wait for it before closing, and
+    // give the user a way back to the edit when the write failed.
+    let waitingForSave = false;
+    win.webContents.on("will-prevent-unload", async () => {
+      if (waitingForSave || !win) return;
+      waitingForSave = true;
+      const current = win;
+      try {
+        const saved = await current.webContents.executeJavaScript("finishEdits()");
+        if (current.isDestroyed()) return;
+        if (saved) {
+          current.close();
+        } else if (dialog.showMessageBoxSync(current, {
+          type: "warning", message: "The latest edit could not be saved.",
+          buttons: ["Keep editing", "Discard and close"], defaultId: 0, cancelId: 0,
+        }) === 1) {
+          current.destroy();
+        }
+      } catch (err) {
+        console.error("Could not finish saving the edit", err);
+      } finally {
+        waitingForSave = false;
+      }
+    });
     win.on("closed", () => { win = null; });
     win.maximize();
     win.show();

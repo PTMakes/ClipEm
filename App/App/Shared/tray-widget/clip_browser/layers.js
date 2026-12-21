@@ -933,7 +933,7 @@ async function refreshLibrary() {
 // The edit on screen first: what's on the timeline now is what counts as used.
 async function deleteAsset(asset) {
   try {
-    await flushSave();
+    if (!await flushSave()) return;
     await api("api/asset-delete", { id: asset.id });
     await refreshLibrary();
   } catch (err) {
@@ -943,7 +943,7 @@ async function deleteAsset(asset) {
 
 async function cleanAssets() {
   try {
-    await flushSave();
+    if (!await flushSave()) return;
     const { removed } = await api("api/assets-clean", {});
     await refreshLibrary();
     setStatus(`Deleted ${removed} unused file${removed === 1 ? "" : "s"}.`);

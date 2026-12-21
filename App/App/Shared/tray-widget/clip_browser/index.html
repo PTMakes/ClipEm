@@ -59,12 +59,12 @@
     <div id="sound-banner" class="banner" hidden>Click anywhere to turn on hover sound</div>
     <ul id="clip-list" aria-label="Clips, newest first"></ul>
     <p id="empty" class="muted" hidden>No clips yet - save one with your clip hotkey.</p>
-    <div id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize the clip list"
+    <div id="sidebar-resizer" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Resize the clip list"
          title="Drag to resize the clip list - double-click for its default width"></div>
   </aside>
   <main id="main">
     <header id="toolbar">
-      <button id="toggle-sidebar" title="Show or hide the clip list (Tab)" aria-pressed="true"><svg class="arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5 5 8l5.5 5.5"/></svg>Clips</button>
+      <button id="toggle-sidebar" title="Show or hide the clip list (F6)" aria-pressed="true"><svg class="arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5 5 8l5.5 5.5"/></svg>Clips</button>
       <div class="title-row">
         <label id="out-name-wrap" title="The clip's name - type a new one and press Enter to rename it and its copies">
           <input id="out-name" type="text" spellcheck="false" autocomplete="off" aria-label="Clip name">
@@ -78,6 +78,8 @@
         <button id="status-copy" class="link" title="Copy this error">Copy</button>
         <button id="status-report" class="link" title="Send a bug report about this error">Send Bug Report</button>
       </span>
+      <span id="save-state" role="status"></span>
+      <button id="retry-save" hidden>Retry save</button>
       <button id="open-settings" title="Open ClipEm Settings">Settings</button>
       <button id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
       <button id="redo" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
@@ -140,7 +142,7 @@
     </div>
     <!-- Outside #editor: it takes its room from the video, so the tracks stay put. -->
     <div id="panel" hidden></div>
-    <div id="splitter" role="separator" aria-orientation="horizontal"
+    <div id="splitter" tabindex="0" aria-label="Resize tracks with Up or Down. Home resets." role="separator" aria-orientation="horizontal"
          title="Drag to resize the video and the tracks (double-click to reset)" hidden></div>
     <section id="editor" hidden>
       <div id="transport">
@@ -230,6 +232,8 @@
   </dialog>
   <script src="browser.js"></script>
   <script src="layers.js"></script>
+  <script src="project.js"></script>
+  <script src="persistence.js"></script>
   <script src="editor.js"></script>
   <script src="inputs.js"></script>
   <script src="captions.js"></script>

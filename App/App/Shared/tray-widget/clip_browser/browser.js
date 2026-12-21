@@ -71,7 +71,7 @@ async function api(path, body) {
   const options = body === undefined ? {} : {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ folder: state.folder, ...body }),
   };
   // A POST is something the user did: it goes before the thumbnails.
   const res = await (body === undefined ? fetch(path, options) : userJob(fetch(path, options)));
@@ -218,7 +218,7 @@ $("status-copy").addEventListener("click", async () => {
 $("status-report").addEventListener("click", () => {
   if (!statusError) return;
   const message = statusError;
-  // ClipEm's Send Bug Report window opens, this error starting its description.
+  // The report window keeps this error in the private attachment.
   api("api/bug-report", { title: "ClipEm Editor", message })
     .catch((err) => setStatus(`${message} (and Send Bug Report didn't open: ${err.message})`, true));
 });
@@ -453,16 +453,19 @@ const FOLDER_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 
 const TAG_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.25 2.25h5.2l6.3 6.3-5.2 5.2-6.3-6.3z"/><circle cx="5.25" cy="5.25" r="1.1"/></svg>';
 const TRASH_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.6 6.5v4.5M9.4 6.5v4.5"/></svg>';
 
+function relatedFiles(clip) {
+  return [clip.tracks_file, clip.small_file, clip.extra_file, clip.inputs_file].filter(Boolean);
+}
+
+const DELETE_DETAILS = "Saved edits, tags and export history for these clips will also be removed.";
+
 async function deleteClip(name) {
   const clip = state.clips.find((c) => c.name === name);
   if (!clip) return;
-  const copies = [clip.tracks_file, clip.small_file].filter(Boolean);
-  const also = copies.length ? `\n\nIts ${copies.length === 1 ? "copy" : "copies"} go too: ${copies.join(", ")}` : "";
-  if (!window.confirm(`Move ${name} to the ${TRASH_NAME}?${also}`)) return;
-  if (state.hovering) stopHover(state.hovering.thumb);
-  hoverVideo.removeAttribute("src");
-  hoverVideo.load();
-  if (state.selected === name) closeClip(); // lets go of the file first
+  const copies = relatedFiles(clip);
+  const also = copies.length ? `\n\nRelated files: ${copies.join(", ")}` : "";
+  if (!window.confirm(`Move ${name} to the ${TRASH_NAME}?${also}\n\n${DELETE_DETAILS}`)) return;
+  if (!await releaseFiles([name])) return;
   try {
     await api("api/delete", { name });
     await loadClips();
@@ -483,7 +486,7 @@ async function renameClip(name, typed) {
     return;
   }
   const wasOpen = state.selected === name;
-  await releaseFiles([name]);
+  if (!await releaseFiles([name])) return;
   let renamed = null;
   let error = null;
   try {
@@ -960,21 +963,22 @@ async function releaseFiles(names) {
   hoverVideo.removeAttribute("src");
   hoverVideo.load();
   if (state.selected && names.includes(state.selected)) {
+    if (!await finishEdits()) return false;
     closeClip();
     player.removeAttribute("src");
     player.load();
   }
-  await ed.saving;
+  return true;
 }
 
 async function deleteClips(names) {
   const lines = names.map((name) => {
     const clip = state.clips.find((c) => c.name === name);
-    const copies = clip ? [clip.tracks_file, clip.small_file].filter(Boolean) : [];
+    const copies = clip ? relatedFiles(clip) : [];
     return copies.length ? `${name} (and ${copies.join(", ")})` : name;
   });
-  if (!window.confirm(`Move these ${names.length} clips to the ${TRASH_NAME}?\n\n${lines.join("\n")}`)) return false;
-  await releaseFiles(names);
+  if (!window.confirm(`Move these ${names.length} clips to the ${TRASH_NAME}?\n\n${lines.join("\n")}\n\n${DELETE_DETAILS}`)) return false;
+  if (!await releaseFiles(names)) return false;
   try {
     const result = await api("api/delete-many", { names });
     await loadClips();
@@ -993,7 +997,7 @@ async function deleteClips(names) {
 const MOVE_POLL_MS = 300;
 
 async function moveClips(names, to) {
-  await releaseFiles(names);
+  if (!await releaseFiles(names)) return false;
   let status;
   try {
     status = await api("api/move", { names, to });
@@ -1302,6 +1306,15 @@ function setSidebarWidth(width) {
   window.dispatchEvent(new Event("resize"));
 }
 
+$("sidebar-resizer").addEventListener("keydown", (e) => {
+  if (!["ArrowLeft", "ArrowRight", "Home"].includes(e.key)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === "Home") return $("sidebar-resizer").dispatchEvent(new Event("dblclick"));
+  setSidebarWidth($("sidebar").offsetWidth + (e.key === "ArrowRight" ? 24 : -24));
+  try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String($("sidebar").offsetWidth)); } catch { /* unavailable */ }
+});
+
 $("sidebar-resizer").addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
   e.preventDefault();
@@ -1364,8 +1377,8 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (typingIn(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
-  // Tab only toggles when nothing has focus, so keyboard focus moves as usual.
-  if (e.key === "Tab" && !e.shiftKey && e.target === document.body) {
+  // Keep Tab available for normal keyboard navigation.
+  if (e.key === "F6" && !e.shiftKey) {
     e.preventDefault();
     setSidebarHidden(!document.body.classList.contains("sidebar-hidden"));
     return;
@@ -1395,7 +1408,10 @@ if (window.clipem && window.clipem.chooseFolder) {
     try {
       const path = await window.clipem.chooseFolder(state.folder);
       if (!path) return; // cancelled
+      if (!await finishEdits()) return;
+      closeClip();
       const shown = await api("api/folder", { path });
+      listRequest++;
       state.clips = [];
       state.selected = null;
       state.picked = new Set();
@@ -1518,7 +1534,9 @@ function editSource(clips, name) {
 }
 
 // open: the clip to open if none is (one just renamed), else the newest.
+let listRequest = 0;
 async function loadClips(open = null) {
+  const request = ++listRequest;
   try {
     // Tags saved while the list was on its way may not be in it: ask again
     // (not just skip it - a rename's, delete's or move's list has to be shown).
@@ -1527,6 +1545,12 @@ async function loadClips(open = null) {
       const tagChanges = state.tagChanges;
       data = await api("api/clips");
       if (tagChanges === state.tagChanges || tries >= 3) break;
+    }
+    if (request !== listRequest) return;
+    if (state.folder && !samePath(state.folder, data.folder)) {
+      if (!await finishEdits()) return;
+      closeClip();
+      state.picked.clear();
     }
     const newest = data.clips[0] && data.clips[0].name;
     const hadNewest = state.clips[0] && state.clips[0].name;

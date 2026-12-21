@@ -69,15 +69,19 @@ export default function DownloadSection() {
   const platform: Platform = chosen ?? (detected === "linux" ? "linux" : "windows");
   const supported = detected !== "unsupported";
   const [copied, setCopied] = useState(false);
+  const [manualCopy, setManualCopy] = useState(false);
 
   async function copyCommand() {
     try {
       await navigator.clipboard.writeText(LINUX_INSTALL_COMMAND);
+      setManualCopy(false);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      // Clipboard API unavailable or permission denied - the command is
-      // still plain selectable text, so this is a soft failure.
+      setCopied(false);
+      setManualCopy(true);
+      const command = document.getElementById("install-command");
+      if (command) window.getSelection()?.selectAllChildren(command);
     }
   }
 
@@ -123,7 +127,7 @@ export default function DownloadSection() {
       ) : (
         <>
           <div className="command-box">
-            <code>{LINUX_INSTALL_COMMAND}</code>
+            <code id="install-command">{LINUX_INSTALL_COMMAND}</code>
             <button type="button" className="copy-button" onClick={copyCommand}>
               {copied ? "Copied!" : "Copy"}
             </button>
@@ -131,6 +135,7 @@ export default function DownloadSection() {
               {copied ? "Install command copied to clipboard" : ""}
             </span>
           </div>
+          {manualCopy && <p role="status">Copy the selected command with Ctrl+C or your device’s Copy menu.</p>}
           {VERSION_LABEL}
           <p className="platform-note">
             Downloads and verifies OBS, a portable Python, and ClipEm&apos;s

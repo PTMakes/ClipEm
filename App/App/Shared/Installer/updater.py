@@ -503,6 +503,10 @@ def carry_over_preserved(live_dir, staged_dir, preserved=None):
             shutil.copy2(src, dest)
 
 
+class RecoveryError(UpdateError):
+    """Rollback failed. Leave the backup intact for manual recovery."""
+
+
 def swap_in(staged_dir, dest_dir, backup_dir, preserved=None, reset=()):
     """Moves every entry of staged_dir (except the top-level `preserved`
     ones, default PRESERVED_RELATIVE_PATHS) into dest_dir by rename, first
@@ -526,13 +530,22 @@ def swap_in(staged_dir, dest_dir, backup_dir, preserved=None, reset=()):
             staged = os.path.join(staged_dir, name)
             if os.path.lexists(staged):
                 os.replace(staged, dest)
-    except BaseException:
+    except BaseException as error:
+        failures = []
         for name, had_previous in reversed(moved):
             dest = os.path.join(dest_dir, name)
-            if os.path.lexists(dest) and not os.path.lexists(os.path.join(staged_dir, name)):
-                _remove_path(dest)
-            if had_previous:
-                os.replace(os.path.join(backup_dir, name), dest)
+            try:
+                if os.path.lexists(dest) and not os.path.lexists(os.path.join(staged_dir, name)):
+                    _remove_path(dest)
+                if had_previous:
+                    os.replace(os.path.join(backup_dir, name), dest)
+            except OSError as exc:
+                failures.append(f"{name}: {exc}")
+        if failures:
+            raise RecoveryError(
+                f"Update failed ({error}). Could not restore all files. Keep the backup at {backup_dir} "
+                f"for recovery. Failed entries: {', '.join(failures)}"
+            ) from error
         raise
 
 
@@ -561,10 +574,12 @@ def apply_update(manifest=None, preserved=None):
     manifest_version = manifest["version"]
     staging_dir = os.path.join(SHARED_DIR, STAGING_DIR_NAME)
     backup_dir = os.path.join(SHARED_DIR, BACKUP_DIR_NAME)
-    for leftover in (staging_dir, backup_dir):
-        shutil.rmtree(leftover, ignore_errors=True)
-    os.makedirs(staging_dir)
+    if os.path.lexists(backup_dir):
+        return False, f"An earlier update left a backup at {backup_dir}. Check it and move it aside before updating."
+    shutil.rmtree(staging_dir, ignore_errors=True)
+    completed = False
     try:
+        os.makedirs(staging_dir)
         zip_path = os.path.join(staging_dir, "shared.zip")
         download_file(entry["url"], zip_path, entry["sha256"])
 
@@ -588,9 +603,18 @@ def apply_update(manifest=None, preserved=None):
 
         carry_over_preserved(SHARED_DIR, extracted_shared, preserved)
         swap_in(extracted_shared, SHARED_DIR, backup_dir, preserved, reset)
+        completed = True
         return True, f"Updated ClipEm to version {manifest_version}."
+    except RecoveryError as exc:
+        return False, str(exc)
     except Exception as exc:
         return False, f"Update failed (previous version kept): {exc}"
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)
-        shutil.rmtree(backup_dir, ignore_errors=True)
+        if completed:
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        else:
+            try:
+                os.rmdir(backup_dir)  # only an empty backup after a full rollback
+            except OSError:
+                pass

@@ -17,7 +17,6 @@ const MIN_SLIDER_DB = -30; // the slider's left end means "muted"
 const MUTE_DB = -60;
 const MAX_DB = 12;
 const MIN_SPAN = 0.05;
-const SAVE_DELAY_MS = 400;
 const EXPORT_POLL_MS = 500;
 const SYNC_TOLERANCE = 0.12;
 const DRAG_THRESHOLD_PX = 4;
@@ -50,7 +49,9 @@ const ed = {
   future: [],
   pending: null, // snapshot from the start of an edit still in progress
   saveTimer: null,
-  saving: Promise.resolve(),
+  saving: Promise.resolve(true),
+  dirty: false,
+  key: null,
   discord: null,
   custom: null, // the custom export's options: {heights, fps, video_kbps, audio_kbps}
   missing: [],
@@ -162,172 +163,15 @@ function trackTitle(index) {
 }
 
 // ---------------------------------------------------------------------------
-// The project: trim + cuts <-> the kept ranges clip_edit.py exports
-// ---------------------------------------------------------------------------
-
-function keepRanges() {
-  const [start, end] = ed.trim;
-  const cuts = ed.cuts.filter(([a, b]) => b > start && a < end).sort((x, y) => x[0] - y[0]);
-  const keep = [];
-  let pos = start;
-  for (const [a, b] of cuts) {
-    if (a > pos) keep.push([pos, a]);
-    pos = Math.max(pos, b);
-  }
-  if (end > pos) keep.push([pos, end]);
-  return keep.filter(([a, b]) => b - a >= MIN_SPAN);
-}
-
-function loadKeep(keep) {
-  if (!keep.length) {
-    ed.trim = [0, defaultEnd()];
-    ed.cuts = [];
-    return;
-  }
-  ed.trim = [keep[0][0], keep[keep.length - 1][1]];
-  ed.cuts = keep.slice(1).map((segment, i) => [keep[i][1], segment[0]]);
-}
-
-function project() {
-  return { version: 2, keep: keepRanges(), tracks: ed.tracks, master_db: ed.master_db, crop: ed.crop || null,
-    sources: ed.sources, clip_start: ed.clip_start, fade_in: ed.fade_in, fade_out: ed.fade_out, layers: ed.layers,
-    inputs_overlay: ed.inputs_overlay, captions: ed.captions };
-}
-
-// The exported video's height before any scaling: the crop's, or the clip's.
-function outputHeight() {
-  return ed.crop ? ed.crop.h : ed.info.height;
-}
-
-function keptLength() {
-  return keepRanges().reduce((sum, [a, b]) => sum + b - a, 0);
-}
-
-function snapshot() {
-  return JSON.stringify({ trim: ed.trim, cuts: ed.cuts, tracks: ed.tracks, master_db: ed.master_db,
-    crop: ed.crop || null, sources: ed.sources, clip_start: ed.clip_start, fade_in: ed.fade_in,
-    fade_out: ed.fade_out, layers: ed.layers, inputs_overlay: ed.inputs_overlay, captions: ed.captions });
-}
-
-function restore(snap) {
-  const data = JSON.parse(snap);
-  ed.trim = data.trim;
-  ed.cuts = data.cuts;
-  ed.tracks = data.tracks;
-  ed.master_db = data.master_db || 0;
-  ed.crop = data.crop || null;
-  ed.sources = data.sources || "auto";
-  ed.clip_start = data.clip_start || 0;
-  ed.fade_in = data.fade_in || 0;
-  ed.fade_out = data.fade_out || 0;
-  ed.layers = data.layers || [];
-  ed.inputs_overlay = data.inputs_overlay || null;
-  ed.captions = data.captions || null;
-  captionsChanged(); // captions.js
-  if (ed.captionCue && !selectedCue()) ed.captionCue = null;
-  ed.region = null;
-  if (ed.item && !findItem(ed.item)) ed.item = null;
-  syncSources();
-}
-
-// An edit made in one go (a click) - or, with beginEdit/endEdit, one made
-// over many events (a drag, a slider) - is one undo step.
-function change(fn) {
-  beginEdit();
-  fn();
-  endEdit();
-}
-
-function beginEdit() {
-  if (ed.pending === null) ed.pending = snapshot();
-}
-
-function endEdit() {
-  if (ed.pending === null) return;
-  const before = ed.pending;
-  ed.pending = null;
-  if (snapshot() === before) return;
-  if (!keepRanges().length) {
-    restore(before);
-    setStatus("That would remove the whole clip.", true);
-  } else {
-    ed.history.push(before);
-    ed.future = [];
-  }
-  edited();
-}
-
-// Something changed (mid-edit too): redraw and save soon.
-function edited() {
-  captionsChanged(); // captions.js
-  if (typeof renderCrop === "function") renderCrop(); // view.js
-  renderTimeline();
-  renderPanel();
-  renderCaptionsSidebar(); // captions.js
-  renderToolbar();
-  renderExportBar(); // its warnings follow the edit, not the save
-  renderMaster();
-  scheduleSave();
-}
-
-function undo() {
-  if (!ed.history.length) return;
-  ed.future.push(snapshot());
-  restore(ed.history.pop());
-  edited();
-}
-
-function redo() {
-  if (!ed.future.length) return;
-  ed.history.push(snapshot());
-  restore(ed.future.pop());
-  edited();
-}
-
-function scheduleSave() {
-  clearTimeout(ed.saveTimer);
-  ed.saveTimer = setTimeout(flushSave, SAVE_DELAY_MS);
-}
-
-function flushSave() {
-  clearTimeout(ed.saveTimer);
-  ed.saveTimer = null;
-  const name = ed.name;
-  if (!name) return ed.saving;
-  const body = { name, project: project(), edited: !isUnedited() };
-  ed.saving = ed.saving.then(async () => {
-    try {
-      const result = await api("api/project", body);
-      // The list's "Edited" mark and Status filter, now rather than at the next poll.
-      const clip = state.clips.find((c) => c.name === name);
-      if (clip && clip.edited !== body.edited) {
-        clip.edited = body.edited;
-        // Its built-in tags follow (the server's say so at the next poll too).
-        if (Array.isArray(clip.tags)) clip.tags = [...autoTags(clip), ...clip.tags.filter((t) => !BUILT_IN_TAGS.includes(t))];
-        renderList();
-      }
-      if (ed.name === name) {
-        ed.discord = result.discord;
-        if (result.custom) ed.custom = result.custom; // follows the crop
-        renderExportBar();
-      }
-    } catch (err) {
-      setStatus(`Couldn't save the edit: ${err.message}`, true);
-    }
-  });
-  return ed.saving;
-}
-
-// ---------------------------------------------------------------------------
 // Loading a clip
 // ---------------------------------------------------------------------------
 
-function select(name) {
+async function select(name) {
   if (state.selected === name) {
     renderDetails();
     return;
   }
-  if (ed.name && ed.saveTimer) flushSave();
+  if (ed.dirty && !await finishEdits()) return;
   state.selected = name;
   for (const li of list.children) li.classList.toggle("selected", li.dataset.name === name);
   setStatus("");
@@ -366,9 +210,10 @@ function playerReady() {
 
 // Stops showing the selected clip and lets go of its files (before it's deleted).
 function closeClip() {
-  if (ed.name && ed.saveTimer) flushSave();
+  saveStatus("");
   ed.loadToken++;
   ed.name = null;
+  ed.key = null;
   ed.info = null;
   teardownAudio();
   teardownLayers();
@@ -385,6 +230,7 @@ async function loadEditor(name) {
   $("out-name-ext").textContent = (name.match(/\.[^.]+$/) || [""])[0];
   $("export-done").hidden = true; // that was another clip's export
   ed.name = null;
+  ed.key = null;
   ed.info = null;
   teardownAudio();
   teardownLayers();
@@ -402,12 +248,16 @@ async function loadEditor(name) {
   }
   if (token !== ed.loadToken) return;
   ed.name = name;
+  ed.key = data.key;
+  ed.appliedCaptions = null;
+  saveStatus("");
   ed.info = data.info;
+  ed.defaults = data.defaults;
   ed.tracks = data.project.tracks;
   ed.master_db = data.project.master_db || 0;
+  ed.clip_start = data.project.clip_start || 0;
   loadKeep(data.project.keep);
   ed.crop = data.project.crop || null;
-  ed.clip_start = data.project.clip_start || 0;
   ed.fade_in = data.project.fade_in || 0;
   ed.fade_out = data.project.fade_out || 0;
   ed.layers = data.project.layers || [];
@@ -448,6 +298,7 @@ async function loadEditor(name) {
   ed.sources = data.project.sources || (muted ? "chosen" : "auto");
   syncSources();
   setupAudio(name);
+  if (data.pending_captions) acceptCaptions(data.pending_captions);
   renderDetails();
   for (const track of ed.info.tracks) loadPeaks(name, track.index, token);
 }
@@ -517,39 +368,6 @@ function renderToolbar() {
   $("reset").disabled = !ready || isUnedited();
 }
 
-// Nothing changed - in one track, or (no index) in the whole clip.
-function isUnedited(index) {
-  // The Full Editor's own choice of sub-tracks isn't an edit.
-  const auto = (t) => ed.sources === "auto" && (t.index === 0 || t.index === DESKTOP);
-  const plain = (t) => !t.volume_db && !t.offset && !hasEffects(t) && (!t.muted || auto(t)) && !t.regions.length &&
-    !t.fade_in && !t.fade_out;
-  if (index !== undefined) return plain(trackOf(index));
-  const [start, end] = ed.trim;
-  return start <= 0.001 && Math.abs(end - defaultEnd()) <= 0.001 && !ed.cuts.length && !ed.crop &&
-    !ed.layers.length && !ed.clip_start && !ed.fade_in && !ed.fade_out && !ed.captions && ed.tracks.every(plain);
-}
-
-function resetEdits() {
-  change(() => {
-    ed.trim = [0, defaultEnd()];
-    ed.cuts = [];
-    ed.crop = null;
-    ed.tracks = ed.tracks.map((t) => ({ index: t.index, volume_db: 0, offset: 0, muted: false, level: false,
-      gate_db: null, mono: false, fade_in: 0, fade_out: 0, regions: [] }));
-    ed.layers = [];
-    ed.clip_start = 0;
-    ed.fade_in = 0;
-    ed.fade_out = 0;
-    ed.item = null;
-    ed.selection = null;
-    ed.sources = "auto";
-    ed.captions = null;
-    ed.captionCue = null;
-    syncSources();
-  });
-}
-
-// ---------------------------------------------------------------------------
 // Timeline
 // ---------------------------------------------------------------------------
 
@@ -1738,6 +1556,7 @@ document.addEventListener("pointerdown", (e) => {
 masterSlider.addEventListener("input", () => {
   beginEdit();
   ed.master_db = Number(masterSlider.value);
+  renderToolbar();
   renderMaster();
   scheduleSave();
 });
@@ -2023,8 +1842,9 @@ async function startExport(preset) {
   if (!ed.name) return;
   setStatus("");
   try {
-    await flushSave();
-    const body = { name: ed.name, preset };
+    const key = ed.key;
+    if (!await flushSave() || key !== ed.key) return;
+    const body = { name: ed.name, key, preset };
     if (preset === "custom") {
       body.custom = customSettings();
       // ClipEm's own window has a save dialog (editor-window/preload.js);
@@ -2036,6 +1856,7 @@ async function startExport(preset) {
       }
     }
     $("export-done").hidden = true;
+    if (key !== ed.key) return;
     body.solo = [...ed.solo]; // what's heard is what's exported
     showExportProgress(await api("api/export", body));
     pollExport();
@@ -2197,6 +2018,15 @@ function saveEditorHeight() {
     else localStorage.setItem(EDITOR_HEIGHT_KEY, String(Math.round(editorHeight)));
   } catch (err) { /* storage unavailable - just not remembered */ }
 }
+
+$("splitter").addEventListener("keydown", (e) => {
+  if (!["ArrowUp", "ArrowDown", "Home"].includes(e.key)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  editorHeight = e.key === "Home" ? null : $("editor").offsetHeight + (e.key === "ArrowUp" ? 24 : -24);
+  applyEditorHeight();
+  saveEditorHeight();
+});
 
 $("splitter").addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
@@ -2402,15 +2232,6 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-window.addEventListener("beforeunload", () => {
-  if (ed.saveTimer && ed.name) {
-    navigator.sendBeacon("api/project", new Blob([JSON.stringify({ name: ed.name, project: project(),
-      edited: !isUnedited() })],
-      { type: "application/json" }));
-  }
-});
-
-// ---------------------------------------------------------------------------
 // Start
 // ---------------------------------------------------------------------------
 

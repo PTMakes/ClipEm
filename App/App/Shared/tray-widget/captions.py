@@ -364,6 +364,8 @@ class CaptionJob:
         self._log = log or (lambda message: None)
         self._lock = threading.Lock()
         self._proc = None
+        self._thread = None
+        self._closed = False
         self._cancel = False
         self.status = {"state": "idle", "message": "", "progress": 0.0, "result": None}
 
@@ -373,11 +375,12 @@ class CaptionJob:
     def start(self, work):
         """work(job) does it all, through job.report/job.run. False if busy."""
         with self._lock:
-            if self.running():
+            if self._closed or self.running():
                 return False
             self._cancel = False
             self.status = {"state": "running", "message": "Starting...", "progress": 0.0, "result": None}
-        threading.Thread(target=self._run, args=(work,), daemon=True).start()
+            self._thread = threading.Thread(target=self._run, args=(work,), daemon=True)
+            self._thread.start()
         return True
 
     def cancel(self):
@@ -385,6 +388,19 @@ class CaptionJob:
             self._cancel = True
             if self._proc and self._proc.poll() is None:
                 self._proc.terminate()
+
+    def shutdown(self, timeout=3):
+        """Stop accepting jobs, reap the child and allow the worker to remove its files."""
+        with self._lock:
+            self._closed = True
+        self.cancel()
+        if self._thread:
+            self._thread.join(timeout)
+            if self._thread.is_alive():
+                with self._lock:
+                    if self._proc and self._proc.poll() is None:
+                        self._proc.kill()
+                self._thread.join(1)
 
     def check(self):
         if self._cancel:
@@ -396,19 +412,25 @@ class CaptionJob:
 
     def run(self, cmd, on_line=None):
         """Runs a command (cancellable); on_line(each line of its output)."""
-        self.check()
         with self._lock:
+            self.check()
             self._proc = self._popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                      text=True, errors="replace", **_no_window_kwargs())
         proc = self._proc
         tail = []
-        for line in proc.stdout:
-            tail = (tail + [line.rstrip()])[-20:]
-            if on_line:
-                on_line(line)
-        code = proc.wait()
-        with self._lock:
-            self._proc = None
+        try:
+            for line in proc.stdout:
+                tail = (tail + [line.rstrip()])[-20:]
+                if on_line:
+                    on_line(line)
+            code = proc.wait()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            proc.stdout.close()
+            with self._lock:
+                self._proc = None
         self.check()
         if code != 0:
             name = os.path.basename(cmd[0])
@@ -417,6 +439,7 @@ class CaptionJob:
     def _run(self, work):
         try:
             result = work(self)
+            self.check()
             self.status = {"state": "done", "message": "Captions made.", "progress": 1.0, "result": result}
         except Cancelled:
             self.status = {"state": "cancelled", "message": "Cancelled.", "progress": 0.0, "result": None}

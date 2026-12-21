@@ -182,8 +182,7 @@ def read_log(path, max_bytes=VIEW_MAX_BYTES):
 def create_bug_report(dest_path, error=None):
     """Writes the report zip to dest_path. Returns how many log files it
     holds. A partly written zip is removed if anything fails. error: the
-    error popup the report was sent from, kept as error.txt - exactly, as
-    the description it starts is the user's to edit."""
+    error popup the report was sent from, kept privately as error.txt."""
     secrets = _secrets()
     files = collected_files()
     try:
@@ -266,11 +265,24 @@ def _http_error_message(exc):
     return f"The report server answered {exc.code}: {detail.get('error') or exc.reason}"
 
 
+def public_description(description):
+    """The text previewed for GitHub and sent by the client."""
+    text = _redact(description.strip(), _secrets())
+    home = os.path.expanduser("~")
+    if home and home not in ("~", os.sep):
+        text = text.replace(home, "~")
+    return text
+
+
+def public_fields():
+    return {"version": read_version(), "platform": f"{platform.system()} {platform.release()} ({platform.machine()})"}
+
+
 def send_bug_report(description, url=None, error=None):
     """Makes the report zip and uploads it with the user's description.
     Returns (report id, GitHub issue URL). Raises BugReportError. error: as
     create_bug_report()'s."""
-    description = description.strip()
+    description = public_description(description)
     if not description:
         raise BugReportError("Describe what happened first.")
     fd, zip_path = tempfile.mkstemp(prefix="ClipEm-bug-report-", suffix=".zip")
@@ -288,11 +300,7 @@ def send_bug_report(description, url=None, error=None):
             os.remove(zip_path)
         except OSError:
             pass
-    fields = {
-        "description": description,
-        "version": read_version(),
-        "platform": f"{platform.system()} {platform.release()} ({platform.machine()})",
-    }
+    fields = {"description": description, **public_fields()}
     body, content_type = _multipart(fields, "logs", default_file_name(), data)
     try:
         result = _post(url or BUG_REPORT_URL, body, content_type)

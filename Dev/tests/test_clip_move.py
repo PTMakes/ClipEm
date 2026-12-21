@@ -71,6 +71,19 @@ def test_nothing_is_overwritten(tmp_path):
     assert (old / "a.mp4").read_bytes() == b"old one" and (new / "a.mp4").read_bytes() == b"new one"
 
 
+def simulate_move(monkeypatch, rename):
+    real = clip_move.replace_file.rename_new
+
+    def move(src, dst, **kwargs):
+        if os.path.dirname(src) == os.path.dirname(dst):
+            return real(src, dst, **kwargs)
+        return rename(src, dst)
+
+    monkeypatch.setattr(clip_move.replace_file, "rename_new", move)
+    monkeypatch.setattr(clip_move, "_same_drive", lambda *_: False)
+    monkeypatch.setattr(clip_move.time, "sleep", lambda _: None)
+
+
 def test_a_clip_that_wont_move_is_reported_and_the_rest_go_on(tmp_path, monkeypatch):
     old, new = folders(tmp_path)
     clip(old, "a.mp4")
@@ -85,7 +98,7 @@ def test_a_clip_that_wont_move_is_reported_and_the_rest_go_on(tmp_path, monkeypa
     def copy(path, target, copied):
         raise PermissionError("in use")
 
-    monkeypatch.setattr(clip_move.os, "rename", rename)
+    simulate_move(monkeypatch, rename)
     monkeypatch.setattr(clip_move, "_copy", copy)
     result = clip_move.transfer(old, new, move=True)
     assert result["done"] == 1 and result["failed"][0][0] == "a.mp4"
@@ -99,7 +112,7 @@ def test_a_move_across_drives_copies_then_removes(tmp_path, monkeypatch):
     def rename(path, target):
         raise OSError("cross-device")
 
-    monkeypatch.setattr(clip_move.os, "rename", rename)
+    simulate_move(monkeypatch, rename)
     assert clip_move.transfer(old, new, move=True)["done"] == 1
     assert not (old / "a.mp4").exists() and (new / "a.mp4").read_bytes() == b"video"
 
@@ -118,7 +131,7 @@ def test_a_clip_still_open_isnt_left_in_both_folders(tmp_path, monkeypatch):
             raise PermissionError("in use")
         real_remove(path)
 
-    monkeypatch.setattr(clip_move.os, "rename", rename)
+    simulate_move(monkeypatch, rename)
     monkeypatch.setattr(clip_move.os, "remove", remove)
     result = clip_move.transfer(old, new, move=True)
     assert result["done"] == 0 and result["failed"][0][0] == "a.mp4"
@@ -190,8 +203,8 @@ def test_the_records_are_never_left_half_written(tmp_path, monkeypatch):
         raise OSError("disk full")
 
     monkeypatch.setattr(clip_move, "write_json_atomic", crash)
-    with pytest.raises(OSError):
-        clip_move.transfer(old, new, move=True, tags_path=str(tags))
+    result = clip_move.transfer(old, new, move=True, tags_path=str(tags))
+    assert result["failed"][0][0] == "a.mp4" and "disk full" in result["failed"][0][1]
     assert json.loads(tags.read_text())["clips"] == {os.path.realpath(source): {"tags": ["Funny"]}}
 
 
@@ -242,7 +255,7 @@ def test_a_move_to_another_drive_copies_then_removes(tmp_path, monkeypatch):
     def other_drive(_old, _new):
         raise OSError(18, "Invalid cross-device link")
 
-    monkeypatch.setattr(clip_move.os, "rename", other_drive)
+    simulate_move(monkeypatch, other_drive)
     monkeypatch.setattr(clip_move, "CHUNK_BYTES", 4)
     seen = []
     result = clip_move.transfer(old, new, move=True, progress=lambda done, total: seen.append((done, total)))
@@ -262,7 +275,7 @@ def test_a_clip_that_cant_be_copied_stays_and_leaves_nothing(tmp_path, monkeypat
     def full(_source, _target):
         raise OSError("disk full")
 
-    monkeypatch.setattr(clip_move.os, "rename", other_drive)
+    simulate_move(monkeypatch, other_drive)
     monkeypatch.setattr(clip_move.shutil, "copystat", full)
     result = clip_move.transfer(old, new, move=True)
     assert result["done"] == 0 and result["failed"] == [("a.mp4", "disk full")]
@@ -336,3 +349,38 @@ def test_settings_carries_the_clip_editors_tags_file():
         source = f.read()
     assert 'tags_path=os.path.join(APP_DIR, "cache", "tags.json")' in source
     assert clip_browser.TAGS_PATH == os.path.join(clip_browser.APP_DIR, "cache", "tags.json")
+
+
+@pytest.mark.parametrize("move", [True, False])
+def test_folder_transfer_keeps_the_whole_family_together(tmp_path, move):
+    old, new = folders(tmp_path)
+    names = ["a.mp4", "a-tracks.mkv", "a-extra.mkv", "a-inputs.json", "a-edit.mp4"]
+    for name in names:
+        clip(old, name)
+    new.mkdir()
+    collision = clip(new, "a.mp4", b"different")
+    assert clip_move.transfer(old, new, move)["skipped"] == ["a.mp4"]
+    assert sorted(os.listdir(old)) == sorted(names) and os.listdir(new) == ["a.mp4"]
+    collision.unlink()
+    assert clip_move.transfer(old, new, move)["done"] == len(names)
+    assert sorted(os.listdir(new)) == sorted(names)
+    assert sorted(os.listdir(old)) == ([] if move else sorted(names))
+
+
+def test_ambiguous_and_nested_companions_are_never_lost(tmp_path):
+    names = ["a.mkv", "a.mp4", "a-tracks.mkv", "b.mp4", "b-small.mp4", "b-small-extra.mkv"]
+    for name in names:
+        clip(tmp_path, name)
+    listed = clip_browser.list_clips(tmp_path)
+    assert {"a.mp4", "a.mkv", "a-tracks.mkv", "b-small.mp4"} <= {c["name"] for c in listed}
+    assert sorted(os.path.basename(p) for p in clip_move.list_clips(tmp_path)) == sorted(names)
+
+
+@pytest.mark.parametrize("existing", ["a.mkv", "a-tracks.mkv", "a-inputs.json"])
+def test_existing_companions_cannot_attach_to_an_unrelated_clip(tmp_path, existing):
+    old, new = folders(tmp_path)
+    new.mkdir()
+    clip(old)
+    clip(new, existing)
+    assert clip_move.transfer(old, new, True)["skipped"] == ["a.mp4"]
+    assert (old / "a.mp4").is_file() and os.listdir(new) == [existing]

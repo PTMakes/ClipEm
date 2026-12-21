@@ -60,7 +60,7 @@ export default {
 
     const day = reportDay();
     // truncated: more than `limit` stored - so MAX_REPORTS_PER_DAY already are.
-  const { truncated } = await env.REPORTS.list({ prefix: `reports/${day}-`, limit: MAX_REPORTS_PER_DAY - 1 });
+    const { truncated } = await env.REPORTS.list({ prefix: `reports/${day}-`, limit: MAX_REPORTS_PER_DAY - 1 });
     if (truncated) {
       return json({ error: "Too many reports were sent today - try again tomorrow." }, 429);
     }
@@ -88,8 +88,8 @@ async function createIssue(env, id, description, version, platform) {
   const body = [
     plainText(description),
     "",
-    `**ClipEm version:** ${version || "unknown"}`,
-    `**Platform:** ${platform || "unknown"}`,
+    "**ClipEm version:** " + inlineLabel(version),
+    "**Platform:** " + inlineLabel(platform),
     `**Logs:** private report \`${id}\``,
     "",
     "_Sent from the app's Send Bug Report button._",
@@ -112,7 +112,11 @@ async function createIssue(env, id, description, version, platform) {
   return res.json();
 }
 
-// Version and platform are one-line labels: no newlines or Markdown.
+// shortField removes backticks, so this code span always stays literal.
+function inlineLabel(value) {
+  return value ? "`" + value + "`" : "unknown";
+}
+
 function shortField(value) {
   return truncate(String(value || "").replace(/[\r\n`*<>[\]]/g, " ").trim(), MAX_SHORT_FIELD);
 }

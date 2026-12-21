@@ -32,6 +32,7 @@
 #   sudo pacman -S --needed base-devel git cmake mingw-w64-gcc curl
 #
 # Usage: ./build/build-whisper.sh [--force]
+#   --list-assets   print the archives and models included in a release and exit
 #   --force     rebuild even if the archives for these pins already exist
 #   -h, --help show this help and exit
 set -euo pipefail
@@ -79,6 +80,13 @@ VERSION="${WHISPER_TAG#v}"
 LINUX_ARCHIVE="$OUT_DIR/whisper-$VERSION-$BUILD_REV-linux-x86_64.tar.gz"
 WINDOWS_ARCHIVE="$OUT_DIR/whisper-$VERSION-$BUILD_REV-windows-x86_64.zip"
 SOURCE_ARCHIVE="$OUT_DIR/whisper-$VERSION-$BUILD_REV-source.tar.gz"
+if [[ "${1:-}" == "--list-assets" ]]; then
+  printf '%s\n' "$LINUX_ARCHIVE" "$WINDOWS_ARCHIVE" "$SOURCE_ARCHIVE"
+  for entry in "${MODELS[@]}"; do
+    printf '%s/models/%s\n' "$OUT_DIR" "${entry%% *}"
+  done
+  exit 0
+fi
 JOBS="$(nproc)"
 
 for tool in git python3 cmake make gcc g++ x86_64-w64-mingw32-gcc x86_64-w64-mingw32-g++ curl sha256sum zip tar; do

@@ -731,8 +731,8 @@ function optionRow(parent, label, ...controls) {
 }
 
 function renderMakeCaptions(parent) {
-  if (caps.clip !== ed.name || !caps.picked) {
-    caps.clip = ed.name;
+  if (caps.clip !== ed.key || !caps.picked) {
+    caps.clip = ed.key;
     caps.picked = defaultPicked();
   }
   const job = caps.info.job || { state: "idle" };
@@ -880,8 +880,9 @@ function renderCaptionLook(parent) {
   srt.title = "A subtitles file next to the clip, with the export's times (save the edit's export with the same name to have players pick it up)";
   srt.addEventListener("click", async () => {
     try {
-      await flushSave();
-      const done = await api("api/captions-srt", { name: ed.name });
+      const key = ed.key;
+      if (!await flushSave() || key !== ed.key) return;
+      const done = await api("api/captions-srt", { name: ed.name, key });
       setStatus(`Saved ${done.file}`);
     } catch (err) {
       setStatus(err.message, true);
@@ -903,21 +904,20 @@ function renderCaptionLook(parent) {
 // ---------------------------------------------------------------------------
 
 async function startCaptions() {
-  const name = ed.name;
+  const { name, key } = ed;
   try {
-    await flushSave();
-    caps.info.job = await api("api/captions-make", { name, tracks: [...caps.picked], model: caps.model,
+    if (!await flushSave() || key !== ed.key) return;
+    caps.info.job = await api("api/captions-make", { name, key, tracks: [...caps.picked], model: caps.model,
       language: caps.language });
   } catch (err) {
     setStatus(err.message, true);
     return;
   }
-  caps.clip = name;
   renderCaptionsOptions();
-  pollCaptions(name);
+  pollCaptions();
 }
 
-function pollCaptions(name) {
+function pollCaptions() {
   clearTimeout(caps.poll);
   caps.poll = setTimeout(async () => {
     let job;
@@ -929,7 +929,7 @@ function pollCaptions(name) {
     }
     caps.info.job = job;
     if (job.state === "running") {
-      pollCaptions(name);
+      pollCaptions();
       const progress = captionsSidebar.querySelector(".captions-progress");
       const fill = captionsSidebar.querySelector(".captions-make .fill");
       if (progress && fill) {
@@ -940,8 +940,7 @@ function pollCaptions(name) {
     } else if (job.state === "done") {
       await loadCaptionsInfo(true).catch(() => {});
       caps.info.job = { state: "idle" };
-      if (ed.name === name) applyCaptions(job.result);
-      else setStatus("The captions were for another clip - open it and make them again.", true);
+      acceptCaptions(job.result);
     } else if (job.state === "error") {
       setStatus(`Couldn't make captions: ${job.message}`, true);
     }
@@ -949,8 +948,19 @@ function pollCaptions(name) {
   }, CAPTION_POLL_MS);
 }
 
-// The made captions in the project: each track's replace any it had. New
-// tracks go above the Mic, so its lines stay at the bottom.
+// Results stay in the originating project until its next acknowledged save.
+function acceptCaptions(result) {
+  if (ed.key !== result.key) {
+    setStatus("Captions ready for " + result.name + ". Open that clip to review them.");
+    return;
+  }
+  if (ed.appliedCaptions === result.id) return;
+  ed.appliedCaptions = result.id;
+  applyCaptions(result);
+  scheduleSave();
+}
+
+// Replace only the requested tracks. Keep the mic at the bottom.
 function applyCaptions(result) {
   if (!result) return;
   change(() => {
@@ -976,4 +986,6 @@ function applyCaptions(result) {
 
 $("captions-button").addEventListener("click", () => (captionsSidebarOpen() ? closeCaptionsSidebar() : openCaptionsSidebar()));
 $("captions-close").addEventListener("click", closeCaptionsSidebar);
-loadCaptionsInfo().catch(() => {});
+loadCaptionsInfo().then((info) => {
+  if (info.job?.state === "running") pollCaptions();
+}).catch(() => {});

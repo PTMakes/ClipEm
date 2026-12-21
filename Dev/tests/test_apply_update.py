@@ -298,9 +298,11 @@ def test_an_unsigned_manifest_passed_in_is_still_hash_checked(install):
     _untouched(shared)
 
 
-def test_a_leftover_backup_from_a_crashed_update_is_cleared(install):
+def test_a_crashed_update_keeps_its_recovery_files(install):
     shared, publish = install
     _write(shared, f"{updater.BACKUP_DIR_NAME}/VERSION", "from a crash")
     publish(_shared_zip(NEW_FILES))
-    assert updater.apply_update()[0]
-    assert not os.path.exists(os.path.join(shared, updater.BACKUP_DIR_NAME))
+    ok, message = updater.apply_update()
+    assert not ok and updater.BACKUP_DIR_NAME in message
+    assert _read(shared, f"{updater.BACKUP_DIR_NAME}/VERSION") == "from a crash"
+    assert _read(shared, "VERSION") == OLD_VERSION

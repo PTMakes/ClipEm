@@ -1165,3 +1165,64 @@ def test_the_input_overlay_drags_on_the_video_and_opens_the_overlay_editor(tmp_p
     tools.call("Emulation.setDeviceMetricsOverride", width=1600, height=900, deviceScaleFactor=1, mobile=False)
     tools.js("$('sidebar').style.width = '360px'; renderList()")
     assert tools.js(CUT_OFF_SELECTS) == []
+
+
+def test_failed_save_blocks_export_and_navigation_then_retries(clips, page):
+    tools = page(clips(2))
+    assert tools.wait_for("ed.name === 'c1.mp4'")
+    tools.js("""window.sent = []; window.realApi = api;
+        api = async (route, body) => {
+          if (route === 'api/project') throw Error('write failed');
+          if (route === 'api/export') { sent.push(route); throw Error('unexpected export'); }
+          return realApi(route, body);
+        };
+        change(() => { ed.master_db = 6; });
+        startExport('discord')""")
+    assert tools.wait_for("!$('retry-save').hidden && $('save-state').textContent === 'Unsaved'")
+    assert tools.js("!sent.length && !$('reset').disabled")
+    click(tools, "c2.mp4")
+    assert tools.js("ed.name === 'c1.mp4' && ed.dirty")
+    tools.js("api = realApi; $('retry-save').click()")
+    assert tools.wait_for("!ed.dirty && $('save-state').textContent === 'Saved'")
+    tools.js("change(() => { ed.inputs_overlay = {shown:true}; }); resetEdits()")
+    assert tools.js("isUnedited() && !ed.master_db && ed.inputs_overlay === null")
+    assert tools.js("flushSave()")
+
+
+def test_keyboard_resize_and_clip_deletion_preview(clips, page):
+    folder = clips(1)
+    (folder / "c1-inputs.json").write_text("{}")
+    tools = page(folder)
+    assert tools.wait_for("ed.name === 'c1.mp4'")
+    tools.call("Emulation.setDeviceMetricsOverride", width=1600, height=900, deviceScaleFactor=1, mobile=False)
+    before = tools.js("$('sidebar').offsetWidth")
+    key(tools, "ArrowRight", target="$('sidebar-resizer')")
+    assert tools.js("$('sidebar').offsetWidth") > before
+    tools.js("window.confirm = text => { window.promptText = text; return false; }; deleteClip('c1.mp4')")
+    assert tools.js("promptText.includes('c1-inputs.json') && promptText.includes('Saved edits')")
+
+
+def test_returning_to_a_clip_consumes_only_its_own_captions(clips, page, tmp_path):
+    folder = clips(2)
+    first = folder / "c1.mp4"
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:r=30:d=1",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", str(first)], check=True)
+    tools = page(folder)
+    assert tools.wait_for("ed.name === 'c1.mp4'")
+    identity = tools.js("ed.key")
+    click(tools, "c2.mp4")
+    assert tools.wait_for("ed.name === 'c2.mp4'")
+    result = {"key": identity, "name": first.name, "id": "batch",
+              "tracks": [{"track": 0, "cues": [{"text": "Caption", "start": 0, "end": 0.8}]}]}
+    project = tmp_path / "edits" / f"{identity}.json"
+    project.parent.mkdir(exist_ok=True)
+    project.write_text(json.dumps({"pending_captions": result, "keep": [[0, 1]]}))
+    tools.js(f"acceptCaptions({json.dumps(result)})")
+    assert tools.js("!ed.captions && $('status').textContent.includes('c1.mp4')")
+    click(tools, "c1.mp4")
+    assert tools.wait_for("ed.captions?.tracks[0]?.cues[0]?.text === 'Caption'")
+    assert tools.js("flushSave()")
+    saved = json.loads(project.read_text())
+    assert "pending_captions" not in saved
+    assert saved["captions"]["tracks"][0]["cues"][0]["text"] == "Caption"

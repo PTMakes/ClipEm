@@ -157,7 +157,7 @@ def test_the_report_windows_own_errors_only_copy(root):
     assert seen["labels"] == ["Copy", "OK"]
 
 
-def test_the_report_window_starts_with_the_error(root, monkeypatch):
+def test_the_report_window_previews_only_the_public_description(root, monkeypatch):
     import tkinter as tk
 
     import bug_report_dialog
@@ -165,8 +165,15 @@ def test_the_report_window_starts_with_the_error(root, monkeypatch):
     dialog = bug_report_dialog.open_bug_report(root, "Export: ffmpeg failed")
     text = next(child for frame in dialog.winfo_children() for child in frame.winfo_children()
                 if isinstance(child, tk.Text))
-    assert "Export: ffmpeg failed" in text.get("1.0", "end")
-    assert set(_buttons(dialog)) == {"Cancel", "Save to File Instead...", "Send"}
+    assert "Export: ffmpeg failed" not in text.get("1.0", "end")
+    monkeypatch.setattr(bug_report_dialog.bug_report, "_secrets", lambda: ["private-value"])
+    text.insert("end", "private-value")
+    _buttons(dialog)["Preview"].invoke()
+    assert "private-value" not in text.get("1.0", "end")
+    assert text.cget("state") == "disabled"
+    assert set(_buttons(dialog)) == {"Cancel", "Save to File Instead...", "Send", "Edit"}
+    _buttons(dialog)["Edit"].invoke()
+    assert text.cget("state") == "normal" and "Preview" in _buttons(dialog)
     dialog.destroy()
 
 

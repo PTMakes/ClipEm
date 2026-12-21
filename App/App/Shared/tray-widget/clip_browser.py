@@ -81,10 +81,10 @@ import key_overlay  # noqa: E402
 import obs_apply  # noqa: E402 - Installer/obs_apply.py
 import obs_config  # noqa: E402
 import obs_install  # noqa: E402
-import replace_file  # noqa: E402 - Scripts/replace_file.py
 import ui_colors  # noqa: E402
 import updater  # noqa: E402 - Installer/updater.py
 from autostart import applications_dir, window_desktop_entry, write_window_desktop_entry  # noqa: E402
+from clip_groups import COPY_KEYS, list_clips  # noqa: E402
 from clipem_common import (  # noqa: E402
     APP_DIR,
     LOG_DIR,
@@ -106,6 +106,7 @@ log = logging.getLogger("clip_browser")
 
 UI_DIR = os.path.join(SCRIPT_DIR, "clip_browser")
 UI_FILES = {"": "index.html", "index.html": "index.html", "browser.js": "browser.js", "editor.js": "editor.js",
+            "project.js": "project.js", "persistence.js": "persistence.js",
             "layers.js": "layers.js", "inputs.js": "inputs.js", "captions.js": "captions.js", "view.js": "view.js", "app.css": "app.css"}
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -132,9 +133,6 @@ TRACK_AUDIO_DIR = os.path.join(CACHE_DIR, "track-audio")
 PEAKS_DIR = os.path.join(CACHE_DIR, "peaks")
 PASSLOG_PATH = os.path.join(CACHE_DIR, "x264-pass")
 CAPTIONS_WORK_DIR = os.path.join(CACHE_DIR, "captions-work")  # each track's audio, while whisper reads it
-# What start_export() adds to a clip's name - how an export is told apart
-# from a clip when there's no record of it (exports.json keeps the newest).
-EXPORT_SUFFIX_RE = re.compile(r"-(?:edit|discord|\d{3,4}p\d*)(?:-\d+)?$")
 # Each clip's newest export, for the clip list's "Last exported" link:
 # {clip path: {"file": export path, "time": epoch seconds}}. Kept while the
 # clip is there, even after its export is deleted - the clip's still been
@@ -164,9 +162,6 @@ URL_PATH = os.path.join(SCRIPT_DIR, ".clip_browser.url")
 OPEN_REQUEST_PATH = os.path.join(SCRIPT_DIR, ".clip_browser.open")
 OPEN_REQUEST_SECONDS = 60
 
-VIDEO_EXTENSIONS = (".mp4", ".mkv", ".mov", ".flv", ".ts")  # every format OBS records in
-# Copies clip_reexport.py saves next to a clip - listed with it, not as
-# clips: clip_naming.copy_suffixes(), read each time (Settings changes them).
 THUMB_WIDTH = 320
 MAX_THUMBNAIL_JOBS = 2
 # A thumbnail ffmpeg still hasn't made by then is given up on (until the
@@ -188,48 +183,6 @@ _SYSTEM = platform.system()
 # ---------------------------------------------------------------------------
 # Clips
 # ---------------------------------------------------------------------------
-
-COPY_KEYS = ("tracks_file", "small_file", "extra_file", "inputs_file")  # what goes where its clip goes
-
-
-def list_clips(folder):
-    """[{name, mtime, size, tracks_file, small_file, extra_file, inputs_file}],
-    newest first. A "-small"/"-tracks"/"-extra" copy is listed under its clip;
-    one whose clip is gone is listed as a clip itself. inputs_file: its
-    "-inputs.json", the keys pressed (input_capture.py)."""
-    try:
-        entries = [e for e in os.scandir(folder) if e.is_file()]
-    except OSError:
-        return []
-    videos = {}
-    for entry in entries:
-        stem, ext = os.path.splitext(entry.name)
-        if entry.name.startswith(".") or ext.lower() not in VIDEO_EXTENSIONS:
-            continue  # includes the ".partial" files of copies still being written
-        videos[entry.name] = (stem, entry.stat())
-
-    stems = {stem: name for name, (stem, _stat) in videos.items()}
-    clips = {}
-    copies = []
-    copy_suffixes = clip_naming.copy_suffixes()
-    for name, (stem, stat) in videos.items():
-        suffix = next((s for s in copy_suffixes if stem.endswith(s) and stem[: -len(s)] in stems), None)
-        if suffix:
-            copies.append((stems[stem[: -len(suffix)]], copy_suffixes[suffix], name))
-        else:
-            clips[name] = {"name": name, "mtime": stat.st_mtime, "size": stat.st_size,
-                           "tracks_file": None, "small_file": None, "extra_file": None, "inputs_file": None}
-    for parent, key, name in copies:
-        if parent in clips:
-            clips[parent][key] = name
-    files = {entry.name for entry in entries}
-    inputs_suffixes = clip_naming.inputs_suffixes()
-    for clip in clips.values():
-        stem = os.path.splitext(clip["name"])[0]
-        clip["inputs_file"] = next((stem + s + clip_naming.INPUTS_EXT for s in inputs_suffixes
-                                    if stem + s + clip_naming.INPUTS_EXT in files), None)
-    return sorted(clips.values(), key=lambda c: (c["mtime"], c["name"]), reverse=True)
-
 
 def resolve_clip(folder, name):
     """The full path of the file `name` in folder, or None if it isn't a
@@ -283,7 +236,7 @@ def find_ffmpeg():
 
 
 def thumb_key(path, mtime):
-    return hashlib.sha1(f"{os.path.abspath(path)}|{mtime}".encode()).hexdigest()
+    return clip_move.edit_key(path, mtime)
 
 
 def parse_duration(ffmpeg_stderr):
@@ -521,6 +474,7 @@ class Editor:
         self._can_channels = None
         self._can_gate = None
         self._lock = threading.Lock()
+        self._project_lock = threading.Lock()
         self._edited = {}  # {project path: (its mtime, whether it's edited, when)} - has_project
 
     def _features(self):
@@ -602,7 +556,7 @@ class Editor:
         return cached
 
     def _key(self, path):
-        return thumb_key(path, os.path.getmtime(path))
+        return clip_move.edit_key(path)
 
     def project_path(self, clip_path):
         return os.path.join(self.edits_dir, self._key(clip_path) + ".json")
@@ -750,41 +704,36 @@ class Editor:
         path = os.path.join(self.peaks_dir, f"{asset['id']}-v3.json")
         return clip_edit.track_peaks(self.ffmpeg, asset["path"], 0, path)
 
-    def save_project(self, clip_path, info, project, edited=True):
+    def save_project(self, clip_path, info, project, edited=True, applied=None):
         """edited: whether the page has anything changed from the clip as it
         came (false after Reset, or undoing every change) - the clip list's
         "Edited" (has_project)."""
         project = clip_edit.normalize_project(project, info, self.assets())
         path = self.project_path(clip_path)
+        with self._project_lock:
+            return self._store_project(path, clip_path, project, edited, applied)
+
+    def _store_project(self, path, clip_path, project, edited, applied):
         # When it last changed (a save of the same edit, as when the window
         # closes, isn't a new edit): a new edit lapses hand changes to the
         # built-in tags (clip_tags.stamp).
         old = load_json(path, None)
         old = old if isinstance(old, dict) else {}
+        pending = old.pop("pending_captions", None)
         same = {k: v for k, v in old.items() if k not in ("clip", "edited", "edited_at")} \
             == json.loads(json.dumps(project))
         edited_at = old.get("edited_at") if same else (time.time() if edited else None)
         os.makedirs(self.edits_dir, exist_ok=True)
-        write_text_atomic(path, json.dumps({**project, "clip": os.path.realpath(clip_path), "edited": bool(edited),
-                                            "edited_at": edited_at}))
+        record = {**project, "clip": os.path.realpath(clip_path), "edited": bool(edited), "edited_at": edited_at}
+        if pending and pending["id"] != applied:
+            record["pending_captions"] = pending
+        write_text_atomic(path, json.dumps(record))
         return project
 
     def move_project(self, old_project, clip_path):
         """A renamed clip's saved edit (old_project, its project_path before
         the rename) under its new path - a rename keeps the clip's mtime."""
-        try:
-            with open(old_project, "r", encoding="utf-8") as f:
-                saved = json.load(f)
-        except (OSError, ValueError):
-            return
-        if isinstance(saved, dict):
-            saved["clip"] = os.path.realpath(clip_path)
-        os.makedirs(self.edits_dir, exist_ok=True)
-        write_text_atomic(self.project_path(clip_path), json.dumps(saved))
-        try:
-            os.remove(old_project)
-        except OSError:
-            pass
+        clip_move.carry_edit(old_project, clip_path, move=True)
 
     def move_export_records(self, moved):
         """Renamed clips and exports ({old path: new path}) in the export
@@ -792,16 +741,7 @@ class Editor:
         export_origins)."""
         moved = {os.path.realpath(old): os.path.realpath(new) for old, new in moved.items()}
         with self._lock:
-            exports = load_json(self.exports_path, {})
-            if not isinstance(exports, dict):
-                return
-            updated = {}
-            for clip, entry in exports.items():
-                if isinstance(entry, dict) and entry.get("file") in moved:
-                    entry = {**entry, "file": moved[entry["file"]]}
-                updated[moved.get(clip, clip)] = entry
-            if updated != exports:
-                write_json_atomic(self.exports_path, updated)
+            clip_move.carry_exports(self.exports_path, moved, move=True)
 
     def record_export(self, clip_path, files, now=None):
         """Remembers files[0] (the .mp4) as clip_path's newest export, and
@@ -889,28 +829,7 @@ class Editor:
         return self._edit_state(path, saved_at)[1]
 
     def export_origins(self, folder, names):
-        """{export's file name: its original clip's name} for the clips in
-        folder (names) that are exports of another one there: as recorded
-        when exported (exports.json - newest export only), else by the
-        names exports get (<clip>-edit, -discord, -1080p60, ... -2)."""
-        root = os.path.realpath(folder)
-        names = set(names)
-        origins = {}
-        exports = load_json(self.exports_path, {})
-        for clip, entry in (exports.items() if isinstance(exports, dict) else ()):
-            if not isinstance(entry, dict):
-                continue
-            path = str(entry.get("file"))
-            origin, export = os.path.basename(clip), os.path.basename(path)
-            if os.path.dirname(clip) == root and os.path.dirname(path) == root and {origin, export} <= names:
-                origins[export] = origin
-        stems = {os.path.splitext(name)[0]: name for name in names}
-        for name in names - set(origins):
-            stem = os.path.splitext(name)[0]
-            match = EXPORT_SUFFIX_RE.search(stem)
-            if match and stem[:match.start()] in stems:
-                origins[name] = stems[stem[:match.start()]]
-        return origins
+        return clip_move.export_origins(folder, names, self.exports_path)
 
     def is_recorded_export(self, path):
         """Whether path is an export this editor wrote (exports.json) - the
@@ -1000,23 +919,44 @@ class Editor:
         project["caption_frames"] = frames
         return out_dir
 
-    def start_captions(self, source, project, indexes, model, language=None):
+    def start_captions(self, clip, source, project, indexes, model, language=None):
         """Starts making captions for these tracks. Returns the job's status."""
         info = self.info(source)
         titles = {t["index"]: clip_edit.track_title(info, t["index"]) for t in info["audio"]}
 
+        key = self._key(clip)
+        path = self.project_path(clip)
+
         def work(job):
-            try:
-                return captions.transcribe(job, self.ffmpeg, source, indexes, project, model, CAPTIONS_WORK_DIR,
-                                           language=language, manifest_fn=updater.fetch_manifest,
-                                           download=lambda url, path, sha256, progress: updater.download_file(
-                                               url, path, sha256, timeout=600, progress=progress),
-                                           titles=titles)
-            finally:
-                shutil.rmtree(CAPTIONS_WORK_DIR, ignore_errors=True)
+            def download(url, target, sha256, progress):
+                def report(done, total):
+                    job.check()
+                    if progress:
+                        progress(done, total)
+
+                updater.download_file(url, target, sha256, timeout=600, progress=report)
+
+            os.makedirs(CAPTIONS_WORK_DIR, mode=0o700, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=CAPTIONS_WORK_DIR) as work_dir:
+                result = captions.transcribe(job, self.ffmpeg, source, indexes, project, model, work_dir,
+                                             language=language, manifest_fn=updater.fetch_manifest,
+                                             download=download, titles=titles)
+            job.check()
+            # Keep the result with its original project, even across a window
+            # restart. Only an acknowledged save consumes this batch.
+            result.update(id=secrets.token_hex(16), key=key, name=os.path.basename(clip))
+            with self._project_lock:
+                if self._key(clip) != key:
+                    raise captions.CaptionError("The original clip changed during transcription.")
+                record = load_json(path, None) or {**project, "clip": os.path.realpath(clip), "edited": False}
+                record["pending_captions"] = result
+                os.makedirs(self.edits_dir, exist_ok=True)
+                write_json_atomic(path, record)
+            return result
 
         log.info(f"Making captions for {os.path.basename(source)}: tracks {indexes}, {model}")
-        self.caption_job.start(work)
+        if not self.caption_job.start(work):
+            raise captions.CaptionError("Captions are already being made or the editor is closing.")
         return self.caption_job.status
 
     def start_export(self, folder, clip_path, source, preset, custom=None, out_name=None, solo=None,
@@ -1100,11 +1040,11 @@ def mic_index(info):
     return captions.MIC_INDEX if clip_edit.is_split_layout(info) else None
 
 
-def write_srt(folder, clip_path, project):
+def write_srt(folder, clip_path, project, info):
     """The project's captions as "<clip>.srt" next to it (a new name if
     that's taken), in the export's times. Returns the path, or None if
     there are none."""
-    text = captions.srt_text(project.get("captions"), project["keep"])
+    text = captions.srt_text(project.get("captions"), project["keep"], mic_index(info))
     if not text:
         return None
     stem = os.path.splitext(os.path.basename(clip_path))[0]
@@ -1323,17 +1263,13 @@ def clip_files(folder, name):
 
 
 def delete_clip(folder, name, editor, trash=None, attempts=10):
-    """Moves the clip and its copies to the Recycle Bin / Trash, and drops
-    its saved edit. Retries for a moment: on Windows, the page that was
-    just showing it may still have it open. Returns the file names moved."""
+    """Moves the clip, its copies and finally its saved edit to the trash.
+    Retry briefly while Windows releases the file. Returns the file names moved."""
     trash = trash or move_to_trash
     paths = clip_files(folder, name)
     if not paths:
         raise FileNotFoundError("That clip isn't there any more.")
-    try:
-        os.remove(editor.project_path(paths[0]))
-    except OSError:
-        pass
+    project = editor.project_path(paths[0])
     moved = []
     for path in paths:
         for attempt in range(attempts):
@@ -1345,6 +1281,11 @@ def delete_clip(folder, name, editor, trash=None, attempts=10):
                     raise
                 time.sleep(0.2)
         moved.append(os.path.basename(path))
+    if os.path.isfile(project):
+        try:
+            trash(project)
+        except OSError as exc:
+            log.warning("Could not trash the saved edit for %s: %s", name, exc)
     editor.forget_export(paths[0])
     editor.tags.drop(paths[0])
     return moved
@@ -1457,87 +1398,6 @@ class MoveError(Exception):
     """A move that can't start - the message says why."""
 
 
-def move_group(folder, clips, origins, name):
-    """The files that move with the listed item `name`: it, its copies
-    (-tracks, -small, -extra) and the exports made from it beside it."""
-    clip = next((c for c in clips if c["name"] == name), None)
-    if not clip:
-        return []
-    group = [name] + [clip[key] for key in COPY_KEYS if clip[key]]
-    for export in sorted(e for e, origin in origins.items() if origin == name):
-        export_clip = next((c for c in clips if c["name"] == export), None)
-        group += [export] + [export_clip[key] for key in COPY_KEYS
-                             if export_clip and export_clip[key]]
-    return group
-
-
-def _same_drive(path, folder):
-    try:
-        return os.stat(path).st_dev == os.stat(folder).st_dev
-    except OSError:
-        return True
-
-
-def _move_file(path, target, copied, attempts=10):
-    """Moves path to target keeping its dates, never over a file there: a
-    rename on one drive, else a copy (under a hidden name until it's whole)
-    and the original removed. Retries for a moment while the file's in use
-    (Windows: the page may still have it open) - the rename, or removing the
-    original; a copy is only ever made once. A move that can't finish leaves
-    the file only where it was, and takes back the bytes it counted."""
-    for attempt in range(attempts):
-        try:
-            replace_file.rename_new(path, target, wait_seconds=0)
-            copied(os.path.getsize(target))
-            return
-        except FileExistsError:
-            raise
-        except PermissionError:
-            if attempt == attempts - 1:
-                raise
-            time.sleep(0.2)
-        except OSError:
-            if _same_drive(path, os.path.dirname(target)):
-                raise
-            break  # another drive: copied, below
-    counted = {"bytes": 0}
-
-    def counting(count):
-        counted["bytes"] += count
-        copied(count)
-
-    try:
-        clip_move._copy(path, target, counting)
-    except OSError:
-        copied(-counted["bytes"])
-        raise
-    for attempt in range(attempts):
-        try:
-            os.remove(path)
-            return
-        except PermissionError as exc:
-            if attempt == attempts - 1:
-                error = exc
-                break
-            time.sleep(0.2)
-        except OSError as exc:
-            error = exc
-            break
-    copied(-counted["bytes"])
-    try:
-        os.remove(target)  # still open: not moved, or it'd be in both folders
-    except OSError:
-        log.exception(f"Couldn't remove the copy {target} - {os.path.basename(path)} is in both folders")
-    raise error
-
-
-def _size(path):
-    try:
-        return os.path.getsize(path)
-    except OSError:
-        return 0  # gone meanwhile
-
-
 def move_problem(folder, dest):
     """Why clips can't be moved from folder to dest, or None."""
     if not isinstance(dest, str) or not os.path.isabs(dest) or not os.path.isdir(dest):
@@ -1562,61 +1422,13 @@ def move_clips(folder, names, dest, editor, progress=lambda done, total: None):
         raise MoveError(problem)
     clips = list_clips(folder)
     origins = editor.export_origins(folder, [c["name"] for c in clips])
-    groups = []
-    taken = set()
-    for name in names if isinstance(names, list) else []:
-        group = [n for n in move_group(folder, clips, origins, name) if n not in taken]
-        if group:
-            taken.update(group)
-            groups.append((name, group))
-    sizes = {n: _size(os.path.join(folder, n)) for _name, group in groups for n in group}
-    total = sum(sizes.values())
-    done = {"bytes": 0}
-
-    def copied(count):
-        done["bytes"] += count
-        progress(done["bytes"], total)
-
-    def group_done(before, group):
-        """An item skipped or failed: its bytes count as done, once."""
-        done["bytes"] = before + sum(sizes[n] for n in group)
-        progress(done["bytes"], total)
-
-    result = {"moved": [], "skipped": [], "failed": []}
-    for name, group in groups:
-        before = done["bytes"]
-        if any(os.path.lexists(os.path.join(dest, n)) for n in group):
-            result["skipped"].append(name)
-            group_done(before, group)
-            continue
-        # Saved edits are keyed by path and mtime - read before the move (which keeps the mtime).
-        projects = {n: editor.project_path(os.path.join(folder, n)) for n in group}
-        done_here = []
-        try:
-            for n in group:
-                _move_file(os.path.join(folder, n), os.path.join(dest, n), copied)
-                done_here.append(n)
-        except OSError as exc:
-            for n in reversed(done_here):  # all of it or none
-                try:
-                    _move_file(os.path.join(dest, n), os.path.join(folder, n), lambda count: None)
-                except OSError:
-                    log.exception(f"Couldn't put {n} back")
-            if isinstance(exc, FileExistsError):
-                result["skipped"].append(name)  # one turned up there meanwhile
-            else:
-                result["failed"].append([name, exc.strerror or str(exc)])
-            group_done(before, group)
-            continue
-        # Each item's records as it goes: the editor closing mid-move (its
-        # thread goes with it) leaves what moved with what's known of it.
-        moved = {os.path.join(folder, n): os.path.join(dest, n) for n in group}
-        for n in group:
-            editor.move_project(projects[n], os.path.join(dest, n))
+    def carry(moved, projects):
+        for old, new in moved.items():
+            editor.move_project(projects[old], new)
         editor.move_export_records(moved)
         editor.tags.move(moved)
-        result["moved"].append(name)
-    return result
+
+    return clip_move.transfer_groups(folder, dest, clips, origins, names, True, editor.project_path, carry, progress)
 
 
 class MoveJob:
@@ -1757,11 +1569,11 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return 0
 
-    def _read_json(self):
+    def _read_json(self, limit=1024 * 1024):
         """The JSON object posted, or {} for anything else - every route
         reads its fields with .get()."""
         try:
-            body = json.loads(self.rfile.read(min(self._content_length(), 1024 * 1024)) or b"{}")
+            body = json.loads(self.rfile.read(min(self._content_length(), limit)) or b"{}")
         except ValueError:
             return {}
         return body if isinstance(body, dict) else {}
@@ -1890,6 +1702,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _busy(self):
         """Why files can't be moved, deleted or renamed now, or None."""
+        if self.server.editor.caption_job.running():
+            return "Captions are being made. Wait for them to finish or cancel first."
         if self.server.editor.export_job.running():
             return "An export is running - wait for it to finish first."
         if self.server.editor.move_job.running():
@@ -2085,8 +1899,21 @@ class Handler(BaseHTTPRequestHandler):
         if route == "api/asset-clip":  # another clip, dragged in from the list
             self._import_clip(folder, self._read_json())
             return
-        body = self._read_json()
+        # A long transcript with several tracks can exceed the small command limit.
+        limit = (32 if route == "api/project" else 1) * 1024 * 1024
+        if self._content_length() > limit:
+            self._json({"error": "This edit is too large to save."}, 413)
+            return
+        body = self._read_json(limit)
         try:
+            if body.get("folder") and not clip_move.same_folder(body["folder"], folder) and route != "api/folder":
+                self._json({"error": "The current folder changed. Reopen the original folder."}, 409)
+                return
+            if "key" in body and route in ("api/project", "api/export", "api/captions-srt", "api/captions-make"):
+                clip = resolve_clip(folder, body.get("name"))
+                if not clip or self.server.editor._key(clip) != body["key"]:
+                    self._json({"error": "This clip changed. Reopen it before continuing."}, 409)
+                    return
             if route == "api/folder":
                 self._set_folder(body)
             elif route == "api/clip-folder":
@@ -2104,7 +1931,8 @@ class Handler(BaseHTTPRequestHandler):
                 if clip:
                     editor = self.server.editor
                     info = editor.info(source)
-                    project = editor.save_project(clip, info, body.get("project"), body.get("edited") is not False)
+                    project = editor.save_project(clip, info, body.get("project"), body.get("edited") is not False,
+                                                  body.get("applied"))
                     # The export options follow the crop (a cropped clip is smaller).
                     sized = clip_edit.cropped_info(info, project)
                     self._json({"project": project,
@@ -2149,7 +1977,8 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "api/captions-srt":
                 clip, source = self._clip_and_source(folder, body.get("name"))
                 if clip:
-                    path = write_srt(folder, clip, self.server.editor.load_project(clip, self.server.editor.info(source)))
+                    info = self.server.editor.info(source)
+                    path = write_srt(folder, clip, self.server.editor.load_project(clip, info), info)
                     if path:
                         self._json({"file": os.path.basename(path), "path": path})
                     else:
@@ -2256,6 +2085,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         project = editor.load_project(clip, info)
         payload = project_payload(os.path.basename(clip), source, info, project, editor.missing_features())
+        payload["key"] = editor._key(clip)
+        payload["defaults"] = clip_edit.default_project(info)
+        record = load_json(editor.project_path(clip), None)
+        if isinstance(record, dict) and record.get("pending_captions"):
+            payload["pending_captions"] = {**record["pending_captions"], "key": payload["key"]}
         payload["can_level"] = editor.can_level()
         payload["can_channels"] = editor.can_split_channels()
         payload["can_gate"] = editor.can_gate()
@@ -2338,6 +2172,9 @@ class Handler(BaseHTTPRequestHandler):
         if not editor.ffmpeg:
             self._json({"error": "ffmpeg isn't available."}, 422)
             return
+        if editor.move_job.running():
+            self._json({"error": "Wait for the clips to finish moving first."}, 409)
+            return
         if editor.caption_job.running():
             self._json({"error": "Captions are already being made."}, 409)
             return
@@ -2350,7 +2187,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "Pick a track to make captions from."}, 400)
             return
         project = editor.load_project(clip, info)
-        self._json(editor.start_captions(source, project, indexes, model, body.get("language")))
+        self._json(editor.start_captions(clip, source, project, indexes, model, body.get("language")))
 
     def _export(self, folder, body):
         clip, source = self._clip_and_source(folder, body.get("name"))
@@ -2549,6 +2386,7 @@ def quit_editor(server):
     _quitting.set()
     log.info("Closing the clip editor (ClipEm is quitting).")
     server.editor.export_job.cancel()
+    server.editor.caption_job.cancel()
     proc = _window["proc"]
     if proc and proc.poll() is None:
         proc.terminate()
@@ -2598,6 +2436,8 @@ def main():
         log.info("Clip editor already open; showing it again.")
         reopen_existing()
         return
+    # The editor lock ensures no active job is using these temporary recordings.
+    shutil.rmtree(CAPTIONS_WORK_DIR, ignore_errors=True)
     server = ClipBrowserServer(obs_config.load_clip_folder)
     server.on_quit = lambda: quit_editor(server)
     if _SYSTEM != "Windows":
@@ -2616,6 +2456,7 @@ def main():
         opened = open_window(server.launch_url)
     finally:
         server.editor.export_job.cancel()  # its ffmpeg would outlive us
+        server.editor.caption_job.shutdown()
         server.shutdown()
         try:
             with open(URL_PATH, "r", encoding="utf-8") as f:

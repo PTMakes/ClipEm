@@ -7,7 +7,7 @@ before publishing - clients refuse an unsigned or mis-signed manifest.
 
 Artifact hosting:
   - Our own builds (shared zip, from-source Linux OBS, Xft-repacked Linux
-    Python, ffmpeg for Linux/Windows) are assets of the GitHub release (tag v<version>, or
+    Python, ffmpeg, Whisper and its models for Linux/Windows) are assets of the GitHub release (tag v<version>, or
     "dev" for a dev build - release.sh uploads them); their sha256 comes straight from the local files.
   - Upstream artifacts (OBS for Windows/macOS, python-build-standalone's
     Windows Python, python.org's Tcl/Tk and installer, the pip wheel, Electron
@@ -56,6 +56,10 @@ def parse_args(argv=None) -> argparse.Namespace:
         "--linux-python-tar", required=True,
         help="Xft-enabled build produced by Dev/build/repack-linux-python-xft.sh",
     )
+    parser.add_argument("--linux-whisper", required=True)
+    parser.add_argument("--windows-whisper", required=True)
+    parser.add_argument("--whisper-source", required=True)
+    parser.add_argument("--whisper-models", nargs="+", required=True)
     parser.add_argument("--linux-ffmpeg", required=True, help="Linux archive from Dev/build/build-ffmpeg.sh")
     parser.add_argument("--windows-ffmpeg", required=True, help="Windows archive from Dev/build/build-ffmpeg.sh")
     parser.add_argument(
@@ -185,6 +189,7 @@ def main(argv=None) -> None:
         ),
         "pip_wheel": pypi_wheel(pins, "pip", args.windows_pip_version),
         "ffmpeg": windows_ffmpeg,
+        "whisper": own_asset(args, args.windows_whisper),
         "editor_window": electron_asset(pins, electron, "win32-x64"),
         "shared": shared,
     }
@@ -205,12 +210,14 @@ def main(argv=None) -> None:
         "windows": windows,
         "linux": {
             "obs": linux_obs, "python": linux_python, "shared": shared, "ffmpeg": linux_ffmpeg,
+            "whisper": own_asset(args, args.linux_whisper),
             "editor_window": electron_asset(pins, electron, "linux-x64"),
         },
         "macos": macos,
         # Corresponding source for the GPL binaries above (not downloaded by
         # any client - clipem.app links to it).
-        "sources": {"ffmpeg": ffmpeg_source},
+        "sources": {"ffmpeg": ffmpeg_source, "whisper": own_asset(args, args.whisper_source)},
+        "whisper_models": {Path(path).name: own_asset(args, path) for path in args.whisper_models},
         "release_notes": release_notes_text(args.release_history, args.version) if args.release_history else "",
     }
     write_json_atomic(args.out, manifest)

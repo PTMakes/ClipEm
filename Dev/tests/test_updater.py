@@ -689,3 +689,30 @@ def test_fetching_the_manifest_passes_its_timeout_to_every_request(monkeypatch):
     with pytest.raises(TimeoutError):
         updater.fetch_manifest({"source_repo": "me/fork", "update_channel": "latest"}, timeout=30, attempts=2)
     assert [(timeout, attempts) for _name, timeout, attempts in seen] == [(30, 2), (30, 2)]
+
+
+def test_incomplete_recovery_keeps_backup_even_on_next_update(tmp_path, monkeypatch):
+    monkeypatch.setattr(updater, "SHARED_DIR", str(tmp_path))
+    backup = tmp_path / updater.BACKUP_DIR_NAME
+    _tree(tmp_path, {"VERSION": "1", "Installer/example": "old"})
+
+    def download(url, path, digest):
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("Shared/VERSION", "2")
+            archive.writestr("Shared/Installer/example", "new")
+
+    original = os.replace
+
+    def locked(src, dst):
+        if dst == str(tmp_path / "VERSION"):
+            raise PermissionError("locked")
+        return original(src, dst)
+
+    monkeypatch.setattr(updater, "download_file", download)
+    monkeypatch.setattr(os, "replace", locked)
+    manifest = {"version": "2", updater._platform_key(): {"shared": {"url": "test", "sha256": "test"}}}
+    for _ in range(2):
+        ok, message = updater.apply_update(manifest)
+        assert not ok and str(backup) in message and "previous version kept" not in message
+        assert (backup / "VERSION").read_text() == "1"
+        assert (tmp_path / "Installer/example").read_text() == "old"

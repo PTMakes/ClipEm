@@ -590,7 +590,8 @@ def test_delete_moves_the_clip_and_its_copies_to_the_trash(server, editor, monke
     status, _h, body = _post(server, "api/delete", {"name": "a.mp4"})
     assert status == 200
     assert sorted(json.loads(body)["files"]) == ["a-small.mp4", "a-tracks.mkv", "a.mp4"]
-    assert sorted(os.path.basename(p) for p in trashed) == ["a-small.mp4", "a-tracks.mkv", "a.mp4"]
+    assert trashed[-1] == project
+    assert sorted(os.path.basename(p) for p in trashed[:-1]) == ["a-small.mp4", "a-tracks.mkv", "a.mp4"]
     assert not os.path.exists(project)
     assert _post(server, "api/delete", {"name": "a.mp4"})[0] == 404
     assert _post(server, "api/delete", {"name": "../a.mp4"})[0] == 404
@@ -856,7 +857,7 @@ def test_move_all_copies_across_drives_keeping_the_dates(server, editor, tmp_pat
         real(old, new)
 
     monkeypatch.setattr(clip_browser.os, "rename", rename)
-    monkeypatch.setattr(clip_browser, "_same_drive", lambda path, folder: False)
+    monkeypatch.setattr(clip_browser.clip_move, "_same_drive", lambda path, folder: False)
     state = _move(server, ["a.mp4"], dest)
     assert state["result"]["moved"] == ["a.mp4"]
     assert sorted(os.listdir(clips)) == [] and sorted(os.listdir(dest)) == ["a-tracks.mkv", "a.mp4"]
@@ -882,7 +883,7 @@ def test_move_all_across_drives_leaves_a_clip_it_cant_remove(server, editor, tmp
 
     monkeypatch.setattr(clip_browser.os, "rename", rename)
     monkeypatch.setattr(clip_browser.os, "remove", remove)
-    monkeypatch.setattr(clip_browser, "_same_drive", lambda path, folder: False)
+    monkeypatch.setattr(clip_browser.clip_move, "_same_drive", lambda path, folder: False)
     monkeypatch.setattr(clip_browser.time, "sleep", lambda s: None)
     state = _move(server, ["a.mp4"], dest)
     assert state["result"]["failed"] == [["a.mp4", "In use"]]
@@ -890,22 +891,22 @@ def test_move_all_across_drives_leaves_a_clip_it_cant_remove(server, editor, tmp
 
 
 def test_same_drive_is_told_by_the_device():
-    assert clip_browser._same_drive(__file__, os.path.dirname(__file__))
-    assert clip_browser._same_drive("/no/such/file", "/")  # unknown: no copy across
+    assert clip_browser.clip_move._same_drive(__file__, os.path.dirname(__file__))
+    assert clip_browser.clip_move._same_drive("/no/such/file", "/")  # unknown: no copy across
 
 
 def test_move_all_puts_back_a_clip_it_could_only_partly_move(server, editor, tmp_path, monkeypatch):
     clips = pathlib.Path(server.folder_fn())
     dest = tmp_path / "dest"
     dest.mkdir()
-    real = clip_browser.replace_file.rename_new
+    real = clip_browser.clip_move.replace_file.rename_new
 
     def rename(old, new, **kwargs):
         if old.endswith("-tracks.mkv"):
             raise PermissionError(13, "In use")
         real(old, new, **kwargs)
 
-    monkeypatch.setattr(clip_browser.replace_file, "rename_new", rename)
+    monkeypatch.setattr(clip_browser.clip_move.replace_file, "rename_new", rename)
     monkeypatch.setattr(clip_browser.time, "sleep", lambda s: None)
     _post(server, "api/tags", {"names": ["a.mp4"], "add": ["Funny"]})
     state = _move(server, ["a.mp4"], dest)
@@ -958,11 +959,15 @@ def test_tags_wait_for_a_move(server, editor, monkeypatch):
 
 def _other_drive(monkeypatch):
     """Every rename fails as across drives, and _same_drive says so."""
+    real = clip_browser.clip_move.replace_file.rename_new
+
     def across(old, new, **kwargs):
+        if os.path.dirname(old) == os.path.dirname(new):
+            return real(old, new, **kwargs)
         raise OSError(18, "Invalid cross-device link")
 
-    monkeypatch.setattr(clip_browser.replace_file, "rename_new", across)
-    monkeypatch.setattr(clip_browser, "_same_drive", lambda path, folder: False)
+    monkeypatch.setattr(clip_browser.clip_move.replace_file, "rename_new", across)
+    monkeypatch.setattr(clip_browser.clip_move, "_same_drive", lambda path, folder: False)
     monkeypatch.setattr(clip_browser.time, "sleep", lambda s: None)
 
 
@@ -985,7 +990,7 @@ def test_a_file_still_open_across_drives_is_copied_once_and_left_where_it_was(tm
 
     monkeypatch.setattr(clip_browser.os, "remove", remove)
     with pytest.raises(PermissionError):
-        clip_browser._move_file(str(source), str(target), counted.append)
+        clip_browser.clip_move._move_file(str(source), str(target), counted.append)
     assert len(copies) == 1 and sum(counted) == 0
     assert source.exists() and not target.exists()
 
@@ -1011,13 +1016,13 @@ def test_a_file_gone_before_its_turn_doesnt_stop_the_move(server, editor, tmp_pa
     _touch(clips, "b.mp4", mtime=90)
     _touch(clips, "b-tracks.mkv", mtime=91)
     _touch(dest, "b.mp4", b"there")
-    real = clip_browser._move_file
+    real = clip_browser.clip_move._move_file
 
     def move_file(path, target, copied):
         (clips / "b-tracks.mkv").unlink(missing_ok=True)  # deleted elsewhere meanwhile
         real(path, target, copied)
 
-    monkeypatch.setattr(clip_browser, "_move_file", move_file)
+    monkeypatch.setattr(clip_browser.clip_move, "_move_file", move_file)
     result = clip_browser.move_clips(str(clips), ["a.mp4", "b.mp4"], str(dest), editor)
     assert result == {"moved": ["a.mp4"], "skipped": ["b.mp4"], "failed": []}
 
@@ -1049,14 +1054,14 @@ def test_move_all_records_each_clip_as_it_goes(server, editor, tmp_path, monkeyp
     dest.mkdir()
     _touch(clips, "b.mp4", mtime=90)
     _post(server, "api/tags", {"names": ["a.mp4", "b.mp4"], "add": ["Funny"]})
-    real = clip_browser._move_file
+    real = clip_browser.clip_move._move_file
 
     def move_file(path, target, copied):
         if os.path.basename(path) == "b.mp4":
             raise RuntimeError("the editor closed")
         real(path, target, copied)
 
-    monkeypatch.setattr(clip_browser, "_move_file", move_file)
+    monkeypatch.setattr(clip_browser.clip_move, "_move_file", move_file)
     with pytest.raises(RuntimeError):
         clip_browser.move_clips(str(clips), ["a.mp4", "b.mp4"], str(dest), editor)
     data = editor.tags.load()
@@ -1588,3 +1593,61 @@ def test_a_clips_inputs_are_listed_renamed_and_deleted_with_it(server, editor, m
     monkeypatch.setattr(clip_browser, "move_to_trash", lambda path, system=None: trashed.append(os.path.basename(path)))
     clip_browser.delete_clip(str(clips), "b.mp4", editor)
     assert "b-inputs.json" in trashed
+
+
+def test_failed_trash_preserves_saved_project(server, editor):
+    folder = server.folder_fn()
+    path = pathlib.Path(editor.project_path(os.path.join(folder, "a.mp4")))
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("saved edit")
+
+    def busy(_path):
+        raise PermissionError("busy")
+
+    with pytest.raises(PermissionError):
+        clip_browser.delete_clip(folder, "a.mp4", editor, trash=busy, attempts=1)
+    assert path.read_text() == "saved edit"
+
+
+def test_project_identity_binds_same_named_clips_to_folder(server, editor, tmp_path):
+    original = json.loads(_get(server, "api/project?name=a.mp4")[2])
+    other = tmp_path / "other"
+    other.mkdir()
+    _touch(other, "a.mp4")
+    assert _post(server, "api/folder", {"path": str(other)})[0] == 200
+    for route in ("project", "export", "captions-srt", "captions-make"):
+        assert _post(server, "api/" + route, {"name": "a.mp4", "key": original["key"]})[0] == 409
+    assert not os.path.exists(editor.project_path(str(other / "a.mp4")))
+
+
+def test_caption_result_waits_for_originating_clip_and_acknowledged_save(server, editor, tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    monkeypatch.setattr(clip_browser, "CAPTIONS_WORK_DIR", str(work))
+    monkeypatch.setattr(clip_browser.captions, "supported", lambda: True)
+    started, finish = threading.Event(), threading.Event()
+
+    def transcribe(job, ffmpeg, source, indexes, project, model, directory, **kwargs):
+        (pathlib.Path(directory) / "track.wav").touch()
+        started.set()
+        assert finish.wait(5)
+        return {"tracks": [], "model": model}
+
+    monkeypatch.setattr(clip_browser.captions, "transcribe", transcribe)
+    original = json.loads(_get(server, "api/project?name=a.mp4")[2])
+    body = {"name": "a.mp4", "key": original["key"], "tracks": [0], "project": original["project"]}
+    assert _post(server, "api/captions-make", body)[0] == 200
+    assert started.wait(5)
+    other = tmp_path / "other"
+    other.mkdir()
+    _touch(other, "a.mp4")
+    server.folder_override = str(other)
+    finish.set()
+    editor.caption_job._thread.join(5)
+    assert editor.caption_job.status["state"] == "done" and not list(work.iterdir())
+    assert "pending_captions" not in json.loads(_get(server, "api/project?name=a.mp4")[2])
+    server.folder_override = None
+    assert _post(server, "api/project", body)[0] == 200
+    batch = json.loads(_get(server, "api/project?name=a.mp4")[2])["pending_captions"]
+    assert batch["key"] == original["key"]
+    assert _post(server, "api/project", {**body, "applied": batch["id"]})[0] == 200
+    assert "pending_captions" not in json.loads(_get(server, "api/project?name=a.mp4")[2])

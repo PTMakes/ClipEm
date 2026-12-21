@@ -67,6 +67,10 @@ def manifest(tmp_path, monkeypatch):
         ("--linux-python-tar", "cpython-3.12.14+20260924-x86_64-unknown-linux-gnu-install_only-xft.tar.gz"),
         ("--linux-ffmpeg", "ffmpeg-9.0.2-linux-x86_64.tar.gz"),
         ("--windows-ffmpeg", "ffmpeg-9.0.2-windows-x86_64.zip"),
+        ("--linux-whisper", "whisper-linux.tar.gz"),
+        ("--windows-whisper", "whisper-windows.zip"),
+        ("--whisper-source", "whisper-source.tar.gz"),
+        ("--whisper-models", "ggml-base.bin"),
         ("--ffmpeg-source", "ffmpeg-9.0.2-source.tar.gz"),
     ):
         path = tmp_path / name
@@ -100,13 +104,16 @@ def test_manifest_layout(manifest):
     data = json.loads(out.read_text())
     assert data["version"] == "1.2.3"
     # ClipEmSetupLinux.sh's plain-text scan needs the notes after "linux" (see main()).
-    assert list(data) == ["version", "windows", "linux", "macos", "sources", "release_notes"]
+    assert list(data) == ["version", "windows", "linux", "macos", "sources", "whisper_models", "release_notes"]
     assert data["release_notes"] == "Fixes\n- A fix."
     assert list(data["linux"])[:2] == ["obs", "python"]
     python = data["linux"]["python"]
     assert python["url"].endswith("/releases/download/v1.2.3/" + os.path.basename(files["--linux-python-tar"]))
     with open(files["--linux-python-tar"], "rb") as f:
         assert python["sha256"] == hashlib.sha256(f.read()).hexdigest()
+    for key, arg in (("linux", "--linux-whisper"), ("windows", "--windows-whisper"), ("sources", "--whisper-source")):
+        assert data[key]["whisper"]["url"].endswith("/" + os.path.basename(files[arg]))
+    assert data["whisper_models"]["ggml-base.bin"]["sha256"] == hashlib.sha256(b"ggml-base.bin").hexdigest()
     assert data["sources"]["ffmpeg"]["url"].endswith("ffmpeg-9.0.2-source.tar.gz")
     assert data["windows"]["obs"]["url"].endswith("OBS-Studio-32.2.2-Windows-x64.zip")
     assert data["windows"]["python"]["url"] == (

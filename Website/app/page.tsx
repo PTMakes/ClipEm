@@ -9,7 +9,7 @@ import installManifest from "../public/updates/install-manifest.json";
 type Manifest = {
   version: string;
   linux: { obs: { url: string } };
-  sources?: { ffmpeg?: { url: string } };
+  sources?: { ffmpeg?: { url: string }; whisper?: { url: string } };
 };
 const manifest: Manifest = installManifest;
 
@@ -266,6 +266,11 @@ export default function Home() {
             {ffmpegSourceUrl && (
               <li>
                 <a href={ffmpegSourceUrl}>FFmpeg + x264 source for this release</a>
+              </li>
+            )}
+            {manifest.sources?.whisper && (
+              <li>
+                <a href={manifest.sources.whisper.url}>whisper.cpp source for local captions</a>
               </li>
             )}
           </ul>
