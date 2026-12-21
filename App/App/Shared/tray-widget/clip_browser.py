@@ -66,6 +66,7 @@ INSTALLER_DIR = os.path.join(SHARED_DIR, "Installer")
 sys.path.insert(0, SCRIPT_DIR)
 sys.path.insert(1, INSTALLER_DIR)
 sys.path.insert(2, os.path.join(SHARED_DIR, "Scripts"))
+import captions  # noqa: E402
 import clip_edit  # noqa: E402
 import clip_move  # noqa: E402 - Installer/clip_move.py
 import clip_naming  # noqa: E402 - Scripts/clip_naming.py
@@ -82,6 +83,7 @@ import obs_config  # noqa: E402
 import obs_install  # noqa: E402
 import replace_file  # noqa: E402 - Scripts/replace_file.py
 import ui_colors  # noqa: E402
+import updater  # noqa: E402 - Installer/updater.py
 from autostart import applications_dir, window_desktop_entry, write_window_desktop_entry  # noqa: E402
 from clipem_common import (  # noqa: E402
     APP_DIR,
@@ -104,14 +106,14 @@ log = logging.getLogger("clip_browser")
 
 UI_DIR = os.path.join(SCRIPT_DIR, "clip_browser")
 UI_FILES = {"": "index.html", "index.html": "index.html", "browser.js": "browser.js", "editor.js": "editor.js",
-            "layers.js": "layers.js", "inputs.js": "inputs.js", "view.js": "view.js", "app.css": "app.css"}
+            "layers.js": "layers.js", "inputs.js": "inputs.js", "captions.js": "captions.js", "view.js": "view.js", "app.css": "app.css"}
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
     ".mp4": "video/mp4", ".mkv": "video/x-matroska", ".mov": "video/quicktime", ".flv": "video/x-flv", ".ts": "video/mp2t",
     ".jpg": "image/jpeg", ".m4a": "audio/mp4", ".png": "image/png", ".ico": "image/x-icon",
     ".jpeg": "image/jpeg", ".webp": "image/webp", ".bmp": "image/bmp", ".gif": "image/gif", ".webm": "video/webm",
     ".aac": "audio/aac", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".flac": "audio/flac", ".ogg": "audio/ogg",
-    ".opus": "audio/ogg",
+    ".opus": "audio/ogg", ".ttf": "font/ttf",
 }
 CACHE_DIR = os.path.join(APP_DIR, "cache")
 THUMB_DIR = os.path.join(CACHE_DIR, "thumbs")
@@ -129,6 +131,7 @@ OPEN_IN = ("last", "trim", "full")
 TRACK_AUDIO_DIR = os.path.join(CACHE_DIR, "track-audio")
 PEAKS_DIR = os.path.join(CACHE_DIR, "peaks")
 PASSLOG_PATH = os.path.join(CACHE_DIR, "x264-pass")
+CAPTIONS_WORK_DIR = os.path.join(CACHE_DIR, "captions-work")  # each track's audio, while whisper reads it
 # What start_export() adds to a clip's name - how an export is told apart
 # from a clip when there's no record of it (exports.json keeps the newest).
 EXPORT_SUFFIX_RE = re.compile(r"-(?:edit|discord|\d{3,4}p\d*)(?:-\d+)?$")
@@ -510,6 +513,7 @@ class Editor:
         self.edits_dir, self.track_dir, self.peaks_dir = edits_dir, track_dir, peaks_dir
         self.exports_path = exports_path
         self.export_job = clip_edit.ExportJob(log=log.warning)
+        self.caption_job = captions.CaptionJob(log=log.warning)
         self._info = {}
         self._missing = None
         self._found = None
@@ -969,6 +973,52 @@ class Editor:
                                      "y": top + crop.get("y", 0)}
         return out_dir
 
+    def render_captions(self, info, project):
+        """Draws the project's captions for the kept part of the timeline
+        into a new folder in the cache and puts project["caption_frames"]
+        for the export. Returns the folder (the export removes it), or None
+        when there are none to show."""
+        found = project.get("captions")
+        if not found or not captions.groups(found, (project["keep"][0][0], project["keep"][-1][1]),
+                                            mic_index(info)):
+            return None
+        if not captions.whisper_installed():
+            raise ValueError("The caption fonts aren't installed - make captions once in this editor to get them.")
+        frame = clip_edit.cropped_info(info, project)
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        out_dir = tempfile.mkdtemp(prefix="captions-", dir=CACHE_DIR)
+        try:
+            frames = captions.render_frames(found, frame["width"], frame["height"],
+                                            (project["keep"][0][0], project["keep"][-1][1]), out_dir,
+                                            mic_index=mic_index(info))
+        except Exception:
+            shutil.rmtree(out_dir, ignore_errors=True)
+            raise
+        crop = project.get("crop") or {}
+        frames["x"] += crop.get("x", 0)
+        frames["y"] += crop.get("y", 0)
+        project["caption_frames"] = frames
+        return out_dir
+
+    def start_captions(self, source, project, indexes, model, language=None):
+        """Starts making captions for these tracks. Returns the job's status."""
+        info = self.info(source)
+        titles = {t["index"]: clip_edit.track_title(info, t["index"]) for t in info["audio"]}
+
+        def work(job):
+            try:
+                return captions.transcribe(job, self.ffmpeg, source, indexes, project, model, CAPTIONS_WORK_DIR,
+                                           language=language, manifest_fn=updater.fetch_manifest,
+                                           download=lambda url, path, sha256, progress: updater.download_file(
+                                               url, path, sha256, timeout=600, progress=progress),
+                                           titles=titles)
+            finally:
+                shutil.rmtree(CAPTIONS_WORK_DIR, ignore_errors=True)
+
+        log.info(f"Making captions for {os.path.basename(source)}: tracks {indexes}, {model}")
+        self.caption_job.start(work)
+        return self.caption_job.status
+
     def start_export(self, folder, clip_path, source, preset, custom=None, out_name=None, solo=None,
                      out_path=None):
         """Starts exporting next to the clip. Returns the job's status.
@@ -981,6 +1031,12 @@ class Editor:
         info = self.info(source)
         project = self.load_project(clip_path, info)
         frames_dir = self.render_input_overlay(folder, clip_path, info, project)
+        try:
+            caption_dir = self.render_captions(info, project)
+        except Exception:
+            if frames_dir:
+                shutil.rmtree(frames_dir, ignore_errors=True)
+            raise
         if isinstance(solo, list):
             project["solo"] = [index for index in solo if isinstance(index, int) and not isinstance(index, bool)]
         stem = os.path.splitext(os.path.basename(clip_path))[0]
@@ -1030,13 +1086,31 @@ class Editor:
             if clip_edit.is_multitrack(project, info):
                 outputs[mkv_partial] = mkv
             cleanup = []
-        if frames_dir:
-            cleanup = list(cleanup) + [frames_dir]
+        cleanup = list(cleanup) + [path for path in (frames_dir, caption_dir) if path]
         log.info(f"Exporting {os.path.basename(clip_path)} ({preset}) to {', '.join(outputs.values())}")
         self.export_job.start(steps, outputs, clip_edit.kept_duration(project), cleanup=cleanup,
                               on_done=lambda files: self.record_export(clip_path, files),
                               fallback=fallback if export["encoder"] != encoders.X264 else None)
         return self.export_job.status
+
+
+def mic_index(info):
+    """The track whose lines are dropped when they echo another's: a split
+    clip's Mic - None for a plain clip."""
+    return captions.MIC_INDEX if clip_edit.is_split_layout(info) else None
+
+
+def write_srt(folder, clip_path, project):
+    """The project's captions as "<clip>.srt" next to it (a new name if
+    that's taken), in the export's times. Returns the path, or None if
+    there are none."""
+    text = captions.srt_text(project.get("captions"), project["keep"])
+    if not text:
+        return None
+    stem = os.path.splitext(os.path.basename(clip_path))[0]
+    path = clip_edit.unique_path(folder, stem, ".srt")
+    write_text_atomic(path, text)
+    return path
 
 
 def _effects_suffix(level, gate_db, volume_db=0.0):
@@ -1905,6 +1979,17 @@ class Handler(BaseHTTPRequestHandler):
             self._json(self.server.editor.move_job.status)
         elif route == "api/export-status":
             self._json(self.server.editor.export_job.status)
+        elif route == "api/captions":
+            self._json(dict(captions.status_info(), job=self.server.editor.caption_job.status))
+        elif route == "api/captions-status":
+            self._json(self.server.editor.caption_job.status)
+        elif route.startswith("captions-font/"):
+            font_id = route[len("captions-font/"):]
+            path = captions.font_path(font_id) if font_id in captions.FONTS else None
+            if path and os.path.isfile(path):
+                self._send_file(path, cache=True)
+            else:
+                self._send(404, b"Not found", "text/plain")
         elif route.startswith("gate/"):
             try:
                 found = self._track_route(folder, route)
@@ -2056,6 +2141,19 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "api/quit":
                 self._json({"ok": True})
                 threading.Thread(target=self.server.on_quit, daemon=True).start()
+            elif route == "api/captions-make":
+                self._make_captions(folder, body)
+            elif route == "api/captions-cancel":
+                self.server.editor.caption_job.cancel()
+                self._json(self.server.editor.caption_job.status)
+            elif route == "api/captions-srt":
+                clip, source = self._clip_and_source(folder, body.get("name"))
+                if clip:
+                    path = write_srt(folder, clip, self.server.editor.load_project(clip, self.server.editor.info(source)))
+                    if path:
+                        self._json({"file": os.path.basename(path), "path": path})
+                    else:
+                        self._json({"error": "There are no captions in the kept part of the clip."}, 409)
             elif route == "api/export-cancel":
                 self.server.editor.export_job.cancel()
                 self._json(self.server.editor.export_job.status)
@@ -2228,6 +2326,31 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "Couldn't measure the mix" + (f": {detail}" if detail else " - is it silent?")}, 422)
             return
         self._json({"lufs": round(lufs, 1), "master_db": clip_edit.auto_master_db(lufs)})
+
+    def _make_captions(self, folder, body):
+        clip, source = self._clip_and_source(folder, body.get("name"))
+        if not clip:
+            return
+        editor = self.server.editor
+        if not captions.supported():
+            self._json({"error": "Captions can't be made on this system yet."}, 409)
+            return
+        if not editor.ffmpeg:
+            self._json({"error": "ffmpeg isn't available."}, 422)
+            return
+        if editor.caption_job.running():
+            self._json({"error": "Captions are already being made."}, 409)
+            return
+        info = editor.info(source)
+        wanted = body.get("tracks") if isinstance(body.get("tracks"), list) else []
+        indexes = sorted({i for i in wanted if isinstance(i, int) and not isinstance(i, bool)
+                          and 0 <= i < len(info["audio"])})
+        model = body.get("model") if body.get("model") in captions.MODELS else captions.DEFAULT_MODEL
+        if not indexes:
+            self._json({"error": "Pick a track to make captions from."}, 400)
+            return
+        project = editor.load_project(clip, info)
+        self._json(editor.start_captions(source, project, indexes, model, body.get("language")))
 
     def _export(self, folder, body):
         clip, source = self._clip_and_source(folder, body.get("name"))

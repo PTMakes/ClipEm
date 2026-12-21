@@ -10,8 +10,18 @@ this check's alerts for a while, or for good - which turns its setting off
 (Settings turns it back on). The tray keeps track: this prints
 "silence <for>" on stdout ("minutes N" or "forever"). It reads "replace" on
 stdin: another alert of the same check came, so this one makes way for it.
+
+--picker <json> adds a device picker under the message (the audio check's,
+when a mic or desktop audio stays silent): {"kind": "mic", "current":
+{"value", "label"}, "suggested": {"value", "label"} or null, "items":
+[{"value", "label"}]}. It shows the current device, the suggested one with
+a Switch button, and "Choose a different <kind> ▾", a list of every device
+shown in the message's place. Picking one prints "device <value>" on stdout
+and closes the window: the tray switches to it. Nothing is switched
+without a pick.
 """
 
+import json
 import os
 import queue
 import sys
@@ -19,7 +29,7 @@ import threading
 import time
 
 USAGE = """
-Usage: detection_notice.py --title <check> --message <text> [--seconds N]
+Usage: detection_notice.py --title <check> --message <text> [--seconds N] [--picker <json>]
 
 A problem-check alert. Started by the tray widget.
 
@@ -39,6 +49,7 @@ DEFAULT_SECONDS = 20
 MIN_SECONDS, MAX_SECONDS = 5, 300
 POLL_MS = 400
 WIDTH = 400  # 96 DPI pixels
+DEVICE_LIST_ROWS = 8
 # Silence's choices: (label, what the tray is told) - the clip-saved window's,
 # without "Until <game> closes" (a problem isn't about one game).
 SILENCE_CHOICES = [("For 5 minutes", "minutes 5"), ("For 10 minutes", "minutes 10"),
@@ -47,13 +58,16 @@ SILENCE_CHOICES = [("For 5 minutes", "minutes 5"), ("For 10 minutes", "minutes 1
 
 
 def args_from(argv):
-    """{"title", "message", "seconds", "parent_pid"} from the command line."""
-    found = {"title": "", "message": "", "seconds": DEFAULT_SECONDS, "parent_pid": None}
-    for flag in ("--title", "--message", "--seconds", "--parent-pid"):
+    """{"title", "message", "seconds", "parent_pid", "picker"} from the
+    command line. picker: None unless --picker is a usable device picker."""
+    found = {"title": "", "message": "", "seconds": DEFAULT_SECONDS, "parent_pid": None, "picker": None}
+    for flag in ("--title", "--message", "--seconds", "--parent-pid", "--picker"):
         if flag in argv and argv.index(flag) + 1 < len(argv):
             value = argv[argv.index(flag) + 1]
             if flag in ("--title", "--message"):
                 found[flag[2:]] = value
+            elif flag == "--picker":
+                found["picker"] = picker_from(value)
             elif value.isdigit():
                 if flag == "--seconds":
                     found["seconds"] = max(MIN_SECONDS, min(MAX_SECONDS, int(value)))
@@ -62,8 +76,32 @@ def args_from(argv):
     return found
 
 
+def _device(value):
+    if isinstance(value, dict) and isinstance(value.get("value"), str) and value["value"]:
+        return {"value": value["value"], "label": str(value.get("label") or value["value"])}
+    return None
+
+
+def picker_from(text):
+    """The --picker JSON, checked: None if it isn't one."""
+    try:
+        spec = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(spec, dict):
+        return None
+    items = [d for d in map(_device, spec.get("items") or []) if d is not None]
+    current = _device(spec.get("current"))
+    suggested = _device(spec.get("suggested"))
+    if not items and suggested is None:
+        return None
+    return {"kind": str(spec.get("kind") or "device"), "current": current, "items": items,
+            "suggested": suggested if suggested is not None and (current is None
+                                                                 or suggested["value"] != current["value"]) else None}
+
+
 class AlertWindow:
-    def __init__(self, root, px, title, message, seconds=DEFAULT_SECONDS, out=None, log=None):
+    def __init__(self, root, px, title, message, seconds=DEFAULT_SECONDS, out=None, log=None, picker=None):
         import tkinter as tk
 
         import dark_theme
@@ -77,7 +115,9 @@ class AlertWindow:
         self.log = log or (lambda message: None)
         self.left_ms = seconds * 1000
         self.hovered = False
-        self.choosing = False  # the Silence choices are showing
+        self.choosing = False  # the Silence choices or the device list are showing
+        self.panel = None  # which of them: "silence" or "devices"
+        self.picker = picker
         self.closed = False
         self.commands = queue.Queue()
         self._last_tick = time.monotonic()
@@ -93,6 +133,8 @@ class AlertWindow:
         outer.pack(fill="both", expand=True)
         body = tk.Frame(outer, bg=theme.PANEL, padx=px(14), pady=px(12))
         body.pack(fill="both", expand=True)
+        self.body = body
+        self.panels = {}  # name -> frame shown in the message's place
 
         head = tk.Frame(body, bg=theme.PANEL)
         head.pack(fill="x")
@@ -105,9 +147,15 @@ class AlertWindow:
         self.silence_button.pack(side="right")
         self.silence_button.bind("<Button-1>", lambda _e: self.toggle_silence())
 
-        self.message = tk.Label(body, text=message, bg=theme.PANEL, fg=theme.TEXT, anchor="w", justify="left",
+        # The message, and the device picker's rows: hidden while a list shows.
+        self.main = tk.Frame(body, bg=theme.PANEL)
+        self.main.pack(fill="x", pady=(px(8), px(8)))
+        self.message = tk.Label(self.main, text=message, bg=theme.PANEL, fg=theme.TEXT, anchor="w", justify="left",
                                 wraplength=px(WIDTH - 30))
-        self.message.pack(fill="x", pady=(px(8), px(8)))
+        self.message.pack(fill="x")
+        self.devices = None
+        if self.picker is not None:
+            self._build_picker()
 
         # Silence's choices: shown in the message's place, so the window never
         # needs a popup menu (no pointer grabs - see clip_notice._open_list).
@@ -121,12 +169,78 @@ class AlertWindow:
             choice.bind("<Enter>", lambda _e, w=choice: w.config(bg=theme.ACCENT, fg="#ffffff"))
             choice.bind("<Leave>", lambda _e, w=choice: w.config(bg=theme.PANEL, fg=theme.TEXT))
             choice.bind("<Button-1>", lambda _e, s=spec: self.silence(s))
+        self.panels["silence"] = self.choices
 
         self.bar = tk.Canvas(body, height=px(3), bg=theme.PANEL, highlightthickness=0)
         self.bar.pack(fill="x", side="bottom")
         root.bind("<Enter>", lambda _e: self._hover(True), add="+")
         root.bind("<Leave>", lambda _e: self._hover(False), add="+")
         root.bind("<Escape>", lambda _e: self.close(), add="+")
+
+    def _build_picker(self):
+        tk, px, theme, picker = self.tk, self.px, self.theme, self.picker
+        kind = picker["kind"]
+        rows = tk.Frame(self.main, bg=theme.PANEL)
+        rows.pack(fill="x", pady=(px(8), 0))
+        rows.columnconfigure(1, weight=1)
+        current = picker["current"]["label"] if picker["current"] else "Unknown"
+        tk.Label(rows, text=f"Current {kind}:", bg=theme.PANEL, fg=theme.MUTED, anchor="w").grid(
+            row=0, column=0, sticky="w", padx=(0, px(8)))
+        tk.Label(rows, text=current, bg=theme.PANEL, fg=theme.TEXT, anchor="w", justify="left",
+                 wraplength=px(WIDTH - 140)).grid(row=0, column=1, columnspan=2, sticky="w")
+        suggested = picker["suggested"]
+        if suggested is not None:
+            tk.Label(rows, text="Suggested:", bg=theme.PANEL, fg=theme.MUTED, anchor="w").grid(
+                row=1, column=0, sticky="w", padx=(0, px(8)), pady=(px(4), 0))
+            tk.Label(rows, text=suggested["label"], bg=theme.PANEL, fg=theme.TEXT, anchor="w", justify="left",
+                     wraplength=px(WIDTH - 210)).grid(row=1, column=1, sticky="w", pady=(px(4), 0))
+            self.switch_button = tk.Button(rows, text="Switch", command=lambda: self.pick(suggested["value"]))
+            self.switch_button.grid(row=1, column=2, sticky="e", padx=(px(8), 0), pady=(px(4), 0))
+        if picker["items"]:
+            self.choose_button = tk.Label(self.main, text=f"Choose a different {kind} ▾", bg=theme.PANEL,
+                                          fg=theme.ACCENT, cursor="hand2", anchor="w")
+            self.choose_button.pack(fill="x", pady=(px(8), 0))
+            self.choose_button.bind("<Button-1>", lambda _e: self.toggle_devices())
+            self._build_device_list()
+
+    def _build_device_list(self):
+        """Every device, in the message's place (no popup - see above)."""
+        tk, px, theme, picker = self.tk, self.px, self.theme, self.picker
+        items = picker["items"]
+        current = picker["current"]["value"] if picker["current"] else None
+        frame = self.devices = tk.Frame(self.body, bg=theme.PANEL)
+        head = tk.Frame(frame, bg=theme.PANEL)
+        head.pack(fill="x", pady=(0, px(4)))
+        tk.Label(head, text=f"Switch your {picker['kind']} to:", bg=theme.PANEL, fg=theme.MUTED, anchor="w").pack(
+            side="left")
+        back = tk.Label(head, text="Back", bg=theme.PANEL, fg=theme.ACCENT, cursor="hand2")
+        back.pack(side="right")
+        back.bind("<Button-1>", lambda _e: self.toggle_devices())
+        box = tk.Frame(frame, bg=theme.LINE)
+        box.pack(fill="x")
+        rows = min(len(items), DEVICE_LIST_ROWS)
+        listbox = self.device_listbox = tk.Listbox(
+            box, height=rows, activestyle="none", exportselection=False, borderwidth=0, highlightthickness=0,
+            bg=theme.PANEL, fg=theme.TEXT, selectbackground=theme.ACCENT, selectforeground="#ffffff")
+        for item in items:
+            listbox.insert("end", item["label"] + ("  (current)" if item["value"] == current else ""))
+        listbox.pack(side="left", fill="both", expand=True, padx=1, pady=1)
+        if len(items) > rows:
+            bar = tk.Scrollbar(box, orient="vertical", command=listbox.yview)
+            listbox.config(yscrollcommand=bar.set)
+            bar.pack(side="right", fill="y")
+
+        def hover(index):
+            listbox.selection_clear(0, "end")
+            listbox.selection_set(index)
+
+        def picked(index):
+            if 0 <= index < len(items) and items[index]["value"] != current:
+                self.pick(items[index]["value"])
+
+        listbox.bind("<Motion>", lambda e: hover(listbox.nearest(e.y)))
+        listbox.bind("<ButtonRelease-1>", lambda e: picked(listbox.nearest(e.y)))
+        self.panels["devices"] = frame
 
     def area(self):
         if getattr(self, "_area", None) is None:
@@ -154,17 +268,38 @@ class AlertWindow:
             self.root.after(10, lambda: _windows_no_activate(self.root, True))
         self.root.after(POLL_MS, self._tick)
 
-    def toggle_silence(self):
-        self.choosing = not self.choosing
-        if self.choosing:
-            self.message.pack_forget()
-            self.choices.pack(fill="x", pady=(self.px(8), self.px(8)), before=self.bar)
-            self.silence_button.config(text="Silence Notifications ▴")
+    def _show_panel(self, panel):
+        """panel: "silence", "devices", or None (the message)."""
+        if self.panel is not None:
+            self.panels[self.panel].pack_forget()
         else:
-            self.choices.pack_forget()
-            self.message.pack(fill="x", pady=(self.px(8), self.px(8)), before=self.bar)
-            self.silence_button.config(text="Silence Notifications ▾")
+            self.main.pack_forget()
+        self.panel = panel
+        self.choosing = panel is not None
+        shown = self.panels[panel] if panel is not None else self.main
+        shown.pack(fill="x", pady=(self.px(8), self.px(8)), before=self.bar)
+        self.silence_button.config(text="Silence Notifications " + ("▴" if panel == "silence" else "▾"))
+        if getattr(self, "choose_button", None) is not None:
+            self.choose_button.config(text=f"Choose a different {self.picker['kind']} "
+                                           + ("▴" if panel == "devices" else "▾"))
         self.place()
+
+    def toggle_silence(self):
+        self._show_panel(None if self.panel == "silence" else "silence")
+
+    def toggle_devices(self):
+        self._show_panel(None if self.panel == "devices" else "devices")
+
+    def pick(self, value):
+        """A device picked: tells the tray, and goes."""
+        try:
+            self.out.write(f"device {value}\n")
+            self.out.flush()
+        except (OSError, ValueError) as exc:
+            self.log(f"Couldn't tell the tray which device was picked: {exc}")
+            return
+        self.log(f"Picked device: {value}")
+        self.close()
 
     def silence(self, spec):
         """Tells the tray, and goes."""
@@ -260,7 +395,8 @@ def main():
     dark_theme.apply_theme(root)
     px = UiScale(root).px
     root.title(f"ClipEm: {args['title'] or 'Alert'}")
-    window = AlertWindow(root, px, args["title"], args["message"], args["seconds"], log=log.info)
+    window = AlertWindow(root, px, args["title"], args["message"], args["seconds"], log=log.info,
+                         picker=args["picker"])
     if sys.stdin is not None and not sys.stdin.isatty():
         threading.Thread(target=read_commands, args=(sys.stdin, window.commands), daemon=True).start()
     window.show()

@@ -279,11 +279,21 @@ def _read_url(url, timeout, max_bytes, attempts=1):
     return data
 
 
-def download_file(url, dest_path, expected_sha256, timeout=DOWNLOAD_TIMEOUT_SECONDS):
+def download_file(url, dest_path, expected_sha256, timeout=DOWNLOAD_TIMEOUT_SECONDS, progress=None):
     """Streams `url` to dest_path and checks its sha256. Raises UpdateError
-    (and removes the partial file) on any mismatch."""
+    (and removes the partial file) on any mismatch. progress(done, total)
+    after each chunk - total is None when the server doesn't say."""
     with _open_url(url, timeout) as res, open(dest_path, "wb") as f:
-        shutil.copyfileobj(res, f, 1024 * 1024)
+        if progress is None:
+            shutil.copyfileobj(res, f, 1024 * 1024)
+        else:
+            length = res.headers.get("Content-Length")
+            total = int(length) if length and length.isdigit() else None
+            done = 0
+            while chunk := res.read(1024 * 1024):
+                f.write(chunk)
+                done += len(chunk)
+                progress(done, total)
     actual = sha256_of_file(dest_path)
     if actual != expected_sha256.lower():
         os.remove(dest_path)

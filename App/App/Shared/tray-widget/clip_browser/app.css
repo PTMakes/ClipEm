@@ -641,7 +641,11 @@ body.sidebar-hidden #toggle-sidebar .arrow { transform: scaleX(-1); }
 /* The input overlay's preview (inputs.js): where the export puts it. */
 #inputs-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #inputs-overlay[hidden] { display: none; }
+#captions-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#captions-overlay[hidden] { display: none; }
 #player-wrap.over-input-overlay, #player-wrap.over-input-overlay * { cursor: move; }
+#player-wrap.over-input-handle-nwse, #player-wrap.over-input-handle-nwse *, body.dragging.resizing-nwse { cursor: nwse-resize; }
+#player-wrap.over-input-handle-nesw, #player-wrap.over-input-handle-nesw *, body.dragging.resizing-nesw { cursor: nesw-resize; }
 .layer-item { position: absolute; max-width: none; }
 .layer-item[hidden] { display: none; }
 #picture-fade { background: #000; opacity: 0; }
@@ -934,6 +938,32 @@ button.toggle[aria-pressed="true"] { background: var(--accent); border-color: va
 .input-press { position: absolute; background: var(--accent); border-radius: 1px; opacity: 0.85; pointer-events: none; }
 .inputs-row.muted-track .lane { opacity: 1; }
 .inputs-row.muted-track .input-press { opacity: 0.35; }
+/* Captions (captions.js): a lane per caption track, each caption a block in its track's colour. */
+.captions-lane { height: 26px; cursor: default; }
+.caption-cue {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  min-width: 3px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border-left: 3px solid var(--cue-color);
+  background: color-mix(in srgb, var(--cue-color) 28%, var(--lane));
+  color: var(--text);
+  font-size: 11px;
+  line-height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: grab;
+  touch-action: none;
+  z-index: 2;
+}
+.caption-cue.selected { outline: 2px solid var(--accent); }
+.caption-cue.echo { opacity: 0.4; text-decoration: line-through; }
+.captions-row.muted-track .lane { opacity: 1; }
+.captions-row.muted-track .caption-cue { opacity: 0.35; }
+.caption-color { width: 18px; height: 18px; padding: 0; border: none; background: none; cursor: pointer; flex: none; }
 
 .scrub-row {
   position: sticky;
@@ -1246,10 +1276,154 @@ button.toggle.open { box-shadow: 0 0 0 2px var(--accent); }
 }
 
 #panel input.wide { width: 220px; }
+/* Captions (captions.js): on the right, the editor narrowing between it and
+   the clips list - the transcript on top, scrolling; the options under it. */
+#captions-sidebar {
+  flex: none;
+  width: 380px;
+  max-width: 35vw;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+#captions-sidebar[hidden] { display: none; }
+.captions-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.captions-head h2 { flex: 1; margin: 0; font-size: 16px; }
+#transcript { flex: 1 1 auto; min-height: 120px; overflow-y: auto; padding: 0 0 6px; --time-chars: 7; }
+.transcript-empty { padding: 8px 12px; margin: 0; }
+/* A row: its start over its end, in a column on the left; its words on the right. */
+.transcript-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0;
+  padding: 3px 12px 3px 6px; /* + the times' own 5px: 6px from the strip, as wide as it */
+  border-left: 6px solid var(--cue-color);
+  overflow: hidden; /* the line between times and words, cut to the row */
+}
+/* A run of one track's lines: its name once, over the first. Rows touch (no
+   margins), so the line between times and words runs top to bottom unbroken. */
+.transcript-row.first { padding-top: 9px; }
+.transcript-row:hover { background: color-mix(in srgb, var(--selected) 50%, transparent); }
+.transcript-row.now { background: color-mix(in srgb, var(--cue-color) 12%, transparent); }
+.transcript-row.selected { background: var(--selected); }
+.transcript-row.echo .transcript-text { text-decoration: line-through; opacity: 0.5; }
+.transcript-row.hidden-track { opacity: 0.55; }
+.transcript-times { position: relative; display: flex; flex-direction: column; justify-content: center; gap: 1px; padding-right: 1px; }
+/* The line between the times and the words: the whole height of the row (the
+   row cuts it), so it runs the length of the transcript; grey enough to show on
+   a selected row too. */
+.transcript-times::after {
+  content: "";
+  position: absolute;
+  top: -200px;
+  bottom: -200px;
+  right: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  pointer-events: none;
+}
+/* Wide enough for the clip's longest time (renderTranscript sets --time-chars). */
+.transcript-times input { width: calc(var(--time-chars) * 1ch + 10px); box-sizing: border-box; padding: 1px 4px; font-size: 12px; background: transparent; border: 1px solid transparent; color: var(--muted); border-radius: 3px; }
+.transcript-times .cue-start { color: var(--text); }
+.transcript-times input:hover, .transcript-times input:focus { border-color: var(--line); color: var(--text); outline: none; }
+.transcript-body { position: relative; min-width: 0; display: flex; flex-direction: column; justify-content: center; align-self: stretch; padding-left: 4px; }
+/* The track's name, over the times: kept to their width (width 0 so a long name
+   can't widen the column), cut off with dots; its title gives it in full. */
+.transcript-who { grid-column: 1; grid-row: 1; width: 0; min-width: 100%; box-sizing: border-box;
+  font-size: 11px; color: var(--cue-color); font-weight: 700; padding: 0 6px 2px 5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.transcript-row.first .transcript-times, .transcript-row.first .transcript-body { grid-row: 2; }
+.transcript-text {
+  resize: none;
+  overflow: hidden;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 3px 24px 3px 5px; /* room for the delete icon */
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.35;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+.transcript-text:hover { border-color: var(--line); }
+.transcript-text:focus { border-color: var(--accent); background: var(--bg, transparent); outline: none; }
+.transcript-delete {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0;
+  cursor: pointer;
+}
+.transcript-delete svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.transcript-row:hover .transcript-delete, .transcript-row:focus-within .transcript-delete { opacity: 1; }
+.transcript-delete:hover, .transcript-delete:focus-visible { color: var(--cut); background: var(--lane); opacity: 1; }
+/* Between rows: near it, a bar and a + to add a caption there. */
+.transcript-gap { position: relative; height: 10px; margin: -5px 0; z-index: 1; }
+.transcript-gap.inside { box-shadow: inset 6px 0 0 var(--cue-color); }
+.transcript-gap-bar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 1px;
+  background: linear-gradient(to right, transparent, var(--accent) 25%, var(--accent) 75%, transparent);
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+.transcript-add {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.1s;
+}
+.transcript-add svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.transcript-gap:hover .transcript-gap-bar, .transcript-gap:hover .transcript-add, .transcript-add:focus-visible { opacity: 1; }
+#captions-options { flex: none; max-height: 55%; overflow-y: auto; border-top: 1px solid var(--line); padding: 4px 12px 12px; }
+#captions-options h3 { margin: 10px 0 6px; font-size: 13px; }
+#captions-options p { margin: 2px 0 6px; }
+.option-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin: 5px 0; }
+.option-label { width: 64px; flex: none; }
+.option-row select { flex: 1; min-width: 0; }
+.captions-tracks, .captions-colors, .captions-checks { display: flex; flex-wrap: wrap; gap: 4px 12px; flex: 1; }
+.captions-make .bar { flex: 1; height: 8px; border-radius: 4px; background: var(--lane); overflow: hidden; }
+.captions-make .fill { height: 100%; width: 0; background: var(--accent); transition: width 0.3s; }
+@media (max-width: 720px) {
+  #captions-sidebar { width: 100%; max-width: none; border-left: 0; border-top: 1px solid var(--line); }
+}
 /* Position's Custom X and Y (inputs.js). */
 .overlay-coords { display: inline-flex; align-items: center; gap: 4px; }
 .overlay-coords[hidden] { display: none; }
 .overlay-coords input[type="number"] { width: 58px; }
+.overlay-coords input.drag-number { cursor: ew-resize; }
+.overlay-coords input.drag-number:focus { cursor: text; }
 
 #export-bar { margin-top: 10px; }
 #discord-note { font-size: 12px; }

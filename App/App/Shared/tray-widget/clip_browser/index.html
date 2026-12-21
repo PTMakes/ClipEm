@@ -89,6 +89,7 @@
         <video id="player" preload="auto" playsinline muted></video>
         <div id="layers"></div>
         <canvas id="inputs-overlay" hidden></canvas>
+        <canvas id="captions-overlay" hidden></canvas>
         <div id="picture-fade"></div>
         <div id="crop">
           <div class="crop-shade" data-side="top"></div>
@@ -151,6 +152,7 @@
           <button id="show-assets" class="toggle" title="Everything you've imported">Assets</button>
           <input id="import-file" type="file" multiple hidden accept="video/*,audio/*,image/*,.mkv,.flv,.ts">
         </div>
+        <button id="captions-button" class="toggle" aria-pressed="false" title="Captions from what's said on the clip's tracks - made on this computer">Captions</button>
         <div class="spacer"></div>
         <span class="muted hint" title="Hold Alt while dragging on a stereo track to select just its left (top) or right (bottom) channel - a volume change there only affects that side.">Drag on the timeline to select &middot; drag the handles to trim &middot; Alt-drag a stereo track for one channel</span>
         <div id="mode" role="group" aria-label="Editing mode">
@@ -191,6 +193,15 @@
       </div>
     </section>
   </main>
+  <!-- Captions (captions.js): on the right, the editor narrows between it and the clips list. -->
+  <aside id="captions-sidebar" hidden aria-labelledby="captions-title">
+    <header class="captions-head">
+      <h2 id="captions-title">Captions</h2>
+      <button id="captions-close" title="Close the captions">Close</button>
+    </header>
+    <div id="transcript" aria-label="Transcript"></div>
+    <div id="captions-options"></div>
+  </aside>
   <dialog id="tags-dialog" aria-labelledby="tags-title">
     <form method="dialog" id="tags-form">
       <header class="tags-head">
@@ -221,6 +232,7 @@
   <script src="layers.js"></script>
   <script src="editor.js"></script>
   <script src="inputs.js"></script>
+  <script src="captions.js"></script>
   <script src="view.js"></script>
 </body>
 </html>

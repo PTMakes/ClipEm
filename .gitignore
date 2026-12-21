@@ -98,6 +98,7 @@ __pycache__/
 /Dev/installer/windows/build/
 /Dev/installer/windows/cache/
 /Dev/.ffmpeg-build/
+/Dev/.whisper-build/
 /Dev/.obs-plugin-work/
 /Dev/.obs-plugin-work.log
 

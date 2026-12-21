@@ -131,3 +131,39 @@ def test_the_window_reads_its_arguments():
     assert args["title"] == "Disk space problem" and args["message"] == "Low"
     assert args["seconds"] == detection_notice.MIN_SECONDS
     assert [spec for _label, spec in detection_notice.SILENCE_CHOICES][-1] == "forever"
+
+
+PICKER_SPEC = {"kind": "mic", "current": {"value": "usb", "label": "USB Headset"},
+               "suggested": {"value": "default", "label": "Default"},
+               "items": [{"value": "default", "label": "Default"}, {"value": "usb", "label": "USB Headset"}]}
+
+
+def test_an_alert_with_a_device_picker_passes_it_to_the_window(tmp_path, monkeypatch):
+    notices, procs, _f, _fb, _c, _clock = _notices(tmp_path, monkeypatch)
+    notices.notifier("audio")("No sound", {"spec": PICKER_SPEC, "on_pick": lambda value: None})
+    cmd = procs[0].cmd
+    assert detection_notice.picker_from(cmd[cmd.index("--picker") + 1]) == PICKER_SPEC
+
+
+def test_the_device_picked_in_the_window_goes_to_the_check(tmp_path, monkeypatch):
+    notices, procs, followers, _fb, _c, _clock = _notices(tmp_path, monkeypatch)
+    picked = []
+    notices.notify("audio", "No sound", {"spec": PICKER_SPEC, "on_pick": picked.append})
+    procs[0].lines = ["device alsa_input.usb-Blue Yeti 00\n"]
+    followers[0]()
+    assert picked == ["alsa_input.usb-Blue Yeti 00"]
+
+
+def test_an_alert_without_a_picker_has_no_picker_argument(tmp_path, monkeypatch):
+    notices, procs, _f, _fb, _c, _clock = _notices(tmp_path, monkeypatch)
+    notices.notify("disk", "low on space")
+    assert "--picker" not in procs[0].cmd
+
+
+def test_the_window_reads_a_picker_and_drops_a_broken_one():
+    args = detection_notice.args_from(["--message", "x", "--picker", '{"kind": "mic", "items": [{"value": "a"}],'
+                                       ' "current": {"value": "a", "label": "A"}, "suggested": {"value": "a"}}'])
+    assert args["picker"]["items"] == [{"value": "a", "label": "a"}]
+    assert args["picker"]["suggested"] is None  # the current one isn't a suggestion
+    assert detection_notice.args_from(["--message", "x", "--picker", "not json"])["picker"] is None
+    assert detection_notice.args_from(["--message", "x", "--picker", '{"items": []}'])["picker"] is None

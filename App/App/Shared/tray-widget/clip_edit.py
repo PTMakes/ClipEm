@@ -41,7 +41,8 @@ An edit project (JSON, saved per clip by clip_browser.py) is:
                             "volume_db": 0,
                             "x": 0.5, "y": 0.5,  # its centre, in frame widths/heights
                             "scale": 1.0,        # 1: as big as fits the frame
-                            "opacity": 1.0}]}]}
+                            "opacity": 1.0}]}],
+     "captions": null}                # or captions.py's: made from the tracks' speech
 
 Trims and cuts both just shorten `keep`. keep, gain regions and added items
 are on the timeline (before cuts), so they keep their place when a cut is
@@ -329,6 +330,7 @@ def default_project(info):
         "layers": [],
         "assets": {},
         "inputs_overlay": None,  # Settings > Input Overlay decides
+        "captions": None,
     }
 
 
@@ -508,7 +510,10 @@ def normalize_project(project, info, assets=None):
             tracks[0]["muted"] = True
     master_db = round(_clamp(_number(project.get("master_db")), MIN_MASTER_DB, MAX_MASTER_DB), 2)
     fade_in, fade_out = _fades(project, duration)
+    import captions
+
     return {"version": PROJECT_VERSION, "inputs_overlay": normalize_inputs_overlay(project.get("inputs_overlay")),
+            "captions": captions.normalize_captions(project.get("captions"), len(info["audio"]), duration),
             "keep": keep, "tracks": tracks, "master_db": master_db,
             "crop": normalize_crop(project.get("crop"), info),
             "sources": project.get("sources") if project.get("sources") in ("auto", "chosen") else None,
@@ -621,7 +626,7 @@ def uses_layers(project, info):
     """Whether the project needs LAYER_FILTERS: pictures on added tracks,
     fades of the picture, or a timeline longer than the clip."""
     return bool(project.get("fade_in") or project.get("fade_out") or timeline_end(project, info) > info["duration"]
-                or project.get("clip_start") or project.get("overlay_frames")
+                or project.get("clip_start") or project.get("overlay_frames") or project.get("caption_frames")
                 or any(layer["kind"] == "video" and layer["items"] for layer in project.get("layers") or []))
 
 
@@ -844,31 +849,42 @@ def layer_inputs(project):
 
 def input_args(source, project):
     """The -i arguments for an export: the clip, then each added item, then
-    the input overlay's frames (key_overlay.render_frames) if it's shown."""
+    the input overlay's frames (key_overlay.render_frames) if it's shown,
+    then the captions' (captions.render_frames) if there are any."""
     args = ["-i", source]
     for _layer, item, asset in layer_inputs(project):
         if asset["kind"] == "image":
             args += ["-loop", "1", "-framerate", str(IMAGE_RATE), "-t", f"{item['out'] - item['in']:g}"]
         args += ["-i", asset["path"]]
-    frames = project.get("overlay_frames")
-    if frames:
-        args += ["-framerate", f"{frames['fps']:g}", "-start_number", "0", "-f", "image2", "-i", frames["pattern"]]
+    for key in FRAME_KEYS:
+        frames = project.get(key)
+        if frames:
+            args += ["-framerate", f"{frames['fps']:g}", "-start_number", "0", "-f", "image2", "-i",
+                     frames["pattern"]]
     return args
 
 
+# Picture sequences put in the project for an export, laid over everything
+# else in this order: {"pattern", "fps", "start" - timeline seconds of the
+# first frame, "x", "y"}.
+FRAME_KEYS = ("overlay_frames", "caption_frames")
+
+
 def _add_input_overlay(graph, label, project):
-    """`label` with the input overlay's frames over it (project's
-    "overlay_frames", put there for the export: {"pattern", "fps", "start" -
-    timeline seconds of the first frame, "x", "y"}), above every added track."""
-    frames = project.get("overlay_frames")
-    if not frames:
-        return label
-    picture = graph.label("k")
-    graph.add([f"{len(layer_inputs(project)) + 1}:v:0"],
-              [f"setpts=PTS-STARTPTS+{frames['start']:g}/TB", "format=yuva420p"], [picture])
-    out = graph.label("v")
-    graph.add([label, picture], [f"overlay=x={int(frames['x'])}:y={int(frames['y'])}:eof_action=pass"], [out])
-    return out
+    """`label` with the input overlay's frames, then the captions', over it
+    (FRAME_KEYS, put in the project for the export), above every added track."""
+    number = len(layer_inputs(project)) + 1
+    for key in FRAME_KEYS:
+        frames = project.get(key)
+        if not frames:
+            continue
+        picture = graph.label("k")
+        graph.add([f"{number}:v:0"], [f"setpts=PTS-STARTPTS+{frames['start']:g}/TB", "format=yuva420p"], [picture])
+        out = graph.label("v")
+        graph.add([label, picture], [f"overlay=x={int(frames['x'])}:y={int(frames['y'])}:eof_action=pass"], [out])
+        label = out
+        number += 1
+    return label
 
 
 def item_box(item, asset, width, height):

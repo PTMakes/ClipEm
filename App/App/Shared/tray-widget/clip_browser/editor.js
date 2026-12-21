@@ -191,7 +191,7 @@ function loadKeep(keep) {
 function project() {
   return { version: 2, keep: keepRanges(), tracks: ed.tracks, master_db: ed.master_db, crop: ed.crop || null,
     sources: ed.sources, clip_start: ed.clip_start, fade_in: ed.fade_in, fade_out: ed.fade_out, layers: ed.layers,
-    inputs_overlay: ed.inputs_overlay };
+    inputs_overlay: ed.inputs_overlay, captions: ed.captions };
 }
 
 // The exported video's height before any scaling: the crop's, or the clip's.
@@ -206,7 +206,7 @@ function keptLength() {
 function snapshot() {
   return JSON.stringify({ trim: ed.trim, cuts: ed.cuts, tracks: ed.tracks, master_db: ed.master_db,
     crop: ed.crop || null, sources: ed.sources, clip_start: ed.clip_start, fade_in: ed.fade_in,
-    fade_out: ed.fade_out, layers: ed.layers, inputs_overlay: ed.inputs_overlay });
+    fade_out: ed.fade_out, layers: ed.layers, inputs_overlay: ed.inputs_overlay, captions: ed.captions });
 }
 
 function restore(snap) {
@@ -222,6 +222,9 @@ function restore(snap) {
   ed.fade_out = data.fade_out || 0;
   ed.layers = data.layers || [];
   ed.inputs_overlay = data.inputs_overlay || null;
+  ed.captions = data.captions || null;
+  captionsChanged(); // captions.js
+  if (ed.captionCue && !selectedCue()) ed.captionCue = null;
   ed.region = null;
   if (ed.item && !findItem(ed.item)) ed.item = null;
   syncSources();
@@ -256,9 +259,11 @@ function endEdit() {
 
 // Something changed (mid-edit too): redraw and save soon.
 function edited() {
+  captionsChanged(); // captions.js
   if (typeof renderCrop === "function") renderCrop(); // view.js
   renderTimeline();
   renderPanel();
+  renderCaptionsSidebar(); // captions.js
   renderToolbar();
   renderExportBar(); // its warnings follow the edit, not the save
   renderMaster();
@@ -409,6 +414,10 @@ async function loadEditor(name) {
   ed.inputs = data.inputs || null; // the keys etc. recorded with it (inputs.js)
   ed.inputs_overlay = data.project.inputs_overlay || null;
   ed.inputsPanel = false;
+  ed.captions = data.project.captions || null; // captions.js
+  ed.captionCue = null;
+  captionsChanged();
+  ed.overlayCustom = false; // inputs.js: Position stays Custom once picked
   ed.library = Object.fromEntries((data.assets || []).map((asset) => [asset.id, asset]));
   ed.item = null;
   ed.showAssets = false;
@@ -497,6 +506,7 @@ function renderDetails() {
     renderPanel();
     renderExportBar();
     renderEditorButtons();
+    if (captionsSidebarFor() !== ed.name) renderCaptionsSidebar(); // captions.js: another clip's open
   }
 }
 
@@ -516,7 +526,7 @@ function isUnedited(index) {
   if (index !== undefined) return plain(trackOf(index));
   const [start, end] = ed.trim;
   return start <= 0.001 && Math.abs(end - defaultEnd()) <= 0.001 && !ed.cuts.length && !ed.crop &&
-    !ed.layers.length && !ed.clip_start && !ed.fade_in && !ed.fade_out && ed.tracks.every(plain);
+    !ed.layers.length && !ed.clip_start && !ed.fade_in && !ed.fade_out && !ed.captions && ed.tracks.every(plain);
 }
 
 function resetEdits() {
@@ -533,6 +543,8 @@ function resetEdits() {
     ed.item = null;
     ed.selection = null;
     ed.sources = "auto";
+    ed.captions = null;
+    ed.captionCue = null;
     syncSources();
   });
 }
@@ -585,7 +597,7 @@ function renderTimeline() {
   const multi = ed.mode === "multi";
   // The top video track first, as it sits over the ones below it.
   const added = (kind) => (multi ? ed.layers.filter((l) => l.kind === kind).map(layerRow) : []);
-  timeline.replaceChildren(scrubRow(), ...added("video").reverse(), ...inputsRows(), videoRow(),
+  timeline.replaceChildren(scrubRow(), ...added("video").reverse(), ...captionsRows(), ...inputsRows(), videoRow(),
     ...shown.map((t) => audioRow(t.index)), ...added("audio"), ...(multi ? [addAudioRow()] : []));
   for (const track of shown) drawWaveform(track.index);
   drawItemWaves();
@@ -1634,6 +1646,8 @@ function frame() {
     syncAudio();
     syncLayers(position(), tail.playing || (!player.paused && !player.seeking));
     drawInputs(position()); // inputs.js
+    drawCaptions(position()); // captions.js
+    followTranscript(position());
     drawMeter();
   }
   requestAnimationFrame(frame);

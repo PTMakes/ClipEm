@@ -426,6 +426,29 @@ function drawInputs(t) {
   const place = overlayPlacement(settings, frameBox.w, frameBox.h, overlayChoice(), overlay.layout);
   drawOverlay(ctx, overlay, inputsState(t - ed.clip_start), settings, place.unit * scale,
     (frameBox.x + place.left) * scale, (frameBox.y + place.top) * scale);
+  if (ed.inputsPanel && !ed.cropping) {
+    drawHandles(ctx, (frameBox.x + place.left) * scale, (frameBox.y + place.top) * scale,
+      place.width * scale, place.height * scale, ratio);
+  }
+}
+
+// With Edit open: the overlay's outline and a grab handle on each corner (preview only).
+const HANDLE_PX = 9; // a handle's size, in CSS pixels
+function drawHandles(ctx, left, top, width, height, ratio) {
+  ctx.save();
+  ctx.lineWidth = ratio;
+  ctx.setLineDash([4 * ratio, 3 * ratio]);
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.7)";
+  ctx.strokeRect(left + 0.5 * ratio, top + 0.5 * ratio, width - ratio, height - ratio);
+  ctx.setLineDash([]);
+  const size = HANDLE_PX * ratio;
+  for (const [x, y] of [[left, top], [left + width, top], [left, top + height], [left + width, top + height]]) {
+    ctx.fillStyle = "#fff";
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.8)";
+    ctx.fillRect(x - size / 2, y - size / 2, size, size);
+    ctx.strokeRect(x - size / 2, y - size / 2, size, size);
+  }
+  ctx.restore();
 }
 
 // ---------------------------------------------------------------------------
@@ -494,7 +517,7 @@ function inputsRows() {
   title.append(options);
   head.append(title);
   const lane = el("div", "lane inputs-lane");
-  lane.title = "The keys and buttons recorded with this clip (Settings > Input Overlay)";
+  lane.title = "The keys and buttons recorded with this clip (Settings > Input Overlay) - drag to select, as on the video";
   const lines = inputLines();
   lines.forEach((line, number) => {
     for (const [start, end] of line.spans) {
@@ -507,8 +530,10 @@ function inputsRows() {
     }
   });
   addRemoved(lane, false);
+  // The clip video's selection, shown and made here too: the inputs follow the video.
+  addSelection(lane, null);
   lane.append(el("div", "playhead"));
-  lane.addEventListener("pointerdown", dragPlayhead);
+  lane.addEventListener("pointerdown", (e) => laneDown(e, null));
   row.append(head, lane);
   return [row];
 }
@@ -602,15 +627,18 @@ function renderInputsPanel(panel) {
   where.append(new Option(`As in Settings (${savedWhere})`, ""));
   for (const [value, label] of OVERLAY_CORNERS) where.append(new Option(label, value));
   where.append(new Option("Custom", "moved"));
-  const corner = choice.x == null ? null : spotCorner(choice.x, choice.y);
+  const corner = choice.x == null || ed.overlayCustom ? null : spotCorner(choice.x, choice.y);
   where.value = choice.x == null ? "" : corner || "moved";
   where.addEventListener("change", () => change(() => {
     if (where.value === "moved") {
       // Custom: from where it is now - then typed, or dragged, somewhere else.
+      // It stays Custom (with X and Y showing) even while that's a corner's spot.
+      ed.overlayCustom = true;
       const spot = currentSpot();
       if (spot) setOverlay({ x: Math.round(spot.x * 1000) / 1000, y: Math.round(spot.y * 1000) / 1000 });
       return;
     }
+    ed.overlayCustom = false;
     const spot = where.value ? cornerSpot(where.value) : null;
     if (where.value && !spot) return;
     setOverlay(spot || { x: null, y: null });
@@ -626,29 +654,37 @@ function renderInputsPanel(panel) {
     input.min = 0;
     input.max = size;
     input.step = 1;
-    input.title = `The overlay's centre, ${axis === "x" ? "across" : "down"} the video, in pixels`;
+    input.title = `The overlay's centre, ${axis === "x" ? "across" : "down"} the video, in pixels - type it, or drag left or right (Shift: 10 at a time)`;
     if (choice.x != null) input.value = Math.round(choice[axis] * size);
-    input.addEventListener("change", () => {
+    const typed = () => {
       const x = Number(coords.querySelector("input.overlay-x").value);
       const y = Number(coords.querySelector("input.overlay-y").value);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-      change(() => {
-        const spot = typedSpot(x, y);
-        if (spot) setOverlay(spot);
-      });
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      return typedSpot(x, y);
+    };
+    input.addEventListener("change", () => change(() => {
+      const spot = typed();
+      if (spot) setOverlay(spot);
+    }));
+    dragNumber(input, () => {
+      const spot = typed();
+      if (!spot) return;
+      setOverlay(spot);
+      showDraggedSpot(spot); // where it was kept inside the frame
+      drawInputs(position());
     });
     coords.append(el("span", "muted", axis.toUpperCase()), input);
   }
   panel.append(coords);
 
   const slider = (label, min, max, step, value, key, format) => {
-    const input = el("input");
+    const input = el("input", `overlay-${key}`);
     input.type = "range";
     input.min = min;
     input.max = max;
     input.step = step;
     input.value = value;
-    const shown = el("span", "mono", format(value));
+    const shown = el("span", `mono overlay-${key}-shown`, format(value));
     input.addEventListener("input", () => {
       beginEdit();
       setOverlay({ [key]: Number(input.value) });
@@ -660,6 +696,35 @@ function renderInputsPanel(panel) {
   slider("Size", 0.25, 4, 0.05, settings.scale, "scale", (v) => `${Math.round(v * 100)}%`);
   slider("Opacity", 0.1, 1, 0.05, settings.opacity, "opacity", (v) => `${Math.round(v * 100)}%`);
   panel.append(closeButton());
+}
+
+// A number box dragged left or right: its value down or up by a pixel per
+// pixel moved (Shift: ten), as one undo step. A click without a drag types.
+function dragNumber(input, onValue) {
+  input.classList.add("drag-number");
+  input.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const startX = e.clientX;
+    const start = Number(input.value) || 0;
+    let dragging = false;
+    trackPointer(e, (ev) => {
+      const moved = ev.clientX - startX;
+      if (!dragging) {
+        if (Math.abs(moved) < DRAG_THRESHOLD_PX) return;
+        dragging = true;
+        input.blur();
+        window.getSelection()?.removeAllRanges();
+        beginEdit();
+      }
+      const step = ev.shiftKey ? 10 : 1;
+      const value = clamp(Math.round(start + moved * step), Number(input.min), Number(input.max));
+      if (String(value) === input.value) return;
+      input.value = value;
+      onValue(value);
+    }, () => {
+      if (dragging) endEdit();
+    });
+  });
 }
 
 // While it's dragged: Position shows Custom, and where it is.
@@ -703,7 +768,8 @@ function refreshOverlays() {
 // Dragging it on the video (with Edit open)
 // ---------------------------------------------------------------------------
 
-// The overlay's box under a pointer, in the video's pixels - or null.
+// The overlay's box under a pointer, in the video's pixels - or null. On a
+// corner's handle, handle is that corner: [-1 left / 1 right, -1 top / 1 bottom].
 function overlayBoxAt(clientX, clientY) {
   if (!ed.inputsPanel || !ed.info || !ed.inputs || !overlayShown() || ed.cropping) return null;
   const overlay = currentOverlay();
@@ -718,8 +784,45 @@ function overlayBoxAt(clientX, clientY) {
   const place = overlayPlacement(overlaySettings(), frameBox.w, frameBox.h, overlayChoice(), overlay.layout);
   const left = frameBox.x + place.left;
   const top = frameBox.y + place.top;
+  const reachX = (HANDLE_PX / 2 + 3) * perX;
+  const reachY = (HANDLE_PX / 2 + 3) * perY;
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) {
+      const cx = sx < 0 ? left : left + place.width;
+      const cy = sy < 0 ? top : top + place.height;
+      if (Math.abs(x - cx) <= reachX && Math.abs(y - cy) <= reachY) return { place, frameBox, perX, perY, handle: [sx, sy] };
+    }
+  }
   if (x < left || x > left + place.width || y < top || y > top + place.height) return null;
-  return { place, frameBox, perX, perY };
+  return { place, frameBox, perX, perY, handle: null };
+}
+
+// Its size and centre with a corner's handle dragged: the opposite corner
+// stays put, and it's kept inside the frame.
+function resizedOverlay(found, start, ev) {
+  const { place, frameBox, perX, perY, handle: [sx, sy] } = found;
+  const anchorX = sx < 0 ? place.left + place.width : place.left;
+  const anchorY = sy < 0 ? place.top + place.height : place.top;
+  const grabX = (sx < 0 ? place.left : place.left + place.width) + (ev.clientX - start.cx) * perX;
+  const grabY = (sy < 0 ? place.top : place.top + place.height) + (ev.clientY - start.cy) * perY;
+  const ratio = Math.max(sx * (grabX - anchorX) / place.width, sy * (grabY - anchorY) / place.height);
+  const scale = Math.round(clamp(start.scale * ratio, 0.25, 4) * 100) / 100;
+  const sized = overlayPlacement({ ...overlaySettings(), scale, x: null, y: null }, frameBox.w, frameBox.h, null,
+    currentOverlay().layout);
+  const halfW = Math.min(0.5, sized.width / 2 / frameBox.w);
+  const halfH = Math.min(0.5, sized.height / 2 / frameBox.h);
+  const x = (anchorX + (sx * sized.width) / 2) / frameBox.w;
+  const y = (anchorY + (sy * sized.height) / 2) / frameBox.h;
+  return { scale, x: Math.round(clamp(x, halfW, 1 - halfW) * 1000) / 1000,
+    y: Math.round(clamp(y, halfH, 1 - halfH) * 1000) / 1000 };
+}
+
+// While it's resized: the panel's Size follows.
+function showDraggedScale(scale) {
+  const slider = $("panel").querySelector("input.overlay-scale");
+  const shown = $("panel").querySelector(".overlay-scale-shown");
+  if (slider) slider.value = scale;
+  if (shown) shown.textContent = `${Math.round(scale * 100)}%`;
 }
 
 // Its centre at where it's dragged, in the frame's fractions - kept inside the frame.
@@ -740,16 +843,25 @@ $("player-wrap").addEventListener("pointerdown", (e) => {
   if (!found) return;
   e.preventDefault();
   e.stopImmediatePropagation();
-  const { place, frameBox } = found;
+  const { place, frameBox, handle } = found;
   const start = { cx: e.clientX, cy: e.clientY, x: (place.left + place.width / 2) / frameBox.w,
-    y: (place.top + place.height / 2) / frameBox.h };
+    y: (place.top + place.height / 2) / frameBox.h, scale: overlaySettings().scale };
   beginEdit();
+  if (handle) document.body.classList.add(handle[0] === handle[1] ? "resizing-nwse" : "resizing-nesw");
   trackPointer(e, (ev) => {
-    const spot = draggedSpot(found, start, ev);
-    setOverlay(spot);
-    showDraggedSpot(spot);
+    if (handle) {
+      const sized = resizedOverlay(found, start, ev);
+      setOverlay(sized);
+      showDraggedSpot(sized);
+      showDraggedScale(sized.scale);
+    } else {
+      const spot = draggedSpot(found, start, ev);
+      setOverlay(spot);
+      showDraggedSpot(spot);
+    }
     drawInputs(position());
   }, () => {
+    document.body.classList.remove("resizing-nwse", "resizing-nesw");
     endEdit();
     renderPanel();
   });
@@ -757,5 +869,10 @@ $("player-wrap").addEventListener("pointerdown", (e) => {
 
 $("player-wrap").addEventListener("pointermove", (e) => {
   if (document.body.classList.contains("dragging")) return;
-  $("player-wrap").classList.toggle("over-input-overlay", !!overlayBoxAt(e.clientX, e.clientY));
+  const found = overlayBoxAt(e.clientX, e.clientY);
+  const handle = found && found.handle;
+  const wrap = $("player-wrap");
+  wrap.classList.toggle("over-input-overlay", !!found && !handle);
+  wrap.classList.toggle("over-input-handle-nwse", !!handle && handle[0] === handle[1]);
+  wrap.classList.toggle("over-input-handle-nesw", !!handle && handle[0] !== handle[1]);
 });

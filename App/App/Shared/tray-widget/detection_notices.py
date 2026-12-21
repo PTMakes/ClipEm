@@ -9,8 +9,14 @@ back on). Silenced alerts are still logged.
 One alert window at a time: another check's alert waits until it closes; a
 newer alert of the same check replaces the one showing (or waiting). If the
 window can't be started, the alert goes to the tray's notification instead.
-Its stderr goes to logs/detection_notice.stderr.log."""
+Its stderr goes to logs/detection_notice.stderr.log.
 
+An alert can carry a device picker (the audio check's: the current device,
+a suggested one and a list of the rest - see detection_notice.py): the
+window prints "device <value>" when the user picks one, and the picker's
+on_pick(value) is called with it (on the window's reader thread)."""
+
+import json
 import logging
 import os
 import subprocess
@@ -51,10 +57,12 @@ class DetectionNotices:
         self._stopped = False
 
     def notifier(self, check):
-        """notify(message) for one check."""
-        return lambda message: self.notify(check, message)
+        """notify(message, picker=None) for one check."""
+        return lambda message, picker=None: self.notify(check, message, picker)
 
-    def notify(self, check, message):
+    def notify(self, check, message, picker=None):
+        """picker: None, or {"spec": what the window shows (JSON-able - see
+        detection_notice.py), "on_pick": called with the value picked}."""
         until = self._silenced_until.get(check)
         if until is not None:
             if self._clock() < until:
@@ -65,7 +73,7 @@ class DetectionNotices:
         with self._lock:
             if self._stopped:
                 return
-            self._waiting = [(c, m) for c, m in self._waiting if c != check] + [(check, message)]
+            self._waiting = [w for w in self._waiting if w[0] != check] + [(check, message, picker)]
             if self._showing is not None and self._showing[1].poll() is None:
                 if self._showing[0] == check:
                     self._tell(self._showing[1], "replace")  # it closes, and this one shows
@@ -91,18 +99,21 @@ class DetectionNotices:
             log.warning(f"Alert window: ignoring silence {spec!r}")
             return
         with self._lock:
-            self._waiting = [(c, m) for c, m in self._waiting if c != check]
+            self._waiting = [w for w in self._waiting if w[0] != check]
 
     def _show_next(self):
         """With the lock held: the oldest waiting alert, in a window."""
         while self._waiting:
-            check, message = self._waiting.pop(0)
+            check, message, picker = self._waiting.pop(0)
+            cmd = [self._python, self._script, "--parent-pid", str(os.getpid()), "--title", CHECKS[check][1],
+                   "--message", message, "--seconds", str(WINDOW_SECONDS)]
+            if picker is not None:
+                cmd += ["--picker", json.dumps(picker["spec"])]
             try:
                 os.makedirs(LOG_DIR, exist_ok=True)
                 with open(os.path.join(LOG_DIR, "detection_notice.stderr.log"), "ab") as stderr_file:
                     proc = self._popen(
-                        [self._python, self._script, "--parent-pid", str(os.getpid()), "--title", CHECKS[check][1],
-                         "--message", message, "--seconds", str(WINDOW_SECONDS)],
+                        cmd,
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr_file,
                         text=True, encoding="utf-8", bufsize=1,
                     )
@@ -111,7 +122,8 @@ class DetectionNotices:
                 self._fallback(message)
                 continue
             self._showing = (check, proc)
-            threading.Thread(target=self._follow, args=(check, proc), daemon=True).start()
+            on_pick = picker["on_pick"] if picker is not None else None
+            threading.Thread(target=self._follow, args=(check, proc, on_pick), daemon=True).start()
             return
         self._showing = None
 
@@ -123,12 +135,17 @@ class DetectionNotices:
         except (OSError, ValueError):
             pass
 
-    def _follow(self, check, proc):
+    def _follow(self, check, proc, on_pick=None):
         try:
             for line in proc.stdout:
                 command, _, argument = line.rstrip("\r\n").partition(" ")
                 if command == "silence" and argument:
                     self.silence(check, argument)
+                elif command == "device" and argument and on_pick is not None:
+                    try:
+                        on_pick(argument)
+                    except Exception:
+                        log.exception(f"Alert window ({check}): couldn't use the device picked")
         except (OSError, ValueError):
             pass
         proc.wait()
