@@ -48,7 +48,8 @@ const FIXED_CONTROLS = [
   ["Ctrl + wheel", "Zoom the timeline around the pointer"],
   ["Right-click", "Open timeline actions or enter a slider value"],
   ["Double-click", "Reset volume sliders and resize dividers"],
-  ["Drag caption", "Move subtitles on the video or retime on the timeline"],
+  ["Drag caption", "Move subtitles on the video, or retime on the timeline by the middle or an end"],
+  ["Drag caption time", "Slide it in the transcript - with Shift, finer"],
 ];
 // Keys with a meaning of their own everywhere (menus, buttons, the clipboard).
 const RESERVED_KEYS = ["Escape", "Tab", "Shift+Tab", "Enter", "Ctrl+C", "Ctrl+V", "Ctrl+X"];

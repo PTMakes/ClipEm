@@ -15,7 +15,9 @@
 const captionsCanvas = $("captions-overlay");
 const CAPTION_POLL_MS = 500;
 const NEW_CUE_SECONDS = 2;
-const CUE_EDGE_PX = 6;
+const CUE_MIN_SECONDS = 0.1;
+const CUE_SLIDE_SECONDS = 0.02; // a pixel's worth, sliding a time in the transcript
+const CUE_SLIDE_FINE = 0.25; // of that, with Shift
 const CAPTION_LANGUAGES = [["auto", "Detect"], ["en", "English"], ["es", "Spanish"], ["fr", "French"],
   ["de", "German"], ["it", "Italian"], ["pt", "Portuguese"], ["nl", "Dutch"], ["pl", "Polish"], ["ru", "Russian"],
   ["uk", "Ukrainian"], ["tr", "Turkish"], ["ar", "Arabic"], ["hi", "Hindi"], ["ja", "Japanese"], ["ko", "Korean"],
@@ -334,12 +336,16 @@ function captionsRows() {
   if (!caps.expanded) {
     for (const { track, cue, position, echo } of captionCues()) {
       if (echo && !ed.captions.echoes) continue;
-      const mark = el("div", "input-press");
+      const mark = el("div", "input-press cue-mark");
+      mark.style.setProperty("--cue-color", track.color);
+      mark.title = cue.text;
+      draggableCue(mark, track, cue);
       placeSpan(mark, cue.start, cue.end);
       mark.style.background = track.color;
       mark.style.top = (100 * position / tracks.length) + "%";
       mark.style.height = (100 / tracks.length) + "%";
       lane.append(mark);
+      if (caps.dragging && caps.dragging.cue === cue) lane.append(cueTimeTip(caps.dragging));
     }
   }
   addRemoved(lane, false);
@@ -364,7 +370,7 @@ function captionTrackRows() {
     title.append(toggle);
     head.append(title);
     const lane = el("div", "lane captions-lane");
-    lane.title = "Click a caption to edit it in the transcript, drag it or its ends to move it - double-click to add one";
+    lane.title = "Click a caption to edit it in the transcript, drag it to move it, or drag an end to change its time - double-click to add one";
     const selected = selectedCue();
     track.cues.forEach((cue) => {
       const block = el("div", "caption-cue", cue.text);
@@ -374,10 +380,10 @@ function captionTrackRows() {
         ? `${cue.text}\n(The same as another track's - heard through the mic, so it's left out)` : cue.text;
       block.classList.toggle("echo", echoes.has(cue) && !ed.captions.echoes);
       block.classList.toggle("selected", !!selected && selected.cue === cue);
-      block.oncontextmenu = e => captionMenu(e, track, cue);
-      block.addEventListener("pointerdown", (e) => cueDown(e, track, cue, block));
+      draggableCue(block, track, cue);
       block.addEventListener("dblclick", (e) => e.stopPropagation());
       lane.append(block);
+      if (caps.dragging && caps.dragging.cue === cue) lane.append(cueTimeTip(caps.dragging));
     });
     addRemoved(lane, false);
     lane.append(el("div", "playhead"));
@@ -424,14 +430,48 @@ function addCue(track, at, limit = duration()) {
   focusCue(cue, true);
 }
 
+// A caption on the timeline (either kind of row): dragged by its middle or an end.
+function draggableCue(node, track, cue) {
+  for (const edge of ["start", "end"]) {
+    const handle = el("span", `cue-edge ${edge}`);
+    handle.dataset.edge = edge;
+    handle.title = `Drag to change when it ${edge === "start" ? "shows" : "goes"}`;
+    node.append(handle);
+  }
+  node.oncontextmenu = (e) => captionMenu(e, track, cue);
+  node.addEventListener("pointerdown", (e) => cueDown(e, track, cue));
+}
+
+// Moves one end of a caption, as far as its other end and the clip's allow.
+function setCueEdge(cue, edge, seconds) {
+  cue[edge] = round3(edge === "start" ? clamp(seconds, 0, Math.max(0, cue.end - CUE_MIN_SECONDS))
+    : clamp(seconds, Math.min(cue.start + CUE_MIN_SECONDS, duration()), duration()));
+}
+
+// The transcript's times for a caption, while they're being dragged.
+function showCueTimes(cue) {
+  for (const field of ["start", "end"]) {
+    const input = transcript.querySelector(`[data-cue="${cueId(cue)}"][data-field="${field}"]`);
+    if (input) input.value = formatCueTime(cue[field]);
+  }
+}
+
+// The time being dragged on the timeline, beside that end of the caption -
+// or over it (inward), where there's no room outside.
+function cueTimeTip({ cue, edge, inward }) {
+  const tip = el("div", "cue-time-tip mono", edge === "move"
+    ? `${formatCueTime(cue.start)} - ${formatCueTime(cue.end)}` : formatCueTime(cue[edge]));
+  tip.style.left = pct(edge === "end" ? cue.end : cue.start);
+  tip.classList.toggle("before", (edge !== "end") !== inward);
+  return tip;
+}
+
 // Dragging a caption: its middle moves it, its ends change when it starts or stops.
-function cueDown(e, track, cue, block) {
+function cueDown(e, track, cue) {
   if (e.button !== 0) return;
   e.stopPropagation();
   e.preventDefault();
-  const rect = block.getBoundingClientRect();
-  const zone = Math.min(rect.width / 3, CUE_EDGE_PX + 4);
-  const edge = e.clientX - rect.left < zone ? "start" : rect.right - e.clientX < zone ? "end" : "move";
+  const edge = e.target.dataset.edge || "move";
   const begin = { x: e.clientX, start: cue.start, end: cue.end };
   let moved = false;
   const move = (ev) => {
@@ -448,17 +488,19 @@ function cueDown(e, track, cue, block) {
       const start = begin.start + shift;
       cue.start = round3(clamp(snap(start) === start ? snap(start + length) - length : snap(start), 0, duration() - length));
       cue.end = round3(cue.start + length);
-    } else if (edge === "start") {
-      cue.start = round3(clamp(snap(begin.start + shift), 0, cue.end - 0.1));
-    } else {
-      cue.end = round3(clamp(snap(begin.end + shift), cue.start + 0.1, duration()));
-    }
+    } else setCueEdge(cue, edge, snap(begin[edge] + shift));
+    const lane = laneRect();
+    const room = edge === "move" ? 130 : 70;
+    caps.dragging = { cue, edge, inward: edge === "end" ? lane.right - ev.clientX < room : ev.clientX - lane.left < room };
     captionsChanged();
+    showCueTimes(cue);
     renderTimeline();
   };
   const up = () => {
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+    caps.dragging = null;
     document.body.classList.remove("dragging");
     if (moved) {
       sortCues(track, cue);
@@ -473,6 +515,47 @@ function cueDown(e, track, cue, block) {
   };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+}
+
+// A time in the transcript, pressed: dragged left or right it slides, with the
+// video on that moment; let go without moving, it's typed in as usual.
+function cueTimeDown(e, track, cue, field) {
+  if (e.button !== 0 || e.currentTarget === document.activeElement) return;
+  let x = e.clientX;
+  let time = cue[field];
+  let moved = false;
+  trackPointer(e, (ev) => {
+    if (!moved) {
+      if (Math.abs(ev.clientX - x) < DRAG_THRESHOLD_PX) return;
+      moved = true;
+      document.activeElement.blur(); // finishes what was being typed elsewhere
+      if (!track.cues.includes(cue)) return;
+      beginEdit();
+      selectCue(track.track, track.cues.indexOf(cue));
+      markSelected(cue);
+    }
+    if (!track.cues.includes(cue)) return;
+    time += (ev.clientX - x) * CUE_SLIDE_SECONDS * (ev.shiftKey ? CUE_SLIDE_FINE : 1);
+    x = ev.clientX;
+    setCueEdge(cue, field, time);
+    time = clamp(time, cue[field] - 0.001, cue[field] + 0.001); // turning back at a limit answers at once
+    captionsChanged();
+    showCueTimes(cue);
+    seek(field === "start" ? cue.start : Math.max(cue.start, cue.end - 0.05));
+    renderTimeline();
+  }, () => {
+    if (moved) {
+      if (track.cues.includes(cue)) sortCues(track, cue);
+      endEdit();
+      return;
+    }
+    document.activeElement.blur();
+    const input = transcript.querySelector(`[data-cue="${cueId(cue)}"][data-field="${field}"]`);
+    if (!input) return;
+    input.focus();
+    input.select();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -654,7 +737,11 @@ function transcriptRow({ track, cue, echo }, selected, named) {
     input.value = formatCueTime(cue[field]);
     input.dataset.cue = id;
     input.dataset.field = field;
-    input.title = field === "start" ? "When it shows - click to go there, type to change it" : "When it goes - type to change it";
+    input.title = field === "start" ? "When it shows - drag to slide it (Shift: finer), or click to type"
+      : "When it goes - drag to slide it (Shift: finer), or click to type";
+    // Not focused until it's let go: it may be a drag.
+    input.addEventListener("mousedown", (e) => { if (e.button === 0 && input !== document.activeElement) e.preventDefault(); });
+    input.addEventListener("pointerdown", (e) => cueTimeDown(e, track, cue, field));
     input.addEventListener("focus", () => {
       selectCue(track.track, track.cues.indexOf(cue));
       seek(field === "start" ? cue.start : Math.max(cue.start, cue.end - 0.05));
@@ -922,7 +1009,9 @@ function renderMakeCaptions(parent) {
       renderCaptionsOptions();
     });
     label.append(check, document.createTextNode(` ${t.title}`));
-    if (captionTrack(t.index)) label.title = "Making them again replaces this track's captions";
+    if (captionTrack(t.index)) {
+      label.title = check.checked ? "Regenerating replaces this track's captions" : "Regenerating removes this track's captions";
+    }
     tracks.append(label);
   }
   optionRow(box, "From", tracks);
@@ -996,7 +1085,6 @@ function renderCaptionLook(parent) {
   }
   optionRow(tracks, "", colors);
   const preset = el("select", "caption-preset");
-  preset.append(new Option("Choose style…", ""));
   const presets = {
     Classic: { font: "nunito", size: 1.3, background: false, outline: true },
     Minimal: { font: "atkinson", size: 1, background: true, outline: false },
@@ -1004,6 +1092,14 @@ function renderCaptionLook(parent) {
     Gaming: { font: "bangers", size: 1.9, background: false, outline: true },
   };
   for (const name of Object.keys(presets)) preset.append(new Option(name, name));
+  // The one the settings below add up to - "Custom" once they're no preset's.
+  const chosen = Object.keys(presets).find((name) => Object.entries(presets[name]).every(([key, value]) => c.style[key] === value));
+  if (!chosen) {
+    const custom = new Option("Custom", "");
+    custom.disabled = true; // shown, not something to pick
+    preset.prepend(custom);
+  }
+  preset.value = chosen || "";
   preset.onchange = () => setStyle(presets[preset.value]);
   optionRow(look, "Preset", preset);
   const font = el("select", "captions-font");
@@ -1162,11 +1258,13 @@ function acceptCaptions(result) {
   scheduleSave();
 }
 
-// Replace only the requested tracks. Keep the mic at the bottom.
+// Replaces the captions there were: a track that wasn't picked this time loses
+// its own. One undo brings them all back. Keep the mic at the bottom.
 function applyCaptions(result) {
   if (!result) return;
   change(() => {
     const c = ensureCaptions();
+    c.tracks = c.tracks.filter((t) => result.tracks.some((made) => made.track === t.track));
     for (const made of result.tracks) {
       const existing = captionTrack(made.track);
       if (existing) {

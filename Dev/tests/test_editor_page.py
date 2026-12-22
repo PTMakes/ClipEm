@@ -1428,6 +1428,105 @@ def add_captions(tools):
     assert tools.wait_for("!!transcript.querySelector('textarea')")
 
 
+def drag_mouse(tools, find, by, modifiers=0, release=True):
+    x, y = tools.js(f"(() => {{ const r = {find}.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }})()")
+    mouse = dict(y=y, button="left", modifiers=modifiers)
+    tools.call("Input.dispatchMouseEvent", type="mousePressed", x=x, buttons=1, clickCount=1, **mouse)
+    if by:
+        for step in (by / 2, by):
+            tools.call("Input.dispatchMouseEvent", type="mouseMoved", x=x + step, buttons=1, **mouse)
+    if release:
+        tools.call("Input.dispatchMouseEvent", type="mouseReleased", x=x + by, clickCount=1, **mouse)
+
+
+def captioned_at_a_size(tmp_path, page, expanded=True):
+    name, tools = open_captioned(tmp_path, page)
+    tools.call("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False)
+    tools.js(f"caps.expanded = {json.dumps(expanded)}; remember({{snap: false}}); renderTimeline()")
+    # Laid out and drawn at that size, or a click lands where things were.
+    assert tools.wait_for("innerWidth === 1400")
+    tools.js("window.settled = false; setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => settled = true)), 200)")
+    assert tools.wait_for("window.settled")
+    return name, tools
+
+
+def test_dragging_a_time_in_the_transcript_slides_it(tmp_path, page):
+    _name, tools = captioned_at_a_size(tmp_path, page)
+    cue = "[ed.captions.tracks[0].cues[0].start, ed.captions.tracks[0].cues[0].end]"
+    before = tools.js("ed.history.length")
+    drag_mouse(tools, "transcript.querySelector('.cue-start')", 30)
+    assert tools.wait_for(f"{cue}[0] === 0.8"), tools.js(cue)
+    assert tools.js("transcript.querySelector('.cue-start').value") == "0:00.80"
+    assert tools.js("ed.history.length") == before + 1  # one undo
+    drag_mouse(tools, "transcript.querySelector('.cue-end')", -20, modifiers=8)  # Shift: finer
+    assert tools.wait_for(f"{cue}[1] === 1.5"), tools.js(cue)
+    drag_mouse(tools, "transcript.querySelector('.cue-start')", 200)  # stops before its end
+    assert tools.wait_for(f"{cue}[0] === 1.4"), tools.js(cue)
+    tools.js("undo(); undo(); undo()")
+    assert tools.js(cue) == [0.2, 1.6]
+    # Just clicked, it's typed in.
+    drag_mouse(tools, "transcript.querySelector('.cue-end')", 0)
+    assert tools.wait_for("document.activeElement.matches('.cue-end')")
+    tools.call("Input.insertText", text="0:02.50")
+    press(tools, "Enter")
+    assert tools.wait_for(f"{cue}[1] === 2.5"), tools.js(cue)
+
+
+@pytest.mark.parametrize("expanded", [True, False])
+def test_a_captions_ends_are_dragged_on_the_timeline(tmp_path, page, expanded):
+    _name, tools = captioned_at_a_size(tmp_path, page, expanded)
+    cue = "[ed.captions.tracks[0].cues[0].start, ed.captions.tracks[0].cues[0].end]"
+    pixel = tools.js("secondsPerPixel()")
+    drag_mouse(tools, "timeline.querySelector('.cue-edge.end')", 40, release=False)
+    assert tools.wait_for("!!timeline.querySelector('.cue-time-tip')")
+    tip = tools.js("timeline.querySelector('.cue-time-tip').textContent")
+    assert tip == tools.js("transcript.querySelector('.cue-end').value") != "0:01.60"  # both follow the drag
+    drag_mouse(tools, "timeline.querySelector('.cue-edge.end')", 0)  # let go
+    assert tools.wait_for("!timeline.querySelector('.cue-time-tip')")
+    assert tools.js(cue) == [0.2, pytest.approx(1.6 + 40 * pixel, abs=0.01)]
+    drag_mouse(tools, "timeline.querySelector('.cue-edge.start')", 20)
+    assert tools.wait_for(f"{cue}[0] > 0.2")
+    assert tools.js(cue)[0] == pytest.approx(0.2 + 20 * pixel, abs=0.01)
+    length = tools.js(f"{cue}[1] - {cue}[0]")
+    drag_mouse(tools, "timeline.querySelector('.caption-cue, .cue-mark')", 30)  # its middle still moves all of it
+    assert tools.js(f"{cue}[1] - {cue}[0]") == pytest.approx(length, abs=0.002)
+
+
+def test_the_caption_preset_shows_the_style_in_use(tmp_path, page):
+    name, tools = open_captioned(tmp_path, page)
+    shown = "(s => s && s.selectedOptions[0]?.text)(document.querySelector('.caption-preset'))"
+    pick = "{{ const s = document.querySelector('{}'); s.value = '{}'; s.dispatchEvent(new Event('change')); }}"
+    assert tools.wait_for(f"{shown} === 'Classic'"), tools.js(shown)  # a new clip's
+    tools.js(pick.format(".caption-preset", "Gaming"))
+    assert tools.js(shown) == "Gaming" and tools.js("ed.captions.style.font") == "bangers"
+    tools.js(pick.format(".captions-font", "nunito"))
+    assert tools.js(shown) == "Custom"
+    tools.js("undo()")
+    assert tools.js(shown) == "Gaming"
+    assert tools.wait_for("!ed.dirty")
+    reload(tools)
+    tools.js(f"select({json.dumps(name)})")
+    assert tools.wait_for("ed.info && ed.captions && caps.info")
+    tools.js("openCaptionsSidebar()")
+    assert tools.wait_for(f"{shown} === 'Gaming'"), tools.js(shown)
+
+
+def test_regenerating_removes_the_captions_of_a_track_not_picked(tmp_path, page):
+    _name, tools = open_captioned(tmp_path, page)
+    texts = "ed.captions.tracks.map(t => [t.track, t.cues.map(c => c.text)])"
+    make = "applyCaptions({{tracks: {}.map(track => ({{track, cues: [{{start: 0.2, end: 1, text: '{}'}}]}}))}})"
+    tools.js(make.format("[0, 1]", "First"))
+    assert sorted(tools.js(texts)) == [[0, ["First"]], [1, ["First"]]]
+    tools.js("captionTrack(0).color = '#123456'")
+    tools.js("ed.captionCue = { track: 1, cue: 0 }")  # selected, on the one that goes
+    tools.js(make.format("[0]", "Again"))
+    assert tools.js(texts) == [[0, ["Again"]]]
+    assert tools.js("captionTrack(0).color") == "#123456"
+    assert tools.wait_for("transcript.querySelectorAll('textarea').length === 1")
+    tools.js("undo()")
+    assert sorted(tools.js(texts)) == [[0, ["First"]], [1, ["First"]]]
+
+
 def test_ctrl_z_undoes_a_caption_split(tmp_path, page):
     _name, tools = open_captioned(tmp_path, page)
     texts = "ed.captions.tracks[0].cues.map(c => c.text)"

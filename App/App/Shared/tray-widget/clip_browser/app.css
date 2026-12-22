@@ -960,6 +960,17 @@ button.toggle[aria-pressed="true"] { background: var(--accent); border-color: va
   touch-action: none;
   z-index: 2;
 }
+/* Its ends: drag to change when it shows and goes. */
+.cue-edge { position: absolute; top: 0; bottom: 0; width: min(10px, 33%); cursor: ew-resize; touch-action: none; }
+.cue-edge.start { left: 0; }
+.cue-edge.end { right: 0; border-right: 3px solid var(--cue-color); }
+.cue-edge:hover { background: color-mix(in srgb, var(--cue-color) 70%, transparent); }
+.cue-mark { pointer-events: auto; cursor: grab; touch-action: none; }
+.cue-mark .cue-edge { border: 0; }
+.cue-mark .cue-edge:hover { background: color-mix(in srgb, var(--text) 60%, var(--cue-color)); }
+.cue-time-tip { position: absolute; top: 4px; z-index: 4; margin: 0 4px; padding: 0 5px; border-radius: 3px; background: var(--text);
+  color: var(--panel); font-size: 11px; line-height: 18px; white-space: nowrap; pointer-events: none; }
+.cue-time-tip.before { transform: translateX(calc(-100% - 8px)); }
 .caption-cue.selected { outline: 2px solid var(--accent); }
 .caption-cue.echo { opacity: 0.4; text-decoration: line-through; }
 .captions-row.muted-track .lane { opacity: 1; }
@@ -1330,6 +1341,7 @@ button.toggle.open { box-shadow: 0 0 0 2px var(--accent); }
 }
 /* Wide enough for the clip's longest time (renderTranscript sets --time-chars). */
 .transcript-times input { width: calc(var(--time-chars) * 1ch + 10px); box-sizing: border-box; padding: 1px 4px; font-size: 12px; background: transparent; border: 1px solid transparent; color: var(--muted); border-radius: 3px; }
+.transcript-times input:not(:focus) { cursor: ew-resize; touch-action: none; }
 .transcript-times .cue-start { color: var(--text); }
 .transcript-times input:hover, .transcript-times input:focus { border-color: var(--line); color: var(--text); outline: none; }
 .transcript-body { position: relative; min-width: 0; display: flex; flex-direction: column; justify-content: center; align-self: stretch; padding-left: 4px; }
