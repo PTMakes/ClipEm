@@ -310,7 +310,7 @@ def test_the_tray_claims_each_clip_as_it_hears_of_it(monkeypatch, tmp_path):
     claims = []
     monkeypatch.setattr(tray_tracks, "find_ffmpeg", lambda: None)
     finisher = tray_tracks.ClipFinisher(FakeRecorder(), enabled=lambda: True,
-                                        claim=lambda path, who: claims.append((path, who)) or True)
+                                        claim=lambda path, who, **kwargs: claims.append((path, who)) or True)
     finisher.on_replay_saved({"savedReplayPath": str(tmp_path / "Replay.mp4")})
     assert claims == [(str(tmp_path / "Replay.mp4"), "tray")]
     assert tray_tracks.clip_claim.claim(str(tmp_path / "Other.mp4"), "tray")
@@ -320,7 +320,7 @@ def test_the_tray_claims_each_clip_as_it_hears_of_it(monkeypatch, tmp_path):
 def test_a_clip_the_obs_script_already_took_is_left_to_it(monkeypatch):
     recorder = types.SimpleNamespace(snapshot=lambda: "snapshot")
     monkeypatch.setattr(tray_tracks.threading, "Thread", lambda **_k: pytest.fail("nothing to finish"))
-    finisher = tray_tracks.ClipFinisher(recorder, enabled=lambda: True, claim=lambda path, who: False)
+    finisher = tray_tracks.ClipFinisher(recorder, enabled=lambda: True, claim=lambda path, who, **kwargs: False)
     finisher.on_replay_saved({"savedReplayPath": "/x.mp4"})
 
 
@@ -338,7 +338,7 @@ def test_nothing_that_fails_leaves_the_clip_claimed(monkeypatch, failing):
         monkeypatch.setattr(tray_tracks.clip_naming, "load", fail)
     claims = []
     tray_tracks.ClipFinisher(recorder, enabled=lambda: True,
-                             claim=lambda path, who: claims.append(path) or True).on_replay_saved(
+                             claim=lambda path, who, **kwargs: claims.append(path) or True).on_replay_saved(
         {"savedReplayPath": "/x.mp4"})
     assert claims == []
 
@@ -442,10 +442,69 @@ def test_a_clip_left_half_finished_is_finished_at_the_next_start(monkeypatch, tm
     finished = []
     monkeypatch.setattr(tray_tracks, "find_ffmpeg", lambda: "ffmpeg")
     monkeypatch.setattr(tray_tracks.clip_post, "read_state", lambda **_k: None)
-    monkeypatch.setattr(tray_tracks, "finish_interrupted", lambda path, *_a: finished.append(path))
+    monkeypatch.setattr(tray_tracks, "finish_interrupted", lambda path, *_a: finished.append(path) or True)
     busy.unlink()
     finisher = tray_tracks.ClipFinisher(None, enabled=lambda: True)
     finisher.resume_unfinished(alive=lambda pid: False)
     assert finisher.wait(5)
     assert len(finished) == 1 and not left.exists() and os.path.isfile(finished[0])  # named, and given its copies
-    assert tray_tracks.clip_claim.unfinished("tray", lambda pid: False) == []
+    assert tray_tracks.clip_claim.unfinished("tray", lambda pid: False) == [str(busy)]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("has_extra", [False, True])
+def test_resume_named_post_clip(tmp_path, monkeypatch, has_extra):
+    save = clip_with_three_tracks(tmp_path, Recording(shift_ms=0))
+    saved = str(save)
+    state = {"pressed_at": 1000, "requested_at": 1001, "clip_seconds": 1}
+    options = {"naming": tray_tracks.clip_naming.DEFAULTS, "reexport": False}
+    claims = tray_tracks.clip_claim
+    assert claims.claim(saved, "tray", recovery={"options": options, "post_state": state})
+    named = str(save.rename(tmp_path / "named.mp4"))
+    claims.note(saved, named, claims.NAMED)
+    extra = tray_tracks.clip_naming.extra_path(named, options["naming"])
+    if has_extra:
+        info = clip_edit.probe(SYSTEM_FFMPEG, named)
+        assert tray_tracks.clip_post.make_extra(SYSTEM_FFMPEG, named, extra, 3, info["duration"] - 1, state, print)
+        before = os.stat(extra).st_mtime_ns
+    monkeypatch.setattr(tray_tracks, "find_ffmpeg", lambda: SYSTEM_FFMPEG)
+    monkeypatch.setattr(tray_tracks.clip_post, "read_state", lambda **kw: pytest.fail("the next press"))
+    finisher = tray_tracks.ClipFinisher(None)
+    # Simulate losing power after the cut, just before marking it done.
+    with monkeypatch.context() as m:
+        m.setattr(claims, "note", lambda *args: None)
+        finisher._resume([saved])
+    cut_version = claims.file_version(named)
+    assert len(clip_edit.probe(SYSTEM_FFMPEG, named)["audio"]) == 1
+    finisher._resume([saved])
+    assert claims.file_version(named) == cut_version
+    assert claims.status(saved)["stage"] == claims.DONE
+    assert claims.status(saved)["clip"] == named
+    assert len(clip_edit.probe(SYSTEM_FFMPEG, named)["audio"]) == 1
+    assert clip_edit.probe(SYSTEM_FFMPEG, extra)["duration"] > clip_edit.probe(SYSTEM_FFMPEG, named)["duration"]
+    if has_extra:
+        assert os.stat(extra).st_mtime_ns == before
+
+
+def test_failed_recovery_retries_until_success(tmp_path, monkeypatch):
+    path = str(tmp_path / "clip.mp4")
+    (tmp_path / "clip.mp4").touch()
+    claims = tray_tracks.clip_claim
+    assert claims.claim(path, "tray")
+    claims.note(path, path, claims.NAMED)
+    finisher = tray_tracks.ClipFinisher(None)
+    monkeypatch.setattr(tray_tracks, "find_ffmpeg", lambda: None)
+    finisher._resume([path])
+    assert claims.status(path)["stage"] == claims.NAMED
+    monkeypatch.setattr(tray_tracks, "find_ffmpeg", lambda: "ffmpeg")
+
+    def fail(*args):
+        raise OSError("drive disconnected")
+
+    monkeypatch.setattr(tray_tracks, "finish_interrupted", fail)
+    finisher._resume([path])
+    assert claims.status(path)["stage"] == claims.NAMED
+    for result in (False, True):
+        monkeypatch.setattr(tray_tracks, "finish_interrupted", lambda *args, ok=result: ok)
+        finisher._resume([path])
+        assert claims.status(path)["stage"] == (claims.DONE if result else claims.NAMED)

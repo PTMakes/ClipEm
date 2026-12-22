@@ -25,8 +25,8 @@ const SHORTCUTS = [
   { id: "trim-end", label: "Set the trim end at the playhead", keys: ["O"],
     run: () => change(() => { ed.trim[1] = clamp(position(), ed.trim[0] + MIN_SPAN, duration()); }) },
   { id: "remove", label: "Remove the selected range, item or volume change", keys: ["Delete", "Backspace"], run: removeSelected },
-  { id: "undo", label: "Undo", keys: ["Ctrl+Z"], repeats: true, run: () => undo() },
-  { id: "redo", label: "Redo", keys: ["Ctrl+Shift+Z", "Ctrl+Y"], repeats: true, run: () => redo() },
+  { id: "undo", label: "Undo", textKey: true, keys: ["Ctrl+Z"], repeats: true, run: () => undo() },
+  { id: "redo", label: "Redo", textKey: true, keys: ["Ctrl+Shift+Z", "Ctrl+Y"], repeats: true, run: () => redo() },
   { id: "marker", label: "Add or remove a marker", keys: ["M"], run: () => toggleMarker(position()) },
   { id: "snap", label: "Toggle snapping", keys: ["S"], run: () => $("snap").click() },
   { id: "original", label: "Hold to preview the original video and sound", keys: ["B"],
@@ -53,9 +53,15 @@ const FIXED_CONTROLS = [
 // Keys with a meaning of their own everywhere (menus, buttons, the clipboard).
 const RESERVED_KEYS = ["Escape", "Tab", "Shift+Tab", "Enter", "Ctrl+C", "Ctrl+V", "Ctrl+X"];
 
+function safeWhileTyping(key) {
+  return /^(Ctrl|Alt)\+|^(Shift\+)?F\d+$/.test(key);
+}
+
 function shortcutKeys(action) {
   const own = prefs.keys && prefs.keys[action.id];
-  return Array.isArray(own) ? own.filter((key) => typeof key === "string") : action.keys;
+  if (!Array.isArray(own)) return action.keys;
+  // Earlier versions allowed printable keys for Undo and Redo.
+  return own.filter((key) => typeof key === "string" && (!action.textKey || safeWhileTyping(key)));
 }
 
 // The key pressed, as written above - "" for a modifier on its own.
@@ -274,7 +280,7 @@ window.addEventListener("keydown", (e) => {
     renderGuide(action.id);
   } else if (RESERVED_KEYS.includes(key)) {
     guideNote(`${keyLabel(key)} can't be used. Press another key.`);
-  } else if (action.textKey && !/^(Ctrl|Alt)\+|^(Shift\+)?F\d+$/.test(key)) {
+  } else if (action.textKey && !safeWhileTyping(key)) {
     guideNote("This one is used while typing: add Ctrl or Alt, or use a function key.");
   } else {
     useShortcut(action, [key]);

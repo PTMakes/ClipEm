@@ -22,9 +22,8 @@ sys.path.insert(0, TRAY_WIDGET_DIR)
 sys.path.insert(1, SCRIPTS_DIR)
 
 import clip_browser  # noqa: E402
-import replace_file  # noqa: E402
-
 import devtools  # noqa: E402 - Dev/devtools.py
+import replace_file  # noqa: E402
 
 EDITOR_WINDOW = devtools.editor_window_path()
 FFMPEG = shutil.which("ffmpeg")
@@ -1498,7 +1497,10 @@ def test_an_edit_of_a_replaced_file_can_be_kept_or_dropped(clips, page):
 
 
 def test_auto_mix_keeps_edits_made_while_it_measures(clips, page):
-    _folder, name, tools = open_clip(clips, page)
+    folder = clips(0)
+    name = post_clip_save(folder)
+    tools = page(folder)
+    assert tools.wait_for("ed.info && ed.tracks.length > 0")
     tools.js("""{ const real = api; let answer; window.answerMix = (r) => answer(r);
         api = (path, body) => path !== 'api/automix' ? real(path, body)
           : new Promise((resolve, reject) => { answer = (r) => r instanceof Error ? reject(r) : resolve(r); }); }
@@ -1511,6 +1513,9 @@ def test_auto_mix_keeps_edits_made_while_it_measures(clips, page):
     assert saved == [-3, 0.5]
     tools.js("undo()")
     assert tools.js("[ed.master_db, ed.fade_in]") == [0, 0.5]
+    tools.js("autoMix(); change(() => { ed.tracks[0].volume_db = -12; }); answerMix({master_db:-3,lufs:-11})")
+    assert tools.wait_for("!ed.autoMixing")
+    assert tools.js("[ed.tracks[0].volume_db, ed.master_db]") == [-12, 0]
     tools.js("autoMix(); answerMix(new Error('too quiet'))")
     assert tools.wait_for("!ed.autoMixing")
     assert tools.js("ed.tracks.some(t => t.level)") is False  # nothing changed
@@ -1518,6 +1523,15 @@ def test_auto_mix_keeps_edits_made_while_it_measures(clips, page):
 
 def test_shortcut_keys_can_be_changed(clips, page):
     _folder, _name, tools = open_clip(clips, page)
+    tools.js("prefs.keys = {undo: ['K'], redo: ['Z']}")
+    assert tools.js("['undo', 'redo'].map(id => shortcutKeys(SHORTCUTS.find(a => a.id === id)))") == [[], []]
+    tools.js("prefs.keys = {}")
+    for action in ("undo", "redo"):
+        tools.js(f"$('help').click(); document.querySelector('[data-shortcut={action}]').click()")
+        press(tools, "k")
+        assert tools.js("listeningFor?.id") == action
+        press(tools, "Escape")
+        tools.js("guide.close()")
     row = "document.querySelector('[data-shortcut=marker]')"
     tools.js(f"$('help').click(); {row}.click()")
     press(tools, "k")

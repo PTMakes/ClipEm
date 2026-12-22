@@ -1354,6 +1354,24 @@ def clip_files(folder, name):
 UNDO_PREFIX = ".clipem-undo-"
 
 
+def _undo_identity(path):
+    st = os.lstat(path)
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+
+
+def _remove_external_undo_links(staging, clip_folder):
+    """A clip folder is user-owned. Only unlink files matching our saved records."""
+    for record in glob.glob(os.path.join(glob.escape(staging), UNDO_PREFIX + "*.json")):
+        name = os.path.basename(record).removesuffix(".json")
+        if not re.fullmatch(UNDO_PREFIX + r"[0-9a-f]{32}", name):
+            continue
+        link = os.path.join(clip_folder, name)
+        with contextlib.suppress(OSError):
+            identity = _undo_identity(link)
+            if identity[1] and not os.path.islink(link) and load_json(record) == identity:
+                os.remove(link)
+
+
 class TrashUndo:
     """One short-lived undo per editor. Never overwrite a new recording."""
     def __init__(self, editor, folder, names):
@@ -1381,6 +1399,11 @@ class TrashUndo:
                     if os.stat(path).st_dev != os.stat(directory).st_dev:
                         directory = os.path.dirname(path)
                     backup = os.path.join(directory, UNDO_PREFIX + secrets.token_hex(16))
+                    if directory != self.staging.name:
+                        # Cross-volume links must live beside the clip. Keep
+                        # their identity in our cache for cleanup after a crash.
+                        record = os.path.join(self.staging.name, os.path.basename(backup) + ".json")
+                        write_text_atomic(record, json.dumps(_undo_identity(path)))
                     os.link(path, backup, follow_symlinks=False)
                     self.links[path] = backup
         except OSError:
@@ -2669,10 +2692,9 @@ def remove_leftovers(clip_folder):
     for pattern in ("input-overlay-*", "captions-????????", os.path.join("edits", "undo-*")):
         for path in glob.glob(os.path.join(glob.escape(CACHE_DIR), pattern)):
             if os.path.isdir(path) and not os.path.islink(path):
+                if clip_folder and os.path.basename(path).startswith("undo-"):
+                    _remove_external_undo_links(path, clip_folder)
                 shutil.rmtree(path, ignore_errors=True)
-    for path in glob.glob(os.path.join(glob.escape(clip_folder or CACHE_DIR), UNDO_PREFIX + "*")):
-        with contextlib.suppress(OSError):
-            os.remove(path)
 
 
 def main():

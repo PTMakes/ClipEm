@@ -422,3 +422,14 @@ def test_a_controller_unplugged_lets_go_of_what_it_held():
     pads._queue.append((7, None, 0, 0, {}))
     changes = pads.poll()
     assert ("button", name, False) in changes and ("axis", "LX", 0.0) in changes
+
+
+def test_unplugging_another_pad_keeps_the_held_stick():
+    pads = input_capture.EvdevPads(devices=lambda: [])
+    pads.close()
+    pads._queue.append((7, input_capture.EV_ABS, 0, 32767, {}))
+    assert pads.poll() == [("axis", "LX", 1.0)]
+    pads._queue.append((8, None, 0, 0, {}))
+    assert pads.poll() == []
+    pads._queue.append((7, None, 0, 0, {}))
+    assert pads.poll() == [("axis", "LX", 0.0)]

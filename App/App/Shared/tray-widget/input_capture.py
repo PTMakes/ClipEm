@@ -508,6 +508,7 @@ class EvdevPads:
         self._clock = clock
         self._queue = collections.deque()
         self._down = {}  # fd: the buttons held on it
+        self._axis_values = {}  # axis: values by fd, most recently moved last
         self._stop = threading.Event()
         self._axes = AxisFilter()
         self._thread = threading.Thread(target=self._read, daemon=True)
@@ -561,8 +562,13 @@ class EvdevPads:
             fd, kind, code, value, ranges = self._queue.popleft()
             first = len(changes)
             if kind is None:  # unplugged
-                changes += [("button", button, False) for button in sorted(self._down.pop(fd, ()))]
-                axes.update(dict.fromkeys(EVDEV_AXES.values(), 0.0))
+                released = self._down.pop(fd, ())
+                changes += [("button", button, False) for button in sorted(released)
+                            if not any(button in held for held in self._down.values())]
+                for axis, values in self._axis_values.items():
+                    if fd in values:
+                        del values[fd]
+                        axes[axis] = next(reversed(values.values()), 0.0)
                 continue
             if kind == EV_KEY and code in EVDEV_BUTTONS:
                 changes.append(("button", EVDEV_BUTTONS[code], value != 0))
@@ -579,6 +585,9 @@ class EvdevPads:
                     centred = fraction * 2 - 1
                     centred = -centred if axis in ("LY", "RY") else centred  # evdev's down is +
                     axes[axis] = 0.0 if abs(centred) < DEADZONE else centred
+                values = self._axis_values.setdefault(axis, {})
+                values.pop(fd, None)
+                values[fd] = axes[axis]
             held = self._down.setdefault(fd, set())
             for _kind, button, down in changes[first:]:
                 (held.add if down else held.discard)(button)

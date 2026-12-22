@@ -1771,11 +1771,18 @@ def test_leftovers_of_a_crash_are_removed(tmp_path, monkeypatch):
     for name in ("input-overlay-abcd1234", "captions-abcd1234", "edits/undo-abcd", "edits", "thumbs"):
         (cache / name).mkdir(parents=True, exist_ok=True)
     clips.mkdir()
-    _touch(clips, ".clipem-undo-abc")
+    staging = cache / "edits/undo-abcd"
+    owned = _touch(clips, ".clipem-undo-" + "a" * 32)
+    identity = clip_browser._undo_identity(owned)
+    (staging / (owned.name + ".json")).write_text(json.dumps(identity))
+    replaced = _touch(clips, ".clipem-undo-" + "b" * 32)
+    (staging / (replaced.name + ".json")).write_text(json.dumps(identity))
+    unowned = _touch(clips, ".clipem-undo-" + "c" * 32)
+    other = _touch(clips, ".clipem-undo-example.mp4")
     _touch(clips, "a.mp4")
     clip_browser.remove_leftovers(str(clips))
     assert sorted(os.listdir(cache)) == ["edits", "thumbs"] and os.listdir(cache / "edits") == []
-    assert os.listdir(clips) == ["a.mp4"]
+    assert set(clips.iterdir()) == {replaced, unowned, other, clips / "a.mp4"}
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the freedesktop.org trash")

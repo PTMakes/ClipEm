@@ -52,13 +52,16 @@ def _prune(directory, now):
             pass
 
 
-def claim(clip_path, who, directory=None, now=None):
+def claim(clip_path, who, directory=None, now=None, recovery=None):
     """True if `who` ("tray" or "obs") now finishes clip_path - False if the
     other one already claimed it. A claim that can't be written at all (no
     cache folder, read-only disk) counts as made: finishing a clip twice is
     better than not at all."""
     directory = directory or CLAIMS_DIR
     now = time.time() if now is None else now
+    # Keep the original post-clip press and naming options with this save.
+    # The next press can replace the shared state before a restart.
+    record = json.dumps({"clip": clip_path, "pid": os.getpid(), "recovery": recovery})
     try:
         os.makedirs(directory, exist_ok=True)
         _prune(directory, now)
@@ -68,8 +71,24 @@ def claim(clip_path, who, directory=None, now=None):
     except OSError:
         return True
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(f"{who} {clip_path}\n{os.getpid()}\n")
+        f.write(f"{who} {record}\n")
     return True
+
+
+def _read_claim(path):
+    with open(path, encoding="utf-8") as f:
+        claimant, _, rest = f.read().partition(" ")
+    if rest.startswith("{"):
+        data = json.loads(rest)
+        return claimant, data["clip"], int(data["pid"]), data.get("recovery")
+    # Older claims contained just the path, then (in later versions) a pid.
+    clip, _, pid = rest.rstrip("\n").rpartition("\n")
+    return claimant, clip, int(pid), None
+
+
+def recovery_for(saved_path):
+    path = os.path.join(CLAIMS_DIR, _key(saved_path))
+    return _read_claim(path)[3]
 
 
 def unfinished(who, alive, directory=None, status_directory=None):
@@ -84,13 +103,11 @@ def unfinished(who, alive, directory=None, status_directory=None):
         return found
     for name in names:
         try:
-            with open(os.path.join(directory, name), encoding="utf-8") as f:
-                claimant, _, rest = f.read().partition(" ")
-        except (OSError, ValueError):
+            claimant, clip_path, pid, _ = _read_claim(os.path.join(directory, name))
+            if claimant != who or not isinstance(clip_path, str) or not clip_path or alive(pid):
+                continue
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
             continue
-        clip_path, _, pid = rest.rstrip("\n").rpartition("\n")
-        if claimant != who or not clip_path or not pid.isdigit() or alive(int(pid)):
-            continue  # (no pid: a claim from before there was one)
         if (status(clip_path, status_directory) or {}).get("stage") != DONE:
             found.append(clip_path)
     return found
@@ -105,6 +122,12 @@ def claimed_by(clip_path, directory=None):
         return None
 
 
+def file_version(path):
+    """The original recording changes when the cut replaces it atomically."""
+    st = os.stat(path)
+    return [st.st_size, st.st_mtime_ns]
+
+
 def note(saved_path, clip_path, stage, directory=None, now=None):
     """Records that the clip OBS saved at saved_path is now clip_path, and
     has got to `stage` (NAMED or DONE). Never raises: the window just waits
@@ -116,8 +139,14 @@ def note(saved_path, clip_path, stage, directory=None, now=None):
         os.makedirs(directory, exist_ok=True)
         _prune(directory, now)
         partial = f"{path}.partial"
+        data = {"saved": saved_path, "clip": clip_path, "stage": stage, "at": now}
+        if stage == NAMED:
+            try:
+                data["original"] = file_version(clip_path)
+            except OSError:
+                pass
         with open(partial, "w", encoding="utf-8") as f:
-            json.dump({"saved": saved_path, "clip": clip_path, "stage": stage, "at": now}, f)
+            json.dump(data, f)
         os.replace(partial, path)
     except OSError:
         pass

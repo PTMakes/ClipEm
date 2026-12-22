@@ -69,3 +69,11 @@ def test_a_garbled_status_is_none(tmp_path):
     clip_claim.note("a.mkv", "b.mkv", clip_claim.DONE, directory=str(directory))
     (directory / os.listdir(directory)[0]).write_text('{"clip": 5, "stage": "done"}')
     assert clip_claim.status("a.mkv", directory=str(directory)) is None
+
+
+def test_recovery_reads_claims_from_before_settings_were_saved(tmp_path, monkeypatch):
+    monkeypatch.setattr(clip_claim, "CLAIMS_DIR", str(tmp_path))
+    saved = str(tmp_path / "Replay 1.mkv")
+    (tmp_path / clip_claim._key(saved)).write_text(f"tray {saved}\n123\n", encoding="utf-8")
+    assert clip_claim.unfinished("tray", lambda pid: pid != 123) == [saved]
+    assert clip_claim.recovery_for(saved) is None

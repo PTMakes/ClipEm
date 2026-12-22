@@ -578,6 +578,22 @@ def cancels_for(ffmpeg, src, tracks, sound_path, around, temp, log, run=subproce
 # The whole thing
 # ---------------------------------------------------------------------------
 
+def make_extra(ffmpeg, clip_path, extra_path, audio, mark, state, log, app_tracks=(), run=subprocess.run):
+    """Publish the full post-clip recording before replacing the original with its cut."""
+    split = audio >= len(clip_tracks.FIXED_TRACK_TITLES)
+    titles = list(clip_tracks.FIXED_TRACK_TITLES) + [f"Track-{n + 1}" for n in range(3, audio)] if split else None
+    # Mix and Desktop hear the clip sound; Mic only from the speakers, which can't be undone.
+    sound_tracks = [0, len(clip_tracks.FIXED_TRACK_TITLES) - 1] if split else [0] if audio else []
+
+    with tempfile.TemporaryDirectory(prefix="clipem-post-") as temp:
+        cancels = {}
+        if state.get("sound") and os.path.isfile(state["sound"]):
+            cancels = cancels_for(ffmpeg, clip_path, sound_tracks, state["sound"], mark, temp, log, run=run)
+        return clip_tracks.run_to(
+            lambda partial: build_extra_command(ffmpeg, clip_path, partial, audio, mark, titles, app_tracks, cancels),
+            extra_path, f"saving the extra seconds of {clip_path}", log)
+
+
 def finish_post_save(ffmpeg, save_path, state, options, log, app_tracks=(), run=subprocess.run):
     """Turns a post-clip save into the clip and its "-extra.mkv" (see the
     module notes), then the clip's smaller copy if that's on. options:
@@ -592,19 +608,7 @@ def finish_post_save(ffmpeg, save_path, state, options, log, app_tracks=(), run=
     clip_path = clip_naming.rename_clip(save_path, naming, now=pressed, log=log)
     clip_claim.note(save_path, clip_path, clip_claim.NAMED)
     extra_path = clip_naming.extra_path(clip_path, naming)
-    audio = info["audio_tracks"]
-    split = audio >= len(clip_tracks.FIXED_TRACK_TITLES)
-    titles = list(clip_tracks.FIXED_TRACK_TITLES) + [f"Track-{n + 1}" for n in range(3, audio)] if split else None
-    # Mix and Desktop hear the clip sound; Mic only from the speakers, which can't be undone.
-    sound_tracks = [0, len(clip_tracks.FIXED_TRACK_TITLES) - 1] if split else [0] if audio else []
-
-    with tempfile.TemporaryDirectory(prefix="clipem-post-") as temp:
-        cancels = {}
-        if state.get("sound") and os.path.isfile(state["sound"]):
-            cancels = cancels_for(ffmpeg, clip_path, sound_tracks, state["sound"], mark, temp, log, run=run)
-        made = clip_tracks.run_to(
-            lambda partial: build_extra_command(ffmpeg, clip_path, partial, audio, mark, titles, app_tracks, cancels),
-            extra_path, f"saving the extra seconds of {clip_path}", log)
+    made = make_extra(ffmpeg, clip_path, extra_path, info["audio_tracks"], mark, state, log, app_tracks, run)
     if not made:
         log(f"{clip_path} keeps the extra seconds")
         return clip_path, None

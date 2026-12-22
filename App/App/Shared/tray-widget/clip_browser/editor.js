@@ -1626,6 +1626,10 @@ async function autoMix() {
   };
   // Measured on a copy: the clip itself only changes once there's a result,
   // in one step, so edits made meanwhile are kept and a failure changes nothing.
+  // A result for different gains or a different set of audible tracks
+  // would overwrite newer edits and no longer represent the measured mix.
+  const mixSettings = () => JSON.stringify([ed.master_db, ed.tracks, [...ed.solo], ed.sources]);
+  const originalMix = mixSettings();
   const measured = structuredClone(project());
   level(measured.tracks);
   measured.master_db = 0;
@@ -1634,6 +1638,10 @@ async function autoMix() {
     clearInterval(ticker);
     if (ed.key !== key) {
       setStatus("");
+      return;
+    }
+    if (mixSettings() !== originalMix) {
+      setStatus("Audio settings changed during measurement. Run Auto Mix again to use the new mix.");
       return;
     }
     endEdit();

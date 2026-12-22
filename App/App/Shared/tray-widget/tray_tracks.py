@@ -19,6 +19,7 @@ first (Scripts/clip_claim.py): a clip saved while the tray wasn't connected
 is finished by the OBS script instead, and one it already took is left to it.
 """
 
+import datetime
 import logging
 import os
 import shutil
@@ -137,21 +138,53 @@ def finish_clip(clip_path, snapshot, ffmpeg, options, log=log.info, run=subproce
                              clip_naming.suffix(naming, "small"))
 
 
-def finish_interrupted(clip_path, ffmpeg, options, log=log.info):
-    """finish_clip() for a clip that may have some of its copies already:
-    those are kept - they were only named once they were whole, and the
-    "-tracks.mkv" may have the app tracks, which can't be made again."""
+def _resume_post_clip(clip_path, ffmpeg, naming, post_state, original, log):
+    extra = clip_naming.extra_path(clip_path, naming)
+    has_extra = os.path.isfile(extra)
+    if original and clip_claim.file_version(clip_path) != original:
+        # Cut already published. Replacing it again changes the editor's
+        # project key. Never cut a replacement file or rebuild a lost extra from it.
+        return has_extra
+    info = clip_edit.probe(ffmpeg, clip_path)
+    mark, start = clip_post.span(info["duration"], post_state)
+    if not has_extra:
+        if not clip_post.make_extra(ffmpeg, clip_path, extra, len(info["audio"]), mark, post_state, log):
+            return False
+    elif not original:
+        # Older notes have no file version. The extra holds the full save
+        # and its press time, even if the primary has been shortened.
+        full = clip_edit.probe(ffmpeg, extra)
+        if info["duration"] < full["duration"] - 0.1:
+            return True
+        if full.get("mark") is not None:
+            mark = full["mark"]
+            start = max(0, mark - float(post_state["clip_seconds"]))
+    return clip_tracks.run_to(lambda partial: clip_post.build_cut_command(
+        ffmpeg, clip_path, partial, start, mark, clip_path), clip_path, f"cutting {clip_path} to the clip", log)
+
+
+def finish_interrupted(clip_path, ffmpeg, options, log=log.info, post_state=None, original=None):
+    """Resume only missing steps. Published copies can include irreplaceable app audio."""
     naming = options.get("naming") or clip_naming.DEFAULTS
-    split = os.path.exists(clip_tracks.tracks_path_for(clip_path, clip_naming.suffix(naming, "tracks")))
-    small = os.path.exists(clip_tracks.output_path_for(clip_path, clip_naming.suffix(naming, "small")))
-    if not split:
-        finish_clip(clip_path, Snapshot(0, 0, {}), ffmpeg, {**options, "reexport": False}, log)
-    elif len(clip_edit.probe(ffmpeg, clip_path)["audio"]) > 1:
-        clip_tracks.run_to(lambda partial: clip_tracks.build_strip_command(ffmpeg, clip_path, partial),
-                           clip_path, f"stripping {clip_path} to the mixed track", log)
-    if options.get("reexport") and not small:
-        clip_tracks.reexport(ffmpeg, clip_path, options["target_mb"], options["crop_seconds"], log,
-                             clip_naming.suffix(naming, "small"))
+    if post_state is not None:
+        if not _resume_post_clip(clip_path, ffmpeg, naming, post_state, original, log):
+            return False
+    else:
+        tracks = clip_naming.suffix(naming, "tracks")
+        info = clip_edit.probe(ffmpeg, clip_path)
+        if os.path.isfile(clip_tracks.tracks_path_for(clip_path, tracks)):
+            if len(info["audio"]) > 1 and not clip_tracks.run_to(
+                    lambda partial: clip_tracks.build_strip_command(ffmpeg, clip_path, partial),
+                    clip_path, f"stripping {clip_path} to the mixed track", log):
+                return False
+        elif len(info["audio"]) >= len(clip_tracks.FIXED_TRACK_TITLES):
+            if not split_tracks(clip_path, Snapshot(0, 0, {}), {}, info["duration"], ffmpeg, log, tracks):
+                return False
+
+    small = clip_naming.suffix(naming, "small")
+    if options.get("reexport") and not os.path.isfile(clip_tracks.output_path_for(clip_path, small)):
+        return bool(clip_tracks.reexport(ffmpeg, clip_path, options["target_mb"], options["crop_seconds"], log, small))
+    return True
 
 
 def line_up_inputs(clip_path, naming, shift, log=log.info):
@@ -230,6 +263,7 @@ def split_tracks(clip_path, snapshot, starts, duration, ffmpeg, log, suffix=clip
     if not clip_tracks.run_to(lambda partial: clip_tracks.build_strip_command(ffmpeg, clip_path, partial),
                               clip_path, f"stripping {clip_path} to the mixed track", log):
         log(f"{clip_path} still has every audio track")
+        return None
     return out_path
 
 
@@ -281,7 +315,8 @@ class ClipFinisher:
             options = finish_options()
             snapshot = self._recorder.snapshot()
             post_state = clip_post.read_state(clip_path=clip_path)  # now: the next press replaces it
-            if not self._claim(clip_path, "tray"):
+            recovery = {"options": options, "post_state": post_state}
+            if not self._claim(clip_path, "tray", recovery=recovery):
                 log.warning(f"{clip_path} was already taken by ClipEm's OBS script - leaving it to it.")
                 return
         except Exception:
@@ -315,29 +350,30 @@ class ClipFinisher:
 
     def _resume(self, saved_paths):
         for saved_path in saved_paths:
-            named = clip_claim.status(saved_path)  # it had got its name already
+            named = clip_claim.status(saved_path)
+            if named and named["stage"] == clip_claim.DONE:
+                continue
             clip_path = (named or {}).get("clip", saved_path)
             try:
                 ffmpeg = find_ffmpeg()
                 if not ffmpeg or not os.path.isfile(clip_path):
                     continue
                 log.info(f"{clip_path} wasn't finished when ClipEm closed - finishing it now, without app tracks.")
-                options = finish_options()
-                # As on_replay_saved() read it: its save was a post-clip one.
-                post_state = clip_post.read_state(now=os.path.getmtime(clip_path), clip_path=saved_path)
-                if post_state is not None:
-                    if not named:
-                        finish_post_save(clip_path, Snapshot(0, 0, {}), post_state, ffmpeg, options, log.info)
-                        clip_path = (clip_claim.status(saved_path) or {}).get("clip", clip_path)
-                    continue
+                recovery = clip_claim.recovery_for(saved_path)
+                if recovery is None:  # older claims only recorded the pid
+                    options = finish_options()
+                    post_state = clip_post.read_state(now=os.path.getmtime(clip_path), clip_path=saved_path)
+                else:
+                    options, post_state = recovery["options"], recovery["post_state"]
                 if not named:
-                    clip_path = clip_naming.rename_clip(clip_path, options["naming"], log=log.info)
+                    pressed = datetime.datetime.fromtimestamp(float(post_state["pressed_at"])) if post_state else None
+                    clip_path = clip_naming.rename_clip(clip_path, options["naming"], now=pressed, log=log.info)
                     clip_claim.note(saved_path, clip_path, clip_claim.NAMED)
-                finish_interrupted(clip_path, ffmpeg, options)
+                original = named and named.get("original")
+                if finish_interrupted(clip_path, ffmpeg, options, log.info, post_state, original):
+                    clip_claim.note(saved_path, clip_path, clip_claim.DONE)
             except Exception:
                 log.exception(f"Finishing {clip_path} failed")
-            finally:
-                clip_claim.note(saved_path, clip_path, clip_claim.DONE)
 
     @staticmethod
     def _finish(clip_path, snapshot, options, post_state=None):

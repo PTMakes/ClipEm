@@ -570,6 +570,9 @@ def recover_backup(shared_dir, backup_dir):
     set_backup_aside(backup_dir)
 
 
+RETIRED_MARKER = ".clipem-retired-backup"
+
+
 def set_backup_aside(backup_dir):
     if not os.listdir(backup_dir):
         os.rmdir(backup_dir)
@@ -577,7 +580,11 @@ def set_backup_aside(backup_dir):
     number = 1
     while os.path.lexists(f"{backup_dir}-{number}"):
         number += 1
-    os.replace(backup_dir, f"{backup_dir}-{number}")
+    retired = f"{backup_dir}-{number}"
+    os.replace(backup_dir, retired)
+    # Only directories we retired ourselves are disposable. A user might
+    # have moved a backup aside for manual recovery under a similar name.
+    write_json_atomic(os.path.join(retired, RETIRED_MARKER), os.path.basename(retired))
 
 
 def remove_old_backups(backup_dir):
@@ -589,7 +596,10 @@ def remove_old_backups(backup_dir):
     except OSError:
         pass
     for path in glob.glob(glob.escape(backup_dir) + "-*"):
-        shutil.rmtree(path, ignore_errors=True)
+        if not re.fullmatch(r"[1-9][0-9]*", path[len(backup_dir) + 1:]) or os.path.islink(path):
+            continue
+        if load_json(os.path.join(path, RETIRED_MARKER)) == os.path.basename(path):
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def _remove_path(path):

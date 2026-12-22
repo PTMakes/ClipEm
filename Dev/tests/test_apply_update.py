@@ -308,3 +308,14 @@ def test_the_next_update_puts_a_crashed_one_right(install):
     assert ok, message
     assert _read(shared, "input-overlays/mine.json") == "mine"
     assert not [name for name in os.listdir(shared) if name.startswith(updater.BACKUP_DIR_NAME)]
+
+
+def test_only_backups_retired_by_updater_are_removed(install):
+    shared, publish = install
+    for suffix in ("manual", "1"):
+        _write(shared, f"{updater.BACKUP_DIR_NAME}-{suffix}/mine", "keep")
+    publish(_shared_zip(NEW_FILES))
+    assert updater.apply_update()[0]
+    for suffix in ("manual", "1"):
+        assert _read(shared, f"{updater.BACKUP_DIR_NAME}-{suffix}/mine") == "keep"
+    assert not os.path.exists(os.path.join(shared, updater.BACKUP_DIR_NAME + "-2"))
