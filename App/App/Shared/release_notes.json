@@ -1,20 +1,24 @@
 [
   {
     "version": "1.5.4",
-    "date": "2026-12-18",
+    "date": "2026-12-22",
     "sections": {
       "New Features": [
         "Input Overlay: record the keys, mouse buttons, and controller inputs you press, and show them in an editable layout over your clips. It's off until you turn it on in Settings > Input Overlay.",
-        "Clip-Saved Window: shown in the corner after each clip without taking focus from your game. You can rename the clip, change its game, Copy, Edit Now or Delete it, and preview it, with sound and fullscreen."
+        "Clip-Saved Notification: shown in the corner after each clip without taking focus from your game. You can rename the clip, change the detected game, Copy, Edit Now or Delete it, and preview it, with sound and fullscreen.",
+        "Captions: use a local model to automatically generate fully editable captions.",
+        "Start Menu entry for Clip Editor: you can now easily open the Clip Editor just by searching it in the start menu."
       ],
       "Improvements": [
         "Show in Folder and Open Clips Folder always bring File Explorer to the front.",
-        "Linux: Copy works with Flatpak apps, such as Discord from Flathub."
+        "Linux: Copy works with Flatpak apps, such as Discord from Flathub.",
+        "Editor exports have been reworked to be more straightforward."
       ],
       "Fixes": [
         "Check for Updates in Settings waits longer when GitHub is slow, instead of failing with \"The read operation timed out\".",
         "Linux: ClipEm recovers when KDE leaves OBS's screen capture paused on the last frame.",
-        "Linux: if the desktop's screen-sharing service wasn't running when OBS started, ClipEm now tells you how to fix it."
+        "Linux: if the desktop's screen-sharing service wasn't running when OBS started, ClipEm now tells you how to fix it.",
+        "Some fixes for edgecases for saving clips, undo/redo, edits, and updates."
       ]
     },
     "new_settings": [

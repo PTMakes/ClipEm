@@ -247,7 +247,7 @@ def test_the_old_presets_and_layouts_are_all_selected_keys_now(old, overlay):
 def test_quick_selections():
     assert input_capture.QUICK_SELECTIONS["all"][1] == list(input_capture.KEYS)
     assert len(input_capture.KEYS) <= input_capture.MAX_KEYS  # ALL fits the allow list
-    assert "Tab" in input_capture.QUICK_SELECTIONS["wasd"][1]
+    assert {"Tab", "Q", "E", "R"} <= set(input_capture.QUICK_SELECTIONS["wasd"][1])
     assert not set(input_capture.QUICK_SELECTIONS["wasd"][1]) & set(input_capture.MOUSE_KEYS)  # Mouse has them
     assert input_capture.QUICK_SELECTIONS["mouse"][1] == list(input_capture.MOUSE_KEYS)
     assert {"WheelUp", "WheelDown"} <= set(input_capture.QUICK_SELECTIONS["mouse"][1])

@@ -44,19 +44,23 @@ def test_the_presets_are_listed_first_and_arent_files(tmp_path):
 
 
 def test_wasd_and_mouse_is_the_keys_packed_beside_a_small_mouse():
-    overlay = input_overlays.load_overlay("preset:wasd-mouse", settings={"keys": ["Q"], "controller": True})
+    overlay = input_overlays.load_overlay("preset:wasd-mouse", settings={"keys": ["F"], "controller": True})
     boxes = _ids(overlay)
     assert overlay["id"] == "preset:wasd-mouse" and overlay["name"] == "WASD+ and Mouse"
     # Its own keys, whatever's allowed - and the mouse's buttons.
     keys = input_overlays.overlay_keys(overlay)
-    assert {"Tab", "Shift", "Ctrl", "W", "A", "S", "D", "Space", "Mouse1", "Mouse2"} <= set(keys)
+    assert {*WASD, "Mouse1", "Mouse2"} <= set(keys) and "F" not in keys
     assert not input_overlays.overlay_uses_pad(overlay)
     assert boxes["Tab"]["x"] == boxes["Shift"]["x"] == boxes["Ctrl"]["x"] == 0
     assert boxes["Tab"]["y"] < boxes["Shift"]["y"] < boxes["Ctrl"]["y"]
     assert boxes["A"]["y"] == boxes["S"]["y"] == boxes["D"]["y"] == boxes["Shift"]["y"] > boxes["W"]["y"]
     assert boxes["A"]["x"] < boxes["W"]["x"] < boxes["S"]["x"]  # as on a keyboard
     assert boxes["Space"]["y"] == boxes["Ctrl"]["y"] and boxes["Space"]["x"] > boxes["Ctrl"]["x"]
-    keys_right = boxes["D"]["x"] + boxes["D"]["w"]
+    row = [boxes[k] for k in ("Tab", "Q", "W", "E", "R")]
+    assert len({e["y"] for e in row}) == 1 and [e["x"] for e in row] == sorted(e["x"] for e in row)
+    placed = [boxes[k] for k in WASD]
+    assert all(_apart(a, b) for i, a in enumerate(placed) for b in placed[i + 1:])
+    keys_right = boxes["R"]["x"] + boxes["R"]["w"]
     mouse = [e for e in overlay["elements"] if e["id"].startswith(("Mouse", "Wheel"))]
     assert min(e["x"] for e in mouse) - keys_right < 0.5  # close beside them
     _left, _top, _width, height = input_overlays.bounds(overlay)

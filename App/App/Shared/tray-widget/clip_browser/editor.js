@@ -1818,7 +1818,7 @@ function renderExportBar() {
   if (mode === "discord" && settings && (settings.too_long || size > settings.target_mb)) {
     warnings.push("May exceed " + settings.target_mb + " MB. Trim the clip to fit.");
   }
-  $("export-summary").textContent = [settings?.portrait ? "9:16 centre crop" : "", height + "p",
+  $("export-summary").textContent = [settings?.portrait ? "9:16 vertical center crop" : "", height + "p",
     Math.round(fps) + " fps", formatTime(seconds), size < 0.1 ? "< 0.1 MB" : "≈ " + formatMb(size) + " MB",
     mode === "discord" && settings ? settings.target_mb + " MB limit" : ""].filter(Boolean).join(" · ");
   $("export-summary").title = mode === "full" ? "Estimate from source size. Additional multitrack files excluded." : "Estimated from bitrate and duration";

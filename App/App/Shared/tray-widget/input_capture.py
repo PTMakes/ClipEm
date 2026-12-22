@@ -113,7 +113,7 @@ PAD_AXES = ("LX", "LY", "RX", "RY", "LT", "RT")  # sticks -1..1 (up is +), trigg
 CONTROLLER_SELECTION = "controller"
 QUICK_SELECTIONS = {
     "all": ("ALL", list(KEYS)),
-    "wasd": ("WASD+", ["W", "A", "S", "D", "Space", "Shift", "Ctrl", "Tab"]),
+    "wasd": ("WASD+", ["Q", "W", "E", "R", "A", "S", "D", "Space", "Shift", "Ctrl", "Tab"]),
     "mouse": ("Mouse", list(MOUSE_KEYS)),
     "moba": ("MOBA", ["Q", "W", "E", "R", "D", "F", "1", "2", "3", "4", "B", "Tab", "Mouse1", "Mouse2"]),
     CONTROLLER_SELECTION: ("Controller", []),

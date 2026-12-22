@@ -644,10 +644,11 @@ def all_keys_overlay(keys, controller, name=ALL_KEYS_NAME):
 
 
 # WASD+ and Mouse: Tab, Shift and Ctrl down the left, W A S D beside them
-# (W over A and S, as on a keyboard), Space under, the mouse to their right
+# (W over A and S, as on a keyboard) with Q, E and R around W, Space under, the mouse to their right
 # as tall as the keys - packed close. (key, x, y, width), in units.
-WASD_KEYS = (("Tab", 0, 0, 1.5), ("W", 3.0, 0, 1), ("Shift", 0, 1, 2.25), ("A", 2.25, 1, 1), ("S", 3.25, 1, 1),
-             ("D", 4.25, 1, 1), ("Ctrl", 0, 2, 1.5), ("Space", 1.5, 2, 3.75))
+WASD_KEYS = (("Tab", 0, 0, 2.0), ("Q", 2.0, 0, 1), ("W", 3.0, 0, 1), ("E", 4.0, 0, 1), ("R", 5.0, 0, 1),
+             ("Shift", 0, 1, 2.25), ("A", 2.25, 1, 1), ("S", 3.25, 1, 1), ("D", 4.25, 1, 1),
+             ("Ctrl", 0, 2, 1.5), ("Space", 1.5, 2, 4.5))
 WASD_MOUSE_SCALE = 0.65
 
 
