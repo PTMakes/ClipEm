@@ -22,8 +22,9 @@ sys.path.insert(0, TRAY_WIDGET_DIR)
 sys.path.insert(1, SCRIPTS_DIR)
 
 import clip_browser  # noqa: E402
-import devtools  # noqa: E402 - Dev/devtools.py
 import replace_file  # noqa: E402
+
+import devtools  # noqa: E402 - Dev/devtools.py
 
 EDITOR_WINDOW = devtools.editor_window_path()
 FFMPEG = shutil.which("ffmpeg")
