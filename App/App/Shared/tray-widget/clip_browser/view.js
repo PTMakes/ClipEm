@@ -36,9 +36,12 @@ $("zoom-fit").innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="
 const LOCKED_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>';
 const UNLOCKED_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5-.5"/></svg>';
 
+let lastSize = [16, 9]; // until the next clip's is known, so the picture keeps its place
+
 function sourceSize() {
-  if (ed.info && ed.info.width && ed.info.height) return [ed.info.width, ed.info.height];
-  return [player.videoWidth || 16, player.videoHeight || 9];
+  if (ed.info && ed.info.width && ed.info.height) lastSize = [ed.info.width, ed.info.height];
+  else if (player.videoWidth && player.videoHeight) lastSize = [player.videoWidth, player.videoHeight];
+  return lastSize;
 }
 
 function cropRect() {

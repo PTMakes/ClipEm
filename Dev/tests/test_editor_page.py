@@ -1492,6 +1492,51 @@ def test_a_captions_ends_are_dragged_on_the_timeline(tmp_path, page, expanded):
     assert tools.js(f"{cue}[1] - {cue}[0]") == pytest.approx(length, abs=0.002)
 
 
+def test_switching_clips_keeps_the_layout_still(tmp_path, page):
+    first = post_clip_save(tmp_path)
+    second = "Replay-y.mp4"
+    shutil.copy(tmp_path / first, tmp_path / second)
+    tools = page(tmp_path)
+    tools.call("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False)
+    assert tools.wait_for("innerWidth === 1400 && state.clips.length === 2")
+    tools.js("""{
+        const real = api; // the project takes a while, as on a slow drive
+        api = async (path, body) => {
+            if (path.startsWith("api/project?")) await new Promise((done) => setTimeout(done, 300));
+            return real(path, body);
+        };
+        window.seen = [];
+        const look = () => {
+            const box = (id) => { const r = $(id).getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); };
+            const at = JSON.stringify({ stage: box("stage"), editor: box("editor"), toolbar: box("toolbar") });
+            if (getComputedStyle($("stage")).visibility === "visible" && !$("stage").hidden && seen.at(-1) !== at) seen.push(at);
+            requestAnimationFrame(look);
+        };
+        look();
+    }""")
+    settle = "new Promise((done) => setTimeout(() => requestAnimationFrame(() => { window.still = true; done(); }), 300)); 0"
+
+    def open_clip(name):
+        tools.js(f"window.still = false; void select({json.dumps(name)})")
+        assert tools.wait_for(f"ed.info && ed.name === {json.dumps(name)}")
+        tools.js(settle)
+        assert tools.wait_for("window.still")
+
+    open_clip(second)
+    opened = tools.js("seen")
+    assert len(opened) == 1, opened  # shown once, at its size beside the tracks
+    tools.js(f"window.still = false; void select({json.dumps(first)})")
+    assert tools.js("[$('editor').hidden, $('editor').inert]") == [False, True]  # there, but not to be used
+    open_clip(first)
+    tools.js("seen.length = 0")
+    open_clip(second)
+    open_clip(first)
+    assert len(tools.js("seen")) <= 3, tools.js("seen")  # each clip's own layout, nothing in between
+    widths = {json.loads(at)["stage"][2] for at in opened + tools.js("seen")}
+    assert len(widths) == 1, tools.js("seen")  # the picture never fills the tracks' room
+    assert tools.js("$('editor').inert") is False
+
+
 def test_the_caption_preset_shows_the_style_in_use(tmp_path, page):
     name, tools = open_captioned(tmp_path, page)
     shown = "(s => s && s.selectedOptions[0]?.text)(document.querySelector('.caption-preset'))"

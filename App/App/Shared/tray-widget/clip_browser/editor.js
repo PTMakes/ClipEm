@@ -57,6 +57,7 @@ const ed = {
   custom: null, // the custom export's options: {heights, fps, video_kbps, audio_kbps}
   missing: [],
   loadToken: 0,
+  loading: false, // a clip's project is being fetched
 };
 
 const audio = { ctx: null, out: null, nodes: new Map() };
@@ -215,6 +216,7 @@ function closeClip() {
   compareOriginal(false);
   saveStatus("");
   ed.loadToken++;
+  ed.loading = false;
   ed.name = null;
   ed.key = null;
   ed.info = null;
@@ -229,6 +231,7 @@ function closeClip() {
 
 async function loadEditor(name) {
   const token = ++ed.loadToken;
+  ed.loading = true;
   $("out-name").value = name.replace(/\.[^.]+$/, "");
   $("out-name-ext").textContent = (name.match(/\.[^.]+$/) || [""])[0];
   compareOriginal(false);
@@ -238,6 +241,7 @@ async function loadEditor(name) {
   ed.name = null;
   ed.key = null;
   ed.info = null;
+  ed.crop = null;
   teardownAudio();
   teardownLayers();
   resetTail();
@@ -247,12 +251,14 @@ async function loadEditor(name) {
     data = await api("api/project?name=" + encodeURIComponent(name));
   } catch (err) {
     if (token === ed.loadToken) {
+      ed.loading = false;
       setStatus(err.message, true);
       renderDetails();
     }
     return;
   }
   if (token !== ed.loadToken) return;
+  ed.loading = false;
   ed.name = name;
   ed.key = data.key;
   ed.appliedCaptions = null;
@@ -346,9 +352,17 @@ function renderDetails(fresh = true) {
   if (document.activeElement?.classList.contains("layer-title") || document.body.classList.contains("dragging-slider") || document.body.classList.contains("dragging")) return;
   const clip = selectedClip();
   const ready = !!(clip && ed.info && ed.name === clip.name);
-  $("editor").hidden = !ready;
-  $("splitter").hidden = !ready;
-  $("meter").hidden = !ready || !audio.out;
+  // While the next clip loads, the last one's tracks and meter stay where they
+  // are (nothing in them answers): taken away, the video would fill their room
+  // and shrink back. With none there yet, the video waits a moment for them.
+  const loading = !!clip && !ready && ed.loading;
+  if (!loading) {
+    $("editor").hidden = !ready;
+    $("splitter").hidden = !ready;
+    $("meter").hidden = !ready || !audio.out;
+  }
+  for (const id of ["editor", "splitter", "panel", "master", "captions-sidebar"]) $(id).inert = loading;
+  $("stage").classList.toggle("opening", loading && $("editor").hidden);
   renderMaster();
   $("no-selection").hidden = !!clip;
   $("stage").hidden = !clip;
@@ -1315,6 +1329,7 @@ function togglePlay() {
 }
 
 function updatePlayheads() {
+  if (!ed.info) return; // loading: they're the last clip's
   const t = scrub.head ?? position();
   for (const head of timeline.querySelectorAll(".playhead")) head.style.left = pct(t);
   $("time").textContent = `${formatTime(t)} / ${formatTime(duration())}`;

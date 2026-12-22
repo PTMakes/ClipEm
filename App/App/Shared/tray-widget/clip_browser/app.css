@@ -629,6 +629,9 @@ body.sidebar-hidden #toggle-sidebar .arrow { transform: scaleX(-1); }
   --zoom: 1;
 }
 #stage[hidden] { display: none; }
+/* The first clip opened: not shown at its size without the tracks, unless they take long. */
+#stage.opening { animation: stage-late 0s 0.6s both; }
+@keyframes stage-late { from { visibility: hidden; } to { visibility: visible; } }
 
 #player {
   display: block;
