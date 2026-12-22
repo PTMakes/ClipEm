@@ -521,8 +521,10 @@ function dragPlayhead(e) {
   scrub.head = laneTime(e.clientX);
   seek(scrub.head);
   trackPointer(e, (ev) => scrubSeek(laneTime(ev.clientX)), () => {
+    const last = scrub.target; // still waiting for the seek before it
     scrub.target = null;
     scrub.head = null;
+    if (last !== null) seek(last);
     updatePlayheads();
     if (wasPlaying) togglePlay();
   });
@@ -545,6 +547,7 @@ function scrubSeek(t) {
   if (player.seeking && !outsideClip(t)) {
     scrub.target = t;
   } else {
+    scrub.target = null;
     seek(t);
   }
 }
@@ -1314,6 +1317,12 @@ function seek(t) {
   updatePlayheads();
 }
 
+// Paused (or another clip opened) before play() got going, as a click on the
+// timeline while the last one's still loading does: not a failure.
+function playFailed(err) {
+  if (err.name !== "AbortError") setStatus(`Can't play: ${err.message}`, true);
+}
+
 function togglePlay() {
   if (!ed.info) return;
   if (!isPlaying()) {
@@ -1322,7 +1331,7 @@ function togglePlay() {
     if (caps.replayEnd == null && (position() >= end - 0.05 || position() < ed.trim[0])) seek(ed.trim[0]);
     if (audio.ctx && audio.ctx.state === "suspended") audio.ctx.resume();
     if (tail.at !== null) startTail(tail.at);
-    else player.play().catch((err) => setStatus(`Can't play: ${err.message}`, true));
+    else player.play().catch(playFailed);
   } else {
     pausePlayback();
   }

@@ -298,3 +298,18 @@ def test_error_details_stay_out_of_the_public_draft(monkeypatch, tmp_path):
     assert str(tmp_path) not in text and "a.mp4" not in text
     monkeypatch.setattr(bug_report, "_secrets", lambda: ["private-value"])
     assert bug_report.public_description(f"{tmp_path} private-value") == f"~ {bug_report.REDACTED}"
+
+
+def test_the_window_says_whats_public_before_whats_private(tk_root, monkeypatch):
+    import tkinter as tk
+
+    import bug_report_dialog
+
+    monkeypatch.setattr(tk.Toplevel, "grab_set", lambda self: None)
+    dialog = bug_report_dialog.open_bug_report(tk_root)
+    labels = [w for w in dialog.winfo_children()[0].winfo_children() if isinstance(w, tk.Label)]
+    public, private = (next(w for w in labels if w.cget("text").startswith(start))
+                       for start in ("Public details", "Private upload"))
+    dialog.update()
+    assert private.winfo_y() >= public.winfo_y() + public.winfo_height() + 12
+    dialog.destroy()

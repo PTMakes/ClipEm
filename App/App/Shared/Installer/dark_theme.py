@@ -221,7 +221,10 @@ class RedSlider(tk.Canvas):
         self.bind("<Configure>", lambda _e: self._draw())
         self.bind("<Button-1>", self._press)
         self.bind("<B1-Motion>", self._press)
-        self.bind("<Double-Button-1>", self._reset)
+        if default is not None:
+            # Bound, it takes a double-click's second press from <Button-1>:
+            # without a default, that one's a press (and drag) like any other.
+            self.bind("<Double-Button-1>", self._reset)
         self.bind("<Destroy>", self._forget, add="+")
 
     def _forget(self, event):
@@ -264,7 +267,7 @@ class RedSlider(tk.Canvas):
         return half, max(self._length() - half, half + 1)
 
     def _reset(self, _event):
-        if self._enabled and self._default is not None:
+        if self._enabled:
             self.set(self._default)
             if self._command:
                 self._command(self.get())

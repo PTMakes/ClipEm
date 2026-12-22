@@ -113,22 +113,23 @@ PAD_AXES = ("LX", "LY", "RX", "RY", "LT", "RT")  # sticks -1..1 (up is +), trigg
 CONTROLLER_SELECTION = "controller"
 QUICK_SELECTIONS = {
     "all": ("ALL", list(KEYS)),
-    "wasd": ("WASD+", ["Q", "W", "E", "R", "A", "S", "D", "Space", "Shift", "Ctrl", "Tab"]),
+    "wasd": ("WASD+", ["Q", "W", "E", "R", "A", "S", "D", "Space", "Shift", "Ctrl", "Tab",
+                       "Mouse1", "Mouse2", "Mouse3", "Mouse4", "Mouse5"]),
     "mouse": ("Mouse", list(MOUSE_KEYS)),
     "moba": ("MOBA", ["Q", "W", "E", "R", "D", "F", "1", "2", "3", "4", "B", "Tab", "Mouse1", "Mouse2"]),
     CONTROLLER_SELECTION: ("Controller", []),
 }
 # The preset overlays (input_overlays.PRESETS): every allowed key, the mouse and the
-# controller - the default; WASD+ and the mouse; and the controller alone.
+# controller; WASD+ and the mouse - the default; and the controller alone.
 ALL_KEYS_OVERLAY = "preset:all"
 WASD_MOUSE_OVERLAY = "preset:wasd-mouse"
 CONTROLLER_OVERLAY = "preset:controller"
 PRESET_OVERLAYS = (ALL_KEYS_OVERLAY, WASD_MOUSE_OVERLAY, CONTROLLER_OVERLAY)
 DEFAULT_SETTINGS = {
-    "record": False, "auto_show": True, "keys": QUICK_SELECTIONS["wasd"][1] + ["Mouse1", "Mouse2"],
+    "record": False, "auto_show": True, "keys": list(QUICK_SELECTIONS["wasd"][1]),
     "controller": False,
     # The overlay drawn: an input_overlays.py id - the preset, or the user's own .json.
-    "overlay": ALL_KEYS_OVERLAY, "position": "bottom-left", "scale": 1.0, "opacity": 0.85,
+    "overlay": WASD_MOUSE_OVERLAY, "position": "bottom-left", "scale": 1.0, "opacity": 0.85,
     # Where the overlay's centre is, in fractions of the video (moved by
     # dragging Test It's overlay): None for the corner, `position`.
     "x": None, "y": None,
@@ -171,6 +172,8 @@ def normalize_settings(saved):
     # are All Selected Keys now.
     if overlay and (overlay.startswith("user:") or overlay in PRESET_OVERLAYS):
         settings["overlay"] = overlay
+    elif "overlay" in saved or "layout" in saved:
+        settings["overlay"] = ALL_KEYS_OVERLAY
     if saved.get("position") in POSITIONS:
         settings["position"] = saved["position"]
     spot = [saved.get("x"), saved.get("y")]

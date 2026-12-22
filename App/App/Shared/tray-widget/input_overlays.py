@@ -6,10 +6,11 @@ clip_browser/inputs.js in the editor.
 Where they are:
 
 - The presets (PRESETS), made here, not files:
-  "preset:all" - All Selected Keys, the default (all_keys_overlay): the
-  allowed keys where they are on a keyboard, and to their right the mouse
+  "preset:all" - All Selected Keys (all_keys_overlay), also shown for an
+  overlay that's gone or broken: the allowed keys where they are on a
+  keyboard, and to their right the mouse
   (if a mouse button is allowed) and the controller (if controllers are
-  recorded); "preset:wasd-mouse" - WASD+ and Mouse (wasd_mouse_overlay):
+  recorded); "preset:wasd-mouse" - WASD+ and Mouse, Settings' default (wasd_mouse_overlay):
   Tab, Shift, Ctrl, W A S D and Space, the mouse beside them; and
   "preset:controller" - Controller Only (controller_overlay).
 - The user's own: App/Shared/input-overlays/<name>.json - ids "user:<name>"

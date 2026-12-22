@@ -1105,7 +1105,12 @@ def save_recording_encoder(encoder, device=None):
     if not os.path.exists(BASIC_INI):
         print(f"Config file not found: {BASIC_INI}", file=sys.stderr)
         return
-    write_json_atomic(RECORD_ENCODER_JSON, encoders.encoder_settings(encoder, load_recording_bitrate(), device))
+    saved = load_json(RECORD_ENCODER_JSON)
+    keyframes = saved.get("keyint_sec") if isinstance(saved, dict) else None  # maybe the user's own, from OBS
+    if not isinstance(keyframes, int):
+        keyframes = encoders.KEYFRAME_SECONDS
+    write_json_atomic(RECORD_ENCODER_JSON, encoders.encoder_settings(encoder, load_recording_bitrate(), device,
+                                                                     keyframes))
     update_ini_section(BASIC_INI, "AdvOut", {"RecEncoder": encoders.OBS_IDS[encoder]})
     print(f"Recording encoder set to {encoders.LABELS[encoder]}" + (f" ({device})." if device else "."))
 

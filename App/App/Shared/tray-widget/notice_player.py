@@ -2,8 +2,8 @@
 with a play button over it - it plays, muted and on a loop, only once that or
 the bar's play button is clicked - with a speaker button (sound on/off; a
 volume slider over it while the mouse is on it), a scrub bar - both the
-editor's slider (dark_theme.RedSlider): a click on it jumps there - and a
-fullscreen button: the clip fills the screen, decoded at that size, with a
+editor's slider (dark_theme.RedSlider): a click on it jumps there, a drag
+shows the frames it passes - and a fullscreen button: the clip fills the screen, decoded at that size, with a
 play button, the scrub bar, the time and the speaker (and its volume) under it (Esc, F or a double-click
 leaves it; Space plays/pauses; ← → jump 5 s).
 
@@ -275,6 +275,8 @@ class Preview:
         self.dragging = False
         self.was_playing = False
         self.poster = False  # playing only to show one frame, then pausing
+        self._timer = None  # after() id: the next _next()
+        self._showing_pause = False  # what the play buttons show: pause, or play
         self.photo = None
         self.closed = False
         self.can_play = None
@@ -298,8 +300,7 @@ class Preview:
         self.picture.bind("<Button-1>", lambda _e: self.toggle_play(by_user=True))
         controls = self.controls = tk.Frame(self.frame, bg=theme.PANEL)
         controls.pack(fill="x", pady=(px(4), 0))
-        self.play_button = tk.Button(controls, text="▶", width=3, font=("", 13),
-                                     command=lambda: self.toggle_play(by_user=True))
+        self.play_button = self._make_play_button(controls)
         self.play_button.pack(side="left")
         # A speaker (crossed out while muted) - drawn, as emoji fonts vary.
         # Fullscreen: four corners, drawn like the speaker.
@@ -317,13 +318,39 @@ class Preview:
         self.time_label.pack(side="right", padx=(px(4), px(4)))
         self.scrub_var = tk.DoubleVar(value=0.0)
         # The editor's slider: a press jumps it there, a drag moves it - this
-        # pauses for the drag and plays on (or shows that frame) once let go.
+        # pauses for the drag, showing the frame it's at, and plays on once let go.
         self.scrub = theme.RedSlider(controls, from_=0, to=1, variable=self.scrub_var, background=theme.PANEL,
                                      command=lambda _value: self._dragged())
         self.scrub.pack(side="left", fill="x", expand=True, padx=(px(6), 0))
         self.scrub.bind("<Button-1>", lambda _e: self._drag(True), add="+")
         self.scrub.bind("<ButtonRelease-1>", lambda _e: self._drag(False), add="+")
         self._set_controls("disabled")
+
+    def _make_play_button(self, parent):
+        """Play or pause, drawn: the two characters aren't one size in every font."""
+        button = self.tk.Canvas(parent, width=self.px(34), height=self.px(26), bg=self.theme.PANEL,
+                                highlightthickness=0, cursor="hand2")
+        button.bind("<Button-1>", lambda _e: self._play_clicked(button))
+        self._draw_play_icon(button)
+        return button
+
+    def _play_clicked(self, button):
+        if str(button.cget("state")) != "disabled":
+            self.toggle_play(by_user=True)
+
+    def _draw_play_icon(self, button):
+        """Both fill the same square in the middle of the button."""
+        button.delete("all")
+        color = self.theme.TEXT if str(button.cget("state")) != "disabled" else self.theme.MUTED
+        w, h = int(button.cget("width")), int(button.cget("height"))
+        side = self.px(12)
+        left, top = (w - side) / 2, (h - side) / 2
+        if self._showing_pause:
+            bar = side / 3
+            for x in (left, left + side - bar):
+                button.create_rectangle(x, top, x + bar, top + side, fill=color, width=0, tags="pause")
+        else:
+            button.create_polygon(left, top, left + side, top + side / 2, left, top + side, fill=color, tags="play")
 
     def _volume_slider(self, parent, button):
         """The volume slider for a speaker button: over the picture, above
@@ -360,6 +387,9 @@ class Preview:
         for widget in (self.play_button, self.scrub, self.fs_play, self.fs_scrub):
             if widget is not None:
                 widget.config(state=state)
+        for button in (self.play_button, self.fs_play):
+            if button is not None:
+                self._draw_play_icon(button)
         for button, _box, _scale in self._speakers():
             button.config(state=state)
         self.fullscreen_button.config(state=state)
@@ -387,10 +417,11 @@ class Preview:
             if label is not None:
                 label.config(text=_clock(seconds))
 
-    def _set_play_text(self, text):
+    def _show_pause(self, pause):
+        self._showing_pause = pause
         for button in (self.play_button, self.fs_play):
             if button is not None:
-                button.config(text=text)
+                self._draw_play_icon(button)
 
     def _set_picture_text(self, text):
         for picture in (self.picture, self.fs_picture):
@@ -425,8 +456,7 @@ class Preview:
         self.fs_picture.pack(fill="both", expand=True)
         self.fs_picture.bind("<Button-1>", lambda _e: self.toggle_play(by_user=True))
         self.fs_picture.bind("<Double-Button-1>", lambda _e: self._fs_double_click())
-        self.fs_play = tk.Button(bar, text=self.play_button.cget("text"), width=3, font=("", 13),
-                                 command=lambda: self.toggle_play(by_user=True))
+        self.fs_play = self._make_play_button(bar)
         self.fs_play.pack(side="left", padx=px(8), pady=px(6))
         leave = tk.Canvas(bar, width=px(28), height=px(26), bg=theme.PANEL, highlightthickness=0, cursor="hand2")
         leave.pack(side="right", padx=(0, px(8)))
@@ -669,7 +699,7 @@ class Preview:
     def show_at(self, at):
         """The frame at `at`, paused there: decoded like playing, then paused
         on the first frame."""
-        self.play(at)
+        self.play(at, sound=False)
         self.poster = self.playing
         self._paused_look()
 
@@ -678,11 +708,14 @@ class Preview:
             return min(self.duration, self.position + (time.monotonic() - self.started_at))
         return self.position
 
-    def play(self, at):
+    def _playable(self, at):
+        return max(0.0, min(at, max(0.0, self.duration - 0.05)))
+
+    def play(self, at, sound=True):
         self.stop_streams()
         if not self.path or self.closed:
             return
-        self.position = max(0.0, min(at, max(0.0, self.duration - 0.05)))
+        self.position = self._playable(at)
         try:
             self.frames = self.make_frames(self.ffmpeg, self.path, self.position, *self.size, popen=self.popen)
         except OSError:
@@ -692,11 +725,11 @@ class Preview:
         self.started_at = None  # set by the first frame
         self.shown = 0
         self.poster = False
-        self._set_play_text("❚❚")
+        self._show_pause(True)
         self._set_picture_text("")
-        if not self.muted:
+        if sound and not self.muted:
             self._start_sound()
-        self.picture.after(5, self._next)
+        self._timer = self.picture.after(5, self._next)
 
     def pause(self):
         self.position = self.now()
@@ -706,8 +739,8 @@ class Preview:
         self._paused_look()
 
     def _paused_look(self):
-        self._set_play_text("▶")
-        self._set_picture_text("▶")
+        self._show_pause(False)
+        self._set_picture_text("" if self.dragging else "▶")  # not over the frames a drag shows
 
     def toggle_play(self, by_user=False):
         if by_user:
@@ -746,6 +779,16 @@ class Preview:
     def _dragged(self):
         """The scrub bar moved under the mouse (it sets scrub_var itself)."""
         self._set_time(self.scrub_var.get())
+        self._show_dragged()
+
+    def _show_dragged(self):
+        """While dragging, the frame the thumb's at. One at a time: a drag's
+        next spot waits for the last one's frame, else none would ever show."""
+        if not self.dragging or self.poster:
+            return
+        at = self.scrub_var.get()
+        if abs(self._playable(at) - self.position) >= 1 / FPS:
+            self.show_at(at)
 
     def _drag(self, down):
         if not self.scrub.enabled or not self.can_play:
@@ -755,6 +798,7 @@ class Preview:
             self.dragging = True
             self.was_playing = self.playing and not self.poster
             self.pause()
+            self._show_dragged()
         elif self.dragging:
             self.dragging = False
             target = self.scrub_var.get()
@@ -764,6 +808,7 @@ class Preview:
                 self.show_at(target)  # a frame of where it was let go
 
     def _next(self):
+        self._timer = None
         if not self.playing or self.closed or self.frames is None:
             return
         due = (self.shown + 1) if self.started_at is None else int((time.monotonic() - self.started_at) * FPS) + 1
@@ -789,15 +834,18 @@ class Preview:
         if frame:
             self.show_frame(frame)
             if self.poster:  # only that frame was wanted
-                self.scrub_var.set(round(self.position, 2))
-                self._set_time(self.position)
                 self.stop_streams()
                 self.playing = self.poster = False
+                if self.dragging:
+                    self._show_dragged()  # it may have moved on meanwhile
+                else:
+                    self.scrub_var.set(round(self.position, 2))
+                    self._set_time(self.position)
                 return
         if not self.dragging:
             self.scrub_var.set(round(self.now(), 2))
-        self._set_time(self.now())
-        self.picture.after(max(1, int(1000 / FPS / 2)), self._next)
+            self._set_time(self.now())
+        self._timer = self.picture.after(max(1, int(1000 / FPS / 2)), self._next)
 
     def show_frame(self, data):
         from PIL import Image
@@ -814,6 +862,9 @@ class Preview:
         target.config(image=self.photo)
 
     def stop_streams(self):
+        if self._timer is not None:  # else it would go on beside the next play()'s own
+            self.picture.after_cancel(self._timer)
+            self._timer = None
         if self.frames:
             self.frames.stop()
             self.frames = None

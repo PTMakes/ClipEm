@@ -423,7 +423,7 @@ def test_inputs_payload_maps_the_presses_onto_the_edited_file(tmp_path, monkeypa
                     ' "pad": {"buttons": {}, "axes": {}}}')
     monkeypatch.setattr(input_capture, "load_settings", lambda: _settings(keys=["W", "A"]))
     monkeypatch.setattr(input_overlays, "USER_DIR", str(tmp_path / "mine"))
-    payload = clip_browser.inputs_payload(str(path), _info(12.0), _settings())
+    payload = clip_browser.inputs_payload(str(path), _info(12.0), _settings(overlay="preset:all"))
     assert payload["offset"] == 12.25 and payload["keys"] == {"W": [[-3.0, -1.0]]}
     overlay = payload["overlay"]
     assert overlay["id"] == "preset:all" and overlay["images"] == {}
@@ -438,7 +438,7 @@ def test_inputs_payload_maps_the_presses_onto_the_edited_file(tmp_path, monkeypa
     input_overlays.save_user_overlay("user:Bars", _overlay(*RACING), str(tmp_path / "mine"))
     chosen = clip_browser.inputs_payload(str(path), _info(12.0), _settings(),
                                          project={"inputs_overlay": {"shown": True, "overlay": "user:Bars"}})
-    assert chosen["overlay"]["id"] == "user:Bars" and chosen["settings"]["overlay"] == "preset:all"
+    assert chosen["overlay"]["id"] == "user:Bars" and chosen["settings"]["overlay"] == "preset:wasd-mouse"
     assert clip_browser.inputs_payload(None, _info(), _settings()) is None
 
 

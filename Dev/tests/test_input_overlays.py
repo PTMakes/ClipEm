@@ -40,7 +40,7 @@ def test_the_presets_are_listed_first_and_arent_files(tmp_path):
                       {"id": "preset:wasd-mouse", "name": "WASD+ and Mouse", "preset": True},
                       {"id": "preset:controller", "name": "Controller Only", "preset": True}]
     assert all(input_overlays.path_of(e["id"]) is None for e in listed)
-    assert input_capture.DEFAULT_SETTINGS["overlay"] == "preset:all"  # All Selected Keys stays the default
+    assert input_capture.DEFAULT_SETTINGS["overlay"] == "preset:wasd-mouse"
 
 
 def test_wasd_and_mouse_is_the_keys_packed_beside_a_small_mouse():
@@ -58,7 +58,7 @@ def test_wasd_and_mouse_is_the_keys_packed_beside_a_small_mouse():
     assert boxes["Space"]["y"] == boxes["Ctrl"]["y"] and boxes["Space"]["x"] > boxes["Ctrl"]["x"]
     row = [boxes[k] for k in ("Tab", "Q", "W", "E", "R")]
     assert len({e["y"] for e in row}) == 1 and [e["x"] for e in row] == sorted(e["x"] for e in row)
-    placed = [boxes[k] for k in WASD]
+    placed = [boxes[k] for k in WASD if k not in input_capture.MOUSE_KEYS]
     assert all(_apart(a, b) for i, a in enumerate(placed) for b in placed[i + 1:])
     keys_right = boxes["R"]["x"] + boxes["R"]["w"]
     mouse = [e for e in overlay["elements"] if e["id"].startswith(("Mouse", "Wheel"))]
@@ -74,7 +74,7 @@ def test_controller_only_is_just_the_controller():
 
 
 def test_the_preset_is_the_allowed_keys_on_a_keyboard_then_the_mouse():
-    keys = WASD + ["Mouse1", "Mouse2"]
+    keys = [k for k in WASD if k not in input_capture.MOUSE_KEYS] + ["Mouse1", "Mouse2"]
     overlay = input_overlays.load_overlay("preset:all", settings={"keys": keys, "controller": False})
     boxes = _ids(overlay)
     assert input_overlays.overlay_keys(overlay) == keys  # every allowed key, nothing else

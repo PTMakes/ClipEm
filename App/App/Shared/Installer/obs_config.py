@@ -17,6 +17,7 @@ import string
 import sys
 
 import clipem_common
+import encoders
 from clipem_common import ROOT_DIR, SHARED_DIR, load_json, write_json_atomic, write_text_atomic
 
 sys.path.insert(0, os.path.join(SHARED_DIR, "Scripts"))
@@ -153,6 +154,17 @@ def migrate_audio_bitrate():
     if not old:
         return False
     update_ini_section(BASIC_INI, "AdvOut", dict.fromkeys(old, DEFAULT_AUDIO_TRACK_KBPS))
+    return True
+
+
+def migrate_keyframe_interval():
+    """Gives recordings a keyframe every encoders.KEYFRAME_SECONDS where none
+    was chosen. One set in OBS itself - 0, its "auto", too - is left alone.
+    Returns True if it changed anything. Only safe while OBS isn't running."""
+    settings = load_json(RECORD_ENCODER_JSON)
+    if not isinstance(settings, dict) or not settings or "keyint_sec" in settings:
+        return False
+    write_json_atomic(RECORD_ENCODER_JSON, {**settings, "keyint_sec": encoders.KEYFRAME_SECONDS})
     return True
 
 

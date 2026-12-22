@@ -1001,6 +1001,11 @@ def main():
         except Exception as exc:
             log.warning(f"Could not update the audio bitrate: {exc}")
         try:
+            if obs_config.migrate_keyframe_interval():
+                log.info("Recordings now get a keyframe every 2 seconds, so clips are quicker to click around in.")
+        except Exception as exc:
+            log.warning(f"Could not set the keyframe interval: {exc}")
+        try:
             # Installs from before the cap followed the length and bitrate
             # had 512 MB, which cut long clips short.
             log.info(f"Replay buffer memory: up to {obs_config.fit_replay_buffer_size()} MB.")

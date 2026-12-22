@@ -54,9 +54,34 @@ def test_encoder_is_saved_with_its_own_settings(profile):
     setup.save_recording_bitrate(24000)
     setup.save_recording_encoder(encoders.VAAPI, "/dev/dri/renderD129")
     assert obs_config.read_ini_section("AdvOut")["RecEncoder"] == "ffmpeg_vaapi_tex"
-    assert json.loads(profile.read_text()) == {"bitrate": 24000, "rate_control": "CBR",
+    assert json.loads(profile.read_text()) == {"bitrate": 24000, "rate_control": "CBR", "keyint_sec": 2,
                                                "vaapi_device": "/dev/dri/renderD129"}
     assert setup.load_recording_encoder() == (encoders.VAAPI, "/dev/dri/renderD129")
+
+
+def test_recordings_without_a_keyframe_interval_get_one(profile):
+    assert obs_config.migrate_keyframe_interval() is False  # no settings yet
+    profile.write_text('{"bitrate": 24000, "rate_control": "CBR"}')
+    assert obs_config.migrate_keyframe_interval() is True
+    assert json.loads(profile.read_text()) == {"bitrate": 24000, "rate_control": "CBR", "keyint_sec": 2}
+    assert obs_config.migrate_keyframe_interval() is False
+
+
+@pytest.mark.parametrize("chosen", [0, 5])  # 0: OBS's "auto"
+def test_a_keyframe_interval_set_in_obs_is_kept(profile, chosen):
+    profile.write_text(json.dumps({"bitrate": 24000, "keyint_sec": chosen}))
+    assert obs_config.migrate_keyframe_interval() is False
+    setup.save_recording_bitrate(30000)
+    setup.save_recording_encoder(encoders.NVENC)
+    assert json.loads(profile.read_text())["keyint_sec"] == chosen
+
+
+def test_new_installs_ship_with_the_keyframe_interval():
+    import os
+
+    from conftest import APP_SHARED_DIR
+    with open(os.path.join(APP_SHARED_DIR, "OBS-Config", "basic", "profiles", "DefaultPTM", "recordEncoder.json")) as f:
+        assert json.load(f)["keyint_sec"] == encoders.KEYFRAME_SECONDS
 
 
 def test_a_hardware_encoder_thats_gone_falls_back(profile, monkeypatch):

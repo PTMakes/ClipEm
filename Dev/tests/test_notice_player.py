@@ -150,11 +150,16 @@ def _run(root, seconds):
         time.sleep(0.005)
 
 
+def _icon(button):
+    """Which of the two a play button shows."""
+    return next(tag for tag in ("play", "pause") if button.find_withtag(tag))
+
+
 def test_it_waits_on_the_first_frame_with_a_play_button(preview):
     preview.load("/c.mkv", {"width": 1920, "height": 1080, "duration": 4.0})
     _run(preview.root, 0.2)
     assert not preview.playing and preview.frames is None  # one frame shown, the file let go of
-    assert preview.picture.cget("text") == "▶" and preview.play_button.cget("text") == "▶"
+    assert preview.picture.cget("text") == "▶" and _icon(preview.play_button) == "play"
     assert not preview.used  # just showing it isn't using it
 
 
@@ -362,6 +367,100 @@ def test_seeking_while_playing_carries_on_playing(preview):
     assert preview.playing and not preview.poster
 
 
+def _shown(preview, duration=10.0):
+    preview.load("/c.mkv", {"width": 16, "height": 9, "duration": duration})
+    preview.pack(fill="x")
+    preview.root.deiconify()
+    preview.root.geometry("400x200")
+    _run(preview.root, 0.1)
+
+
+def test_play_and_pause_are_the_same_size(preview):
+    _shown(preview)
+    button = preview.play_button
+    size, play = (button.winfo_width(), button.winfo_height()), button.coords("play")
+    preview.toggle_play(by_user=True)
+    preview.root.update()
+    bars = [button.coords(item) for item in button.find_withtag("pause")]
+    assert (button.winfo_width(), button.winfo_height()) == size and len(bars) == 2
+    assert (min(play[::2]), min(play[1::2]), max(play[::2]), max(play[1::2])) == pytest.approx(
+        (bars[0][0], bars[0][1], bars[1][2], bars[1][3]))
+    button.event_generate("<Button-1>", x=5, y=5)
+    assert not preview.playing and _icon(button) == "play"
+
+
+@pytest.mark.parametrize("playing", [False, True])
+def test_dragging_the_scrub_bar_shows_the_frames_it_passes(preview, playing):
+    _shown(preview)
+    if playing:
+        preview.toggle_play(by_user=True)
+        _run(preview.root, 0.03)
+    scrub, shown = preview.scrub, []
+    preview.show_frame = lambda data: shown.append(preview.position)
+    width = scrub.winfo_width()
+    scrub.event_generate("<ButtonPress-1>", x=int(width * 0.2), y=5)
+    for part in (0.4, 0.6, 0.8):
+        scrub.event_generate("<B1-Motion>", x=int(width * part), y=5)
+        _run(preview.root, 0.05)
+        thumb = preview.scrub_var.get()
+        assert thumb == pytest.approx(part * 10, abs=0.8)  # it stays under the mouse
+        assert shown[-1] == pytest.approx(thumb, abs=0.05)
+        assert preview.picture.cget("text") == ""  # nothing over the frame
+    scrub.event_generate("<ButtonRelease-1>", x=int(width * 0.8), y=5)
+    assert (preview.playing and not preview.poster) is playing
+    assert _FakeFrames.made[-1].args[1] == pytest.approx(preview.scrub_var.get(), abs=0.05)
+
+
+def test_a_drag_decodes_one_frame_at_a_time_then_the_latest(preview, monkeypatch):
+    _shown(preview)
+    monkeypatch.setattr(_FakeFrames, "get", lambda self: False)  # still decoding
+    preview._drag(True)
+    made = len(_FakeFrames.made)
+    for at in (2.0, 3.0, 4.0, 10.0):
+        preview.scrub_var.set(at)
+        preview._dragged()
+    _run(preview.root, 0.05)
+    assert len(_FakeFrames.made) == made + 1 and not _FakeFrames.made[-1].stopped
+    assert preview.time_label.cget("text") == "0:10"  # the thumb's place, not the frame's
+    monkeypatch.setattr(_FakeFrames, "get", lambda self: bytes(self.args[2] * self.args[3] * 3))
+    _run(preview.root, 0.1)
+    assert [f.args[1] for f in _FakeFrames.made[made:]] == [2.0, pytest.approx(9.95)]  # and at the end, no more
+
+
+def test_the_frames_a_drag_shows_are_silent(preview):
+    _shown(preview)
+    preview.toggle_play(by_user=True)
+    preview.toggle_sound()
+    preview._drag(True)
+    made = len(_FakeSound.made)
+    for at in (2.0, 5.0, 8.0):
+        preview.scrub_var.set(at)
+        preview._dragged()
+        _run(preview.root, 0.03)
+    assert len(_FakeSound.made) == made and _FakeSound.made[-1].stopped
+    preview._drag(False)
+    assert len(_FakeSound.made) == made + 1 and _FakeSound.made[-1].start == 8.0  # playing on: with sound
+
+
+def test_a_quick_second_click_on_the_scrub_bar_counts_too(preview):
+    # Bound for "back to the default", a double-click took the second press.
+    assert not preview.scrub.bind("<Double-Button-1>")
+    _shown(preview)
+    width = preview.scrub.winfo_width()
+    for part in (0.3, 0.301):
+        preview.scrub.event_generate("<ButtonPress-1>", x=int(width * part), y=5)
+        assert preview.dragging
+        preview.scrub.event_generate("<ButtonRelease-1>", x=int(width * part), y=5)
+
+
+def test_seeking_leaves_one_frame_timer_running(preview):
+    _shown(preview)
+    preview.toggle_play(by_user=True)
+    for at in (1.0, 2.0, 3.0, 4.0):
+        preview.play(at)
+    assert len(preview.root.tk.call("after", "info")) <= 2  # the next frame's (and Tk's own idle work)
+
+
 def test_the_speaker_is_crossed_out_while_muted_and_the_slider_sets_the_volume(preview):
     preview.load("/c.mkv", {"width": 16, "height": 9, "duration": 10.0})
     icon = preview.sound_button
@@ -466,7 +565,7 @@ def test_fullscreen_decodes_at_the_screens_size_and_leaving_goes_back(preview):
     preview._fit_fullscreen()
     assert preview.size == (1280, 720) and _FakeFrames.made[-1].args[2:] == (1280, 720)
     assert preview.playing  # it plays on, at the new size
-    assert preview.fs_play.cget("text") == "❚❚"
+    assert _icon(preview.fs_play) == "pause"
     preview.leave_fullscreen()
     assert preview.fullscreen is None and preview.size == small
     assert _FakeFrames.made[-1].args[2:] == small

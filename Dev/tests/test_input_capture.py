@@ -248,12 +248,14 @@ def test_quick_selections():
     assert input_capture.QUICK_SELECTIONS["all"][1] == list(input_capture.KEYS)
     assert len(input_capture.KEYS) <= input_capture.MAX_KEYS  # ALL fits the allow list
     assert {"Tab", "Q", "E", "R"} <= set(input_capture.QUICK_SELECTIONS["wasd"][1])
-    assert not set(input_capture.QUICK_SELECTIONS["wasd"][1]) & set(input_capture.MOUSE_KEYS)  # Mouse has them
+    # All five mouse buttons, but not the wheel.
+    assert set(input_capture.QUICK_SELECTIONS["wasd"][1]) & set(input_capture.MOUSE_KEYS) == {
+        "Mouse1", "Mouse2", "Mouse3", "Mouse4", "Mouse5"}
     assert input_capture.QUICK_SELECTIONS["mouse"][1] == list(input_capture.MOUSE_KEYS)
     assert {"WheelUp", "WheelDown"} <= set(input_capture.QUICK_SELECTIONS["mouse"][1])
     assert input_capture.QUICK_SELECTIONS[input_capture.CONTROLLER_SELECTION][1] == []  # controllers, no keys
-    assert input_capture.normalize_settings(None)["keys"] == input_capture.QUICK_SELECTIONS["wasd"][1] + [
-        "Mouse1", "Mouse2"]
+    assert input_capture.normalize_settings(None)["keys"] == input_capture.QUICK_SELECTIONS["wasd"][1]
+    assert input_capture.normalize_settings({"record": True})["overlay"] == "preset:wasd-mouse"  # none chosen yet
     for _label, keys in input_capture.QUICK_SELECTIONS.values():
         assert input_capture.clean_keys(keys) == keys
 

@@ -107,6 +107,50 @@ def test_the_editor_plays_past_a_post_clip_press(tmp_path, page):
     assert reached == pytest.approx(7, abs=0.1)
 
 
+@pytest.fixture
+def long_clip(tmp_path, page):
+    """A 20 s clip with one keyframe - so seeks take a while - open and playing: (tools, x of a second, y)."""
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=60:d=20",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-g", "1200", "-pix_fmt", "yuv420p",
+                    str(tmp_path / "Replay-l.mp4")], check=True)
+    tools = page(tmp_path)
+    tools.call("Emulation.setDeviceMetricsOverride", width=1600, height=900, deviceScaleFactor=1, mobile=False)
+    tools.js("select('Replay-l.mp4')")
+    assert tools.wait_for("ed.info && player.readyState >= 3")
+    tools.js("togglePlay()", gesture=True)
+    assert tools.wait_for("player.currentTime > 0.1")
+    left, width, y = tools.js("(() => { const r = document.querySelector('.scrub-lane').getBoundingClientRect();"
+                              " return [r.left, r.width, r.top + r.height / 2]; })()")
+    return tools, lambda seconds: left + width * seconds / 20, y
+
+
+def _mouse(tools, kind, x, y):
+    tools.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left",
+               buttons=0 if kind == "mouseReleased" else 1, clickCount=1)
+
+
+def test_clicking_on_while_a_seek_loads_is_no_error_and_plays_on(long_clip):
+    # Each click pauses and plays again: the play() still waiting for the
+    # last seek was reported as "Can't play: ... interrupted by ... pause()".
+    tools, x, y = long_clip
+    for seconds in (15, 4, 17, 8, 12):
+        _mouse(tools, "mousePressed", x(seconds), y)
+        _mouse(tools, "mouseReleased", x(seconds), y)
+    assert tools.wait_for("!player.seeking && !player.paused && player.currentTime > 12.1")
+    assert tools.js("$('status').textContent") == ""
+
+
+def test_the_playhead_stays_where_a_drag_let_go(long_clip):
+    # The last spot was dropped if the seek before it hadn't finished.
+    tools, x, y = long_clip
+    _mouse(tools, "mousePressed", x(3), y)
+    for step in range(25):
+        _mouse(tools, "mouseMoved", x(3 + step * 0.5), y)
+    _mouse(tools, "mouseReleased", x(15), y)
+    assert tools.js("position()") == pytest.approx(15, abs=0.3)
+    assert tools.wait_for("!player.seeking && !player.paused && player.currentTime > 15.1")
+
+
 def test_a_plain_clip_plays_itself(tmp_path, page):
     subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:r=30:d=3",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", str(tmp_path / "Replay-y.mp4")], check=True)

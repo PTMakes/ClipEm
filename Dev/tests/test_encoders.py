@@ -98,7 +98,8 @@ def test_windows_gpu_names_survive_powershell_failing(monkeypatch):
 
 
 def test_encoder_settings():
-    assert encoders.encoder_settings(encoders.X264, "6000") == {"bitrate": 6000, "rate_control": "CBR"}
+    assert encoders.encoder_settings(encoders.X264, "6000") == {
+        "bitrate": 6000, "rate_control": "CBR", "keyint_sec": 2}
     assert encoders.encoder_settings(encoders.VIDEOTOOLBOX, 6000)["rate_control"] == "ABR"
     assert encoders.encoder_settings(encoders.VAAPI, 6000, "/dev/dri/renderD128")["vaapi_device"] == "/dev/dri/renderD128"
     assert "vaapi_device" not in encoders.encoder_settings(encoders.NVENC, 6000, "/dev/dri/renderD128")

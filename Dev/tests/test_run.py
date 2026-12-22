@@ -987,6 +987,7 @@ class Launch:
         monkeypatch.setattr(config, "migrate_discord_target_size", lambda: step("migrate_discord"))
         monkeypatch.setattr(config, "migrate_split_tracks_layout", lambda: step("migrate_tracks"))
         monkeypatch.setattr(config, "migrate_audio_bitrate", lambda: step("migrate_audio"))
+        monkeypatch.setattr(config, "migrate_keyframe_interval", lambda: step("migrate_keyframes"))
         monkeypatch.setattr(config, "fit_replay_buffer_size", lambda: step("fit_buffer") or 512)
         monkeypatch.setattr(config, "load_split_tracks", lambda: False)
         monkeypatch.setattr(run.autostart, "ensure_start_menu_entry", lambda: step("start_menu"))
@@ -1008,8 +1009,8 @@ def test_settings_and_migrations_all_happen_before_obs_starts(monkeypatch, tmp_p
     launch = Launch(monkeypatch, tmp_path, pending={"video": 1})
     run.main()
     started = launch.steps.index(("linux", dict(run.DEFAULT_RUN_CONFIG)))
-    for step in ("password", "apply_pending", "migrate_discord", "migrate_tracks", "migrate_audio", "fit_buffer",
-                 "encoder", "start_menu"):
+    for step in ("password", "apply_pending", "migrate_discord", "migrate_tracks", "migrate_audio",
+                 "migrate_keyframes", "fit_buffer", "encoder", "start_menu"):
         assert launch.steps.index(step) < started
 
 
@@ -1030,7 +1031,8 @@ def test_nothing_changes_obss_config_while_it_runs(monkeypatch, tmp_path):
     """It'd overwrite the scene collection on exit."""
     launch = Launch(monkeypatch, tmp_path, obs_running=True, pending={"video": 1})
     run.main()
-    for step in ("apply_pending", "migrate_discord", "migrate_tracks", "migrate_audio", "fit_buffer", "encoder"):
+    for step in ("apply_pending", "migrate_discord", "migrate_tracks", "migrate_audio", "migrate_keyframes",
+                 "fit_buffer", "encoder"):
         assert step not in launch.steps
 
 
@@ -1046,6 +1048,7 @@ def test_no_queued_settings_means_nothing_to_apply(monkeypatch, tmp_path):
     ("obs_config", "migrate_discord_target_size"),
     ("obs_config", "migrate_split_tracks_layout"),
     ("obs_config", "migrate_audio_bitrate"),
+    ("obs_config", "migrate_keyframe_interval"),
     ("obs_config", "fit_replay_buffer_size"),
     ("obs_config", "load_split_tracks"),
     ("autostart", "ensure_start_menu_entry"),

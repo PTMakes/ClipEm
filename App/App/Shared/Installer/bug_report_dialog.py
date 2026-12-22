@@ -101,14 +101,15 @@ def open_bug_report(parent, error=None, log=None, wait=False):
     if error:
         description_text.insert("1.0", starting_description(error))
         description_text.mark_set("insert", "end-1c")
+    fields = bug_report.public_fields()
+    tk.Label(body, justify="left", wraplength=px(380),
+             text=f"Public details — ClipEm {fields['version']} · {fields['platform']} · report ID",
+             ).pack(anchor="w", pady=(px(6), 0))
     tk.Label(
         body, fg=dark_theme.MUTED, justify="left", wraplength=px(380),
         text="Private upload — ClipEm and OBS logs, settings and folder paths"
              + (", and the original error." if error else "."),
-    ).pack(anchor="w", pady=(px(6), 0))
-    fields = bug_report.public_fields()
-    tk.Label(body, justify="left", wraplength=px(380),
-             text=f"Public details — ClipEm {fields['version']} · {fields['platform']} · report ID").pack(anchor="w")
+    ).pack(anchor="w", pady=(px(12), 0))
     preview = {"active": False}
 
     def edit_again():

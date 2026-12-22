@@ -31,6 +31,10 @@ import subprocess
 
 X264, NVENC, AMF, QSV, VAAPI, VIDEOTOOLBOX = "x264", "nvenc", "amf", "qsv", "vaapi", "videotoolbox"
 DEFAULT_ENCODER = X264
+# Seconds between keyframes. Showing a spot in a clip decodes from the keyframe
+# before it: left to the encoder that's 250 frames, over 4 s at 60 fps, and
+# clicking around in the clip editor lags.
+KEYFRAME_SECONDS = 2
 
 # OBS 32's encoder ids (RecEncoder), and what Settings and Setup call them.
 OBS_IDS = {
@@ -59,10 +63,11 @@ VA_PROFILES_H264 = (7, 6, 13)  # High, Main, ConstrainedBaseline
 VA_ENTRYPOINTS_ENCODE = (6, 8)  # EncSlice, EncSliceLP
 
 
-def encoder_settings(encoder, bitrate, device=None):
+def encoder_settings(encoder, bitrate, device=None, keyframe_seconds=KEYFRAME_SECONDS):
     """recordEncoder.json for `encoder` at `bitrate` kbps (constant bitrate,
     so clip sizes are predictable - VideoToolbox's closest is ABR)."""
-    settings = {"bitrate": int(bitrate), "rate_control": "ABR" if encoder == VIDEOTOOLBOX else "CBR"}
+    settings = {"bitrate": int(bitrate), "rate_control": "ABR" if encoder == VIDEOTOOLBOX else "CBR",
+                "keyint_sec": keyframe_seconds}
     if encoder == VAAPI and device:
         settings["vaapi_device"] = device
     return settings

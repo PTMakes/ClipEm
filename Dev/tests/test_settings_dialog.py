@@ -615,6 +615,34 @@ def test_the_input_overlay_tab_saves_the_overlay_and_its_files(fake_obs_config, 
     assert next(e for e in overlay["elements"] if e["id"] == "W")["label"] == "GO"
 
 
+def test_turning_recording_on_saves_the_default_overlay_without_asking(fake_obs_config, monkeypatch, tmp_path):
+    """WASD+ and Mouse draws a wheel the default keys don't allow: no reason to ask on the first Save."""
+    import tkinter as tk
+
+    import input_capture
+    import input_overlays
+
+    monkeypatch.setattr(input_overlays, "USER_DIR", str(tmp_path / "input-overlays"))
+    monkeypatch.setattr(settings_dialog.sys, "platform", "win32")  # no Linux key helper to set up
+    asked = []
+    monkeypatch.setattr(settings_dialog.popups, "askyesno", lambda title, text, parent=None: asked.append(text))
+
+    def look(root):
+        form, editor = _overlay_parts(root)
+        assert editor.current_id == "preset:wasd-mouse"
+        form.record_var.set(True)
+        monkeypatch.setattr(settings_dialog, "save_obs_settings", lambda obs, initial: "unchanged")
+        _button(root, "Save").invoke()
+
+    try:
+        _in_settings(monkeypatch, look)
+    except tk.TclError:
+        pass  # Save closed the window
+    saved = settings_dialog.load_run_config()["input_overlay"]
+    assert saved["record"] and saved["overlay"] == "preset:wasd-mouse" and not asked
+    assert set(saved["keys"]) == set(input_capture.QUICK_SELECTIONS["wasd"][1])
+
+
 def test_cancel_writes_no_overlay_files(fake_obs_config, monkeypatch, tmp_path):
     import tkinter as tk
 

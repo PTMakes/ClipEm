@@ -1194,7 +1194,11 @@ def open_dialog(start_tab=None, highlight=()):
 
     def overlay_needs():
         overlay = overlay_editor.current
-        return input_overlays.overlay_keys(overlay), input_overlays.overlay_uses_pad(overlay)
+        keys = input_overlays.overlay_keys(overlay)
+        if overlay_editor.current_id == input_overlays.WASD_MOUSE_ID:
+            # Its wheel lights only if it's allowed: not worth asking about on every Save.
+            keys = [key for key in keys if key not in input_capture.WHEEL_KEYS]
+        return keys, input_overlays.overlay_uses_pad(overlay)
 
     section("Input Overlay", TAB_OVERLAY, info=overlay_info_button)
     overlay_form_row = tk.Frame(frame)
