@@ -2,8 +2,9 @@
 
 // ClipEm's editor window: run by clip_browser.py with ClipEm's own Electron
 // (Installer/editor_window.py) as
-//   <electron> <this folder> --clipem-url=<editor page> --clipem-profile=<dir> --clipem-icon=<png>
-//              [--clipem-parent-pid=<pid>]
+//   <electron> <this folder> --clipem-profile=<dir> --clipem-icon=<png> [--clipem-parent-pid=<pid>]
+// with the editor page in CLIPEM_EDITOR_URL: it has the page's token in it, and
+// other users can read a command line.
 // It shows that one page - ClipEm's local editor on 127.0.0.1 - in a
 // maximized window with ClipEm's name and icon, and nothing else. A second
 // launch with the same profile just brings the open window to the front. It
@@ -26,7 +27,8 @@ function arg(name) {
   return found ? found.slice(prefix.length) : null;
 }
 
-const url = arg("url");
+const url = process.env.CLIPEM_EDITOR_URL;
+delete process.env.CLIPEM_EDITOR_URL; // not for the programs this starts
 const profile = arg("profile");
 const icon = arg("icon");
 const parentPid = Number(arg("parent-pid")) || null;
@@ -34,7 +36,7 @@ const PARENT_POLL_MS = 2000;
 const FOCUS_CHECK_MS = 200;
 
 if (!url || !/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) {
-  console.error("ClipEm editor window: --clipem-url must be ClipEm's local editor page.");
+  console.error("ClipEm editor window: CLIPEM_EDITOR_URL must be ClipEm's local editor page.");
   app.exit(2);
 } else {
   start();
@@ -97,18 +99,15 @@ function start() {
       waitingForSave = true;
       const current = win;
       try {
-        const saved = await current.webContents.executeJavaScript("finishEdits()");
-        if (current.isDestroyed()) return;
-        if (saved) {
-          current.close();
-        } else if (dialog.showMessageBoxSync(current, {
-          type: "warning", message: "The latest edit could not be saved.",
-          buttons: ["Keep editing", "Discard and close"], defaultId: 0, cancelId: 0,
-        }) === 1) {
-          current.destroy();
-        }
+        // It asks what to do itself if they can't be saved: false is "Keep editing".
+        const done = await current.webContents.executeJavaScript("finishEdits()");
+        if (done && !current.isDestroyed()) current.close();
       } catch (err) {
         console.error("Could not finish saving the edit", err);
+        if (!current.isDestroyed() && dialog.showMessageBoxSync(current, {
+          type: "warning", message: "The latest edit could not be saved.",
+          buttons: ["Keep editing", "Discard and close"], defaultId: 0, cancelId: 0,
+        }) === 1) current.destroy();
       } finally {
         waitingForSave = false;
       }

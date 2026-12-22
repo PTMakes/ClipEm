@@ -8,8 +8,9 @@
 #   install <clipem-keys> <allow file>
 #       a "clipem-input" system group, with no members;
 #       the helper as /usr/local/libexec/clipem-keys, root:clipem-input,
-#       mode 2755 (setgid: it runs with that group, and drops it once the
-#       devices are open);
+#       mode 2750 (setgid: it runs with that group, and drops it once the
+#       devices are open), and an ACL entry that lets the user who asked run
+#       it - no other user on this PC can;
 #       the allow list as /etc/clipem/keys.allow, root's, mode 0644 - the
 #       only key codes the helper reports;
 #       a udev rule giving clipem-input read access (an ACL) to keyboards'
@@ -64,7 +65,14 @@ case "${1:-}" in
     getent group "$GROUP" >/dev/null || groupadd --system "$GROUP"
     write_allow "$3"
     install -d -o root -g root -m 0755 /usr/local/libexec
-    install -o root -g "$GROUP" -m 2755 "$src" "$HELPER.new"
+    # Who may run it: the user pkexec (or sudo) was run by, and those it was
+    # set up for before.
+    user=${PKEXEC_UID:-${SUDO_UID:-}}
+    [[ "$user" =~ ^[0-9]+$ ]] || fail "run this through pkexec or sudo, as the user who records"
+    users=$({ getfacl -cnp "$HELPER" 2>/dev/null || true; } | sed -n 's/^user:\([0-9][0-9]*\):r-x.*/\1/p')
+    install -o root -g "$GROUP" -m 2750 "$src" "$HELPER.new"
+    for uid in $user $users; do "$setfacl" -m "u:$uid:rx" "$HELPER.new"; done
+    [ "$(stat -c %a "$HELPER.new")" = 2750 ] || fail "couldn't limit who may run the helper"
     mv -f "$HELPER.new" "$HELPER"
     cat > "$RULE.new" <<RULE_TEXT
 # Written by ClipEm (Settings > Input Overlay): clipem-keys - and nothing

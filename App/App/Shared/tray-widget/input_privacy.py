@@ -165,9 +165,13 @@ def live_status(settings, system=sys.platform):
         state = input_helper.status(settings["keys"])
         allowed = input_capture.allowed_codes()
         names = sorted({k for k, v in input_capture.KEYS.items() if set(v[2]) & allowed})
-        lines += [("Key helper", "Set up (root:clipem-input, 2755)" if state["helper"] == "ok" else state["helper"],
-                   state["helper"] != "ok" and settings["record"])]
+        lines += [("Key helper", "Set up (root:clipem-input, 2750, for your user only)" if state["helper"] == "ok"
+                   else state["helper"], state["helper"] != "ok" and settings["record"])]
         if state["helper"] != "missing":
+            # It can't tell which of the user's programs starts it.
+            lines.append(("Who can use it", "Any program you run can start it and see the allowed keys, and no others"
+                          + ("" if settings["record"] else " - and recording is off. Settings > Input Overlay > Remove Key Helper takes it off"),
+                          not settings["record"]))
             lines.append(("Same as shipped", "Yes" if state["same_as_shipped"] else "No - set it up again from Settings",
                           not state["same_as_shipped"]))
         lines += [("Root's allow list", ", ".join(input_capture.KEYS[k][0] for k in names) or "None",
@@ -206,6 +210,9 @@ EXPLANATION = (
      "with your password), opens them, drops that group for good, and can't be attached to by a debugger. Its "
      "source is one short C file, built reproducibly - anyone can build it and compare the hash below. The mouse "
      "wheel, if it's allowed, is the only movement of a mouse it's told about."),
+    ("Linux: what it can't stop", "Only you can run the helper, not other users of this PC - but it can't tell your "
+     "programs apart. While it's set up, any program you run could start it and see the allowed keys, whether or not "
+     "ClipEm is recording. Allow only the keys you need. Settings > Input Overlay > Remove Key Helper takes it off."),
 )
 
 

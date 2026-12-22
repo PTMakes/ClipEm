@@ -884,3 +884,64 @@ def test_no_dropdown_in_settings_cuts_off_what_it_offers(fake_obs_config, monkey
     found = {}
     _in_settings(monkeypatch, lambda root: found.update(cut=_cut_off_choices(root)))
     assert found["cut"] == []
+
+
+def _helper_row(tk_root, monkeypatch, remove, answer=True):
+    import input_helper
+    import input_overlay_form
+
+    settings_dialog.save_run_config({**settings_dialog.load_run_config(),
+                                     "input_overlay": {"record": True, "keys": ["W"], "controller": True}})
+    form = input_overlay_form.InputOverlayForm(tk_root, {"record": True, "keys": ["W"], "controller": True})
+    seen = {"asked": [], "errors": [], "installed": True}
+    monkeypatch.setattr(settings_dialog, "key_helper_installed", lambda: seen["installed"])
+    monkeypatch.setattr(settings_dialog.popups, "askyesno",
+                        lambda title, text, parent=None: seen["asked"].append(text) or answer)
+    monkeypatch.setattr(settings_dialog.popups, "showerror",
+                        lambda title, text, parent=None: seen["errors"].append(text))
+    monkeypatch.setattr(input_helper, "remove", lambda: remove(seen))
+
+    def now(_root, work, on_done):
+        try:
+            result = work(), None
+        except Exception as exc:
+            result = None, exc
+        on_done(*result)
+
+    monkeypatch.setattr(settings_dialog, "run_in_background", now)
+    return settings_dialog.KeyHelperRow(tk_root, form), form, seen
+
+
+def _saved_overlay():
+    return settings_dialog.load_run_config()["input_overlay"]
+
+
+def test_the_key_helper_button_removes_it_and_switches_recording_off(fake_obs_config, tk_root, monkeypatch):
+    row, form, seen = _helper_row(tk_root, monkeypatch, lambda seen: seen.update(installed=False))
+    assert row.winfo_manager() == "pack"
+    row.button.invoke()
+    assert "switched off" in seen["asked"][0] and not seen["errors"]
+    assert row.winfo_manager() == ""  # nothing left to remove
+    assert form.record_var.get() is False and form.settings["record"] is False
+    assert _saved_overlay() == {"record": False, "keys": ["W"], "controller": True}
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_a_key_helper_that_stays_leaves_recording_on(fake_obs_config, tk_root, monkeypatch, answer):
+    import input_helper
+
+    def refused(_seen):
+        raise input_helper.SetupError("Not removed - the password wasn't given.")
+
+    row, form, seen = _helper_row(tk_root, monkeypatch, refused, answer)
+    row.button.invoke()
+    assert seen["errors"] == (["Not removed - the password wasn't given."] if answer else [])
+    assert row.winfo_manager() == "pack" and str(row.button["state"]) == "normal"
+    assert form.record_var.get() is True and _saved_overlay()["record"] is True
+
+
+def test_no_key_helper_no_button(fake_obs_config, tk_root):
+    import input_overlay_form
+
+    form = input_overlay_form.InputOverlayForm(tk_root, {})
+    assert settings_dialog.KeyHelperRow(tk_root, form).winfo_manager() == ""

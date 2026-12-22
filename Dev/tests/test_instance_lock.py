@@ -257,3 +257,13 @@ def test_a_dead_process_holds_nothing(tmp_path):
 @pytest.mark.skipif(sys.platform != "win32", reason="needs Windows' process times")
 def test_windows_knows_when_a_process_started():
     assert abs(clipem_common._windows_process_start(os.getpid()) - time.time()) < 3600
+
+
+def test_only_one_of_many_starting_together_gets_the_lock(tmp_path):
+    lock = tmp_path / "x.lock"
+    lock.write_text("999999999")  # stale: they all have to take it over
+    code = ("import sys, time; sys.path.insert(0, sys.argv[1]); from clipem_common import acquire_instance_lock; "
+            "got = acquire_instance_lock(sys.argv[2]); print(int(got), flush=True); time.sleep(3 if got else 0)")
+    procs = [subprocess.Popen([sys.executable, "-c", code, os.path.dirname(clipem_common.__file__), str(lock)], stdout=subprocess.PIPE, text=True)
+             for _ in range(6)]
+    assert sorted(proc.communicate(timeout=60)[0].strip() for proc in procs) == ["0"] * 5 + ["1"]

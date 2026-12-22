@@ -18,6 +18,7 @@ User-owned files (OBS-Config, run_config.json, update_config.json) are never
 touched.
 """
 
+import glob
 import json
 import os
 import re
@@ -519,7 +520,8 @@ def swap_in(staged_dir, dest_dir, backup_dir, preserved=None, reset=()):
     moved = []  # (name, had_previous)
     os.makedirs(backup_dir, exist_ok=True)
     try:
-        for name in sorted(names):
+        # VERSION last: cut short (a power cut), it's still the old version, and updates again.
+        for name in sorted(names, key=lambda name: (name == "VERSION", name)):
             if name in preserved:
                 continue
             dest = os.path.join(dest_dir, name)
@@ -549,6 +551,47 @@ def swap_in(staged_dir, dest_dir, backup_dir, preserved=None, reset=()):
         raise
 
 
+def recover_backup(shared_dir, backup_dir):
+    """Puts right an update that was cut short: what's only in its backup goes
+    back, and the rest of the backup is set aside until an update succeeds
+    (remove_old_backups). Raises OSError."""
+    for name in sorted(os.listdir(backup_dir)):
+        dest = os.path.join(shared_dir, name)
+        if not os.path.lexists(dest):
+            os.replace(os.path.join(backup_dir, name), dest)
+    for rel_path in sorted(PRESERVED_RELATIVE_PATHS):
+        src, dest = (os.path.join(root, *rel_path.split("/")) for root in (backup_dir, shared_dir))
+        if os.path.lexists(dest) or os.path.islink(src) or not os.path.isdir(os.path.dirname(dest)):
+            continue
+        if os.path.isdir(src):
+            shutil.copytree(src, dest, symlinks=True)
+        elif os.path.isfile(src):
+            shutil.copy2(src, dest)
+    set_backup_aside(backup_dir)
+
+
+def set_backup_aside(backup_dir):
+    if not os.listdir(backup_dir):
+        os.rmdir(backup_dir)
+        return
+    number = 1
+    while os.path.lexists(f"{backup_dir}-{number}"):
+        number += 1
+    os.replace(backup_dir, f"{backup_dir}-{number}")
+
+
+def remove_old_backups(backup_dir):
+    """After an update that worked. Set aside first: a backup left half
+    deleted must not look like one from an update that was cut short."""
+    try:
+        if os.path.isdir(backup_dir):
+            set_backup_aside(backup_dir)
+    except OSError:
+        pass
+    for path in glob.glob(glob.escape(backup_dir) + "-*"):
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def _remove_path(path):
     if os.path.isdir(path) and not os.path.islink(path):
         shutil.rmtree(path)
@@ -575,7 +618,11 @@ def apply_update(manifest=None, preserved=None):
     staging_dir = os.path.join(SHARED_DIR, STAGING_DIR_NAME)
     backup_dir = os.path.join(SHARED_DIR, BACKUP_DIR_NAME)
     if os.path.lexists(backup_dir):
-        return False, f"An earlier update left a backup at {backup_dir}. Check it and move it aside before updating."
+        try:
+            recover_backup(SHARED_DIR, backup_dir)
+        except OSError as exc:
+            return False, (f"An earlier update was cut short, and couldn't be put right ({exc}). Its backup is at "
+                           f"{backup_dir}. Close ClipEm and OBS, then try again.")
     shutil.rmtree(staging_dir, ignore_errors=True)
     completed = False
     try:
@@ -612,7 +659,7 @@ def apply_update(manifest=None, preserved=None):
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)
         if completed:
-            shutil.rmtree(backup_dir, ignore_errors=True)
+            remove_old_backups(backup_dir)
         else:
             try:
                 os.rmdir(backup_dir)  # only an empty backup after a full rollback

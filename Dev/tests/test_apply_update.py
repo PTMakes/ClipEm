@@ -298,11 +298,13 @@ def test_an_unsigned_manifest_passed_in_is_still_hash_checked(install):
     _untouched(shared)
 
 
-def test_a_crashed_update_keeps_its_recovery_files(install):
+def test_the_next_update_puts_a_crashed_one_right(install):
     shared, publish = install
+    # Cut short with the settings folder's new copy never moved in, and this file gone.
     _write(shared, f"{updater.BACKUP_DIR_NAME}/VERSION", "from a crash")
+    _write(shared, f"{updater.BACKUP_DIR_NAME}/input-overlays/mine.json", "mine")
     publish(_shared_zip(NEW_FILES))
     ok, message = updater.apply_update()
-    assert not ok and updater.BACKUP_DIR_NAME in message
-    assert _read(shared, f"{updater.BACKUP_DIR_NAME}/VERSION") == "from a crash"
-    assert _read(shared, "VERSION") == OLD_VERSION
+    assert ok, message
+    assert _read(shared, "input-overlays/mine.json") == "mine"
+    assert not [name for name in os.listdir(shared) if name.startswith(updater.BACKUP_DIR_NAME)]

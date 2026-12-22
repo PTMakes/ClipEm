@@ -167,8 +167,9 @@ function trackTitle(index) {
 // Loading a clip
 // ---------------------------------------------------------------------------
 
-async function select(name) {
-  if (state.selected === name) {
+// reload: open it again even though it's the one open (its file changed).
+async function select(name, reload = false) {
+  if (state.selected === name && !reload) {
     renderDetails();
     return;
   }
@@ -336,7 +337,9 @@ async function loadPeaks(name, index, token) {
   }
 }
 
-function renderDetails() {
+// fresh: something about the clip changed. A refresh leaves the timeline as it
+// is while something in it has the focus, which redrawing would lose.
+function renderDetails(fresh = true) {
   // The clip list is re-fetched every few seconds and calls this each time; the
   // redraw replaces the sliders and lanes, which would drop a drag in progress.
   // The next refresh catches up.
@@ -360,7 +363,7 @@ function renderDetails() {
   }
   renderToolbar();
   if (ready) {
-    renderTimeline();
+    if (fresh || !timeline.contains(document.activeElement)) renderTimeline();
     renderPanel();
     renderExportBar();
     renderEditorButtons();
@@ -553,7 +556,7 @@ function videoRow() {
   }
   for (const which of [0, 1]) {
     const handle = el("div", `handle ${which ? "end" : "start"}`);
-    handle.title = which ? "Drag to trim the end (O)" : "Drag to trim the start (I)";
+    handle.title = which ? `Drag to trim the end${keyHint("trim-end", " (", ")")}` : `Drag to trim the start${keyHint("trim-start", " (", ")")}`;
     handle.style.left = pct(ed.trim[which]);
     handle.addEventListener("pointerdown", (e) => dragTrim(e, which));
     lane.append(handle);
@@ -1599,8 +1602,9 @@ masterSlider.addEventListener("dblclick", () => change(() => { ed.master_db = 0;
 // sliders go back to 0 (Level evens out any volume change anyway); the
 // server then measures the resulting mix and the master takes it to the target.
 async function autoMix() {
-  const name = ed.name;
+  const { name, key } = ed;
   if (!name || ed.autoMixing) return;
+  endEdit();
   ed.autoMixing = true;
   // The measurement has no progress to report, so show it's alive: a spinner
   // and the seconds so far, with the button off until it's done.
@@ -1613,32 +1617,37 @@ async function autoMix() {
   tick();
   const ticker = setInterval(tick, 160);
   $("auto-mix").disabled = true;
-  beginEdit();
-  try {
-    for (const track of ed.tracks) {
+  const level = (tracks) => {
+    for (const track of tracks) {
       if (track.muted) continue;
       track.level = true;
       track.volume_db = 0;
     }
-    ed.master_db = 0;
-    edited();
-    const result = await api("api/automix", { name, project: project(), solo: [...ed.solo] });
-    if (ed.name !== name) {
-      clearInterval(ticker);
+  };
+  // Measured on a copy: the clip itself only changes once there's a result,
+  // in one step, so edits made meanwhile are kept and a failure changes nothing.
+  const measured = structuredClone(project());
+  level(measured.tracks);
+  measured.master_db = 0;
+  try {
+    const result = await api("api/automix", { name, project: measured, solo: [...ed.solo] });
+    clearInterval(ticker);
+    if (ed.key !== key) {
       setStatus("");
       return;
     }
-    ed.master_db = result.master_db;
-    clearInterval(ticker);
+    endEdit();
+    change(() => {
+      level(ed.tracks);
+      ed.master_db = result.master_db;
+    });
     setStatus(`Auto Mix: the mix was ${result.lufs} LUFS - master set to ${formatMaster(result.master_db)}.`);
   } catch (err) {
-    clearInterval(ticker);
-    setStatus(`Auto Mix failed: ${err.message}`, true);
+    if (ed.key === key) setStatus(`Auto Mix failed: ${err.message}`, true);
   } finally {
     clearInterval(ticker);
     $("auto-mix").disabled = false;
     ed.autoMixing = false;
-    if (ed.name === name) endEdit();
     renderMaster();
   }
 }
@@ -2232,38 +2241,14 @@ $("redo").addEventListener("click", redo);
 $("reset").addEventListener("click", resetEdits);
 $("open-settings").addEventListener("click", () => api("api/settings", {}).catch((err) => setStatus(err.message, true)));
 
-// Space always plays/pauses - even with a button, slider, dropdown or clip
-// focused - except while typing text. Captured first so nothing else sees it.
-function spaceForPlayback(e) {
-  if (e.key !== " " || e.ctrlKey || e.metaKey || e.altKey || !ed.info) return false;
-  const t = e.target;
-  if (t instanceof HTMLTextAreaElement || t.isContentEditable) return false;
-  return !(t instanceof HTMLInputElement) || ["range", "checkbox", "radio", "button"].includes(t.type);
-}
-
-window.addEventListener("keydown", (e) => {
-  if (!spaceForPlayback(e)) return;
-  e.preventDefault();
-  e.stopPropagation();
-  if (!e.repeat) togglePlay();
-}, { capture: true });
-
-// A focused button would otherwise click on release.
-window.addEventListener("keyup", (e) => {
-  if (!spaceForPlayback(e)) return;
-  e.preventDefault();
-  e.stopPropagation();
-}, { capture: true });
-
 // Left/Right: a tap moves one frame; held, the steps grow quickly (over
 // ARROW_RAMP_MS from the first key repeat - the OS waits a moment before
-// repeating) to a second each. Shift jumps 5 s at once.
+// repeating) to a second each.
 const ARROW_RAMP_MS = 400;
 const ARROW_FULL_STEP = 1;
 let arrowRepeatSince = 0;
 
 function arrowStep(e) {
-  if (e.shiftKey) return 5;
   const frame = 1 / (ed.info.fps || 60);
   if (!e.repeat) {
     arrowRepeatSince = 0;
@@ -2273,43 +2258,6 @@ function arrowStep(e) {
   const t = Math.min(1, (performance.now() - arrowRepeatSince) / ARROW_RAMP_MS);
   return frame + (ARROW_FULL_STEP - frame) * t * t;
 }
-
-document.addEventListener("keydown", (e) => {
-  if (!ed.info || e.defaultPrevented || typingIn(e.target) || document.querySelector("dialog[open]")) return;
-  const key = e.key.toLowerCase();
-  if ((e.ctrlKey || e.metaKey) && key === "z") {
-    e.preventDefault();
-    if (e.shiftKey) redo();
-    else undo();
-  } else if ((e.ctrlKey || e.metaKey) && key === "y") {
-    e.preventDefault();
-    redo();
-  } else if (e.ctrlKey || e.metaKey || e.altKey) {
-    // leave everything else alone
-  } else if (key === "i") {
-    change(() => { ed.trim[0] = clamp(position(), 0, ed.trim[1] - MIN_SPAN); });
-  } else if (key === "o") {
-    change(() => { ed.trim[1] = clamp(position(), ed.trim[0] + MIN_SPAN, duration()); });
-  } else if ((key === "delete" || key === "backspace") && ed.item) {
-    e.preventDefault();
-    deleteItem(ed.item);
-  } else if ((key === "delete" || key === "backspace") && ed.selection && ed.selection.track === null) {
-    e.preventDefault();
-    removeSelection();
-  } else if ((key === "delete" || key === "backspace") && activeRegion()) {
-    e.preventDefault();
-    deleteRegion();
-  } else if (key === "arrowleft" || key === "arrowright") {
-    e.preventDefault();
-    seek(position() + (key === "arrowleft" ? -1 : 1) * arrowStep(e));
-  } else if (key === "escape") {
-    ed.selection = null;
-    ed.region = null;
-    ed.item = null;
-    renderTimeline();
-    renderPanel();
-  }
-});
 
 // Start
 // ---------------------------------------------------------------------------

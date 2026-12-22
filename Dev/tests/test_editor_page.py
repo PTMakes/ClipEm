@@ -1347,9 +1347,9 @@ def test_workspace_controls(clips, page, tmp_path, monkeypatch):
     assert tools.wait_for("!isPlaying() && position()>3 && position()<3.6")
     tools.js("$('help').click()")
     assert tools.js("guide.open")
-    tools.js("guide.close(); $('focus-mode').click(); compareOriginal(true)")
-    assert tools.js("!player.muted && !$('sidebar').offsetWidth")
-    tools.js("compareOriginal(false); $('focus-mode').click(); preferenceWrite")
+    tools.js("guide.close(); compareOriginal(true)")
+    assert tools.js("!player.muted")
+    tools.js("compareOriginal(false); preferenceWrite")
     assert tools.js("flushSave()")
     project = json.loads((tmp_path / "edits" / (tools.js("ed.key") + ".json")).read_text())
     assert project["markers"] == [1] and any(t.get("title") == "Voice" for t in project["tracks"])
@@ -1390,3 +1390,184 @@ def test_export_continues_on_another_clip(clips, page, tmp_path, monkeypatch):
     info = clip_browser.Editor().info(exported)
     assert info["width"] == 202 and info["height"] == 360
     assert tools.js("!ed.crop && !$('export-start').disabled")
+
+
+KEY_CODES = {"z": 90, "Enter": 13, "k": 75, "m": 77, "u": 85, "Escape": 27}
+
+
+def press(tools, key, modifiers=0, **extra):
+    """A real key press. modifiers: 2 is Ctrl, 8 Shift."""
+    code = KEY_CODES[key]
+    text = {} if modifiers & 2 or len(key) > 1 else {"text": key}
+    for kind in ("keyDown" if text else "rawKeyDown", "keyUp"):
+        tools.call("Input.dispatchKeyEvent", type=kind, key=key, code="Key" + key.upper() if len(key) == 1 else key,
+                   windowsVirtualKeyCode=code, modifiers=modifiers, **(text if kind == "keyDown" else {}), **extra)
+
+
+def open_clip(clips, page, number=1):
+    folder = clips(number)
+    tools = page(folder)
+    name = sorted(os.listdir(folder))[0]
+    tools.js(f"select({json.dumps(name)})")
+    assert tools.wait_for(f"ed.info && ed.name === {json.dumps(name)}")
+    return folder, name, tools
+
+
+def open_captioned(tmp_path, page):
+    name = post_clip_save(tmp_path)  # with sound
+    tools = page(tmp_path)
+    tools.js(f"select({json.dumps(name)})")
+    assert tools.wait_for("ed.info && ed.info.split && caps.info !== undefined")
+    add_captions(tools)
+    return name, tools
+
+
+def add_captions(tools):
+    tools.js("""applyCaptions({tracks:[{track:ed.info.tracks[0].index,
+        cues:[{start:0.2,end:1.6,text:'Hello there friend'}]}]}); openCaptionsSidebar();""")
+    assert tools.wait_for("!!transcript.querySelector('textarea')")
+
+
+def test_ctrl_z_undoes_a_caption_split(tmp_path, page):
+    _name, tools = open_captioned(tmp_path, page)
+    texts = "ed.captions.tracks[0].cues.map(c => c.text)"
+    tools.js("{ const box = transcript.querySelector('textarea'); box.focus(); box.setSelectionRange(18, 18); }")
+    tools.call("Input.insertText", text=" now")  # typed first: a step of its own
+    tools.js("document.activeElement.setSelectionRange(5, 5)")
+    press(tools, "Enter", 2)
+    assert tools.js(texts) == ["Hello", "there friend now"]
+    assert tools.js("document.activeElement.tagName") == "TEXTAREA"  # in the new one, ready to type
+    press(tools, "z", 2)
+    assert tools.js(texts) == ["Hello there friend now"]
+    press(tools, "z", 2)
+    assert tools.js(texts) == ["Hello there friend"]
+    press(tools, "z", 10)
+    press(tools, "z", 10)
+    assert tools.js(texts) == ["Hello", "there friend now"]
+
+
+def test_ctrl_z_while_typing_a_caption_undoes_the_typing(tmp_path, page):
+    _name, tools = open_captioned(tmp_path, page)
+    tools.js("{ const box = transcript.querySelector('textarea'); box.focus(); box.setSelectionRange(18, 18); }")
+    tools.call("Input.insertText", text=" now")
+    press(tools, "z", 2)
+    assert tools.js("[document.activeElement.value, ed.captions.tracks.length]") == ["Hello there friend", 1]
+    press(tools, "z", 10)
+    assert tools.js("document.activeElement.value") == "Hello there friend now"
+
+
+def test_typing_in_a_caption_is_saved_as_its_typed(tmp_path, page):
+    name, tools = open_captioned(tmp_path, page)
+    assert tools.wait_for("!ed.dirty")
+    tools.js("{ const box = transcript.querySelector('textarea'); box.focus(); box.setSelectionRange(18, 18); }")
+    tools.call("Input.insertText", text=" now")  # and the box is never left
+    assert tools.wait_for("!ed.dirty")
+    assert tools.js(f"api('api/project?name=' + encodeURIComponent({json.dumps(name)}))"
+                    ".then(d => d.project.captions.tracks[0].cues[0].text)") == "Hello there friend now"
+
+
+def test_an_edit_of_a_replaced_file_can_be_kept_or_dropped(clips, page):
+    folder, first, tools = open_clip(clips, page, 2)
+    second = sorted(os.listdir(folder))[1]
+
+    def replaced_while_edited(name, db):
+        stat = os.stat(folder / name)
+        os.utime(folder / name, (stat.st_atime, stat.st_mtime + 50))
+        tools.js(f"change(() => {{ ed.master_db = {db}; }})")
+        assert tools.wait_for("!$('retry-save').hidden")
+
+    replaced_while_edited(first, -6)
+    tools.js(f"void select({json.dumps(second)})")
+    assert tools.wait_for("$('save-problem').open")
+    tools.js("document.querySelector('#save-problem [value=apply]').click()")
+    assert tools.wait_for(f"ed.info && ed.name === {json.dumps(second)}")
+    saved = f"api('api/project?name=' + encodeURIComponent({json.dumps(first)})).then(d => d.project.master_db)"
+    assert tools.js(saved) == -6
+
+    replaced_while_edited(second, -9)
+    tools.js(f"void select({json.dumps(first)})")
+    assert tools.wait_for("$('save-problem').open")
+    tools.js("document.querySelector('#save-problem [value=keep]').click()")
+    assert tools.wait_for("saveProblem === null")
+    assert tools.js("[ed.name, ed.dirty]") == [second, True]
+    tools.js(f"void select({json.dumps(first)})")
+    assert tools.wait_for("$('save-problem').open")
+    tools.js("document.querySelector('#save-problem [value=discard]').click()")
+    assert tools.wait_for(f"ed.info && ed.name === {json.dumps(first)}")
+    assert tools.js("[ed.dirty, ed.master_db]") == [False, -6]
+
+
+def test_auto_mix_keeps_edits_made_while_it_measures(clips, page):
+    _folder, name, tools = open_clip(clips, page)
+    tools.js("""{ const real = api; let answer; window.answerMix = (r) => answer(r);
+        api = (path, body) => path !== 'api/automix' ? real(path, body)
+          : new Promise((resolve, reject) => { answer = (r) => r instanceof Error ? reject(r) : resolve(r); }); }
+        ed.canLevel = true; autoMix(); change(() => { ed.fade_in = 0.5; });""")
+    assert tools.wait_for("!ed.dirty")
+    tools.js("answerMix({ master_db: -3, lufs: -11 })")
+    assert tools.wait_for("ed.master_db === -3 && !ed.dirty")
+    saved = tools.js(f"api('api/project?name=' + encodeURIComponent({json.dumps(name)}))"
+                     ".then(d => [d.project.master_db, d.project.fade_in])")
+    assert saved == [-3, 0.5]
+    tools.js("undo()")
+    assert tools.js("[ed.master_db, ed.fade_in]") == [0, 0.5]
+    tools.js("autoMix(); answerMix(new Error('too quiet'))")
+    assert tools.wait_for("!ed.autoMixing")
+    assert tools.js("ed.tracks.some(t => t.level)") is False  # nothing changed
+
+
+def test_shortcut_keys_can_be_changed(clips, page):
+    _folder, _name, tools = open_clip(clips, page)
+    row = "document.querySelector('[data-shortcut=marker]')"
+    tools.js(f"$('help').click(); {row}.click()")
+    press(tools, "k")
+    assert tools.js(f"{row}.textContent") == "K"
+    tools.js("guide.close(); document.activeElement.blur()")
+    press(tools, "m")
+    assert tools.js("ed.markers.length") == 0
+    press(tools, "k")
+    assert tools.js("ed.markers.length") == 1
+    assert "(K)" in tools.js("$('add-marker').title")
+    # Taking another action's key leaves that one without, and says so. Esc cancels.
+    tools.js(f"$('help').click(); {row}.click()")
+    press(tools, "z", 2)
+    assert "Undo" in tools.js("$('guide-note').textContent")
+    assert tools.js("document.querySelector('[data-shortcut=undo]').textContent") == "None"
+    tools.js(f"{row}.click()")
+    press(tools, "Escape")
+    assert tools.js(f"[guide.open, {row}.textContent]") == [True, "Ctrl + Z"]
+    tools.js("preferenceWrite")
+    assert tools.wait_for("!ed.dirty")
+    reload(tools)
+    assert tools.js("prefs.keys.marker") == ["Ctrl+Z"]
+    tools.js("$('help').click(); $('guide-reset').click()")
+    assert tools.js(f"[{row}.textContent, document.querySelector('[data-shortcut=undo]').textContent]") == ["M", "Ctrl + Z"]
+
+
+def test_clicking_beside_the_shortcuts_closes_them(clips, page):
+    _folder, _name, tools = open_clip(clips, page)
+
+    def click(x, y):
+        for kind, buttons in (("mousePressed", 1), ("mouseReleased", 0)):
+            tools.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", buttons=buttons, clickCount=1)
+
+    tools.call("Emulation.setDeviceMetricsOverride", width=1280, height=800, deviceScaleFactor=1, mobile=False)
+    tools.js("$('help').click()")
+    x, y = tools.js("(() => { const r = guide.getBoundingClientRect(); return [r.left + 5, r.top + 5]; })()")
+    click(x, y)  # its own edge
+    assert tools.js("guide.open")
+    click(x - 40, y)
+    assert not tools.js("guide.open")
+
+
+def test_ctrl_z_works_from_a_slider(clips, page):
+    _folder, _name, tools = open_clip(clips, page)
+    tools.js("change(() => { ed.master_db = -6; }); masterSlider.focus()")
+    press(tools, "z", 2)
+    assert tools.js("ed.master_db") == 0
+
+
+def test_moving_the_clip_takes_its_markers_along(clips, page):
+    _folder, _name, tools = open_clip(clips, page)
+    tools.js("toggleMarker(0.5); { const base = moveClipState(); change(() => moveClip(base, 5)); }")
+    assert tools.js("ed.markers") == [5.5]

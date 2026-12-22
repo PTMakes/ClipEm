@@ -199,13 +199,14 @@ def test_linux_closes_with_sigterm_never_sigkill(monkeypatch):
     assert sent == [obs_process.signal.SIGTERM]
 
 
-def test_macos_asks_obs_to_quit(monkeypatch):
-    ran = []
+def test_macos_ends_only_clipems_own_obs(monkeypatch):
+    sent = []
     monkeypatch.setattr(obs_process.sys, "platform", "darwin")
-    monkeypatch.setattr(obs_process, "find_obs_pids", lambda: [])
-    monkeypatch.setattr(obs_process.subprocess, "run", lambda cmd, timeout: ran.append(cmd))
+    monkeypatch.setattr(obs_process, "find_obs_pids", lambda: [111])
+    monkeypatch.setattr(obs_process.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(obs_process.subprocess, "run", lambda *a, **k: pytest.fail("asked every OBS"))
     assert obs_process.request_obs_close(log) is True
-    assert ran == [["osascript", "-e", 'tell application "OBS" to quit']]
+    assert sent == [(111, obs_process.signal.SIGTERM)]
 
 
 def _fake_windows(monkeypatch, match):

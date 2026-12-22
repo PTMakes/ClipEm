@@ -325,55 +325,11 @@ $("original").onpointerdown = e => {
 };
 $("original").onlostpointercapture = () => compareOriginal(false);
 $("original").onpointerup = () => compareOriginal(false);
-$("focus-mode").onclick = () => {
-  const on = document.body.classList.toggle("focused");
-  if (on && state.hovering) stopHover(state.hovering.thumb);
-  $("focus-mode").setAttribute("aria-pressed", String(on));
-  $("focus-mode").textContent = on ? "Exit focus" : "Focus";
-  window.dispatchEvent(new Event("resize"));
-};
-const guide = $("guide");
-const shortcuts = [
-  ["Space", "Play or pause"], ["← / →", "Step one frame. Hold to scrub faster"],
-  ["F6", "Toggle clip list"], ["Shift + ← / →", "Jump five seconds"],
-  ["I / O", "Set trim start or end at the playhead"], ["Drag", "Select a timeline range or trim using the end handles"],
-  ["Alt + drag", "Select just the left or right stereo channel"], ["Delete", "Remove the selected range, item or volume change"],
-  ["Ctrl + wheel", "Zoom the timeline around the pointer"], ["M", "Add or remove a marker"], ["S", "Toggle snapping"],
-  ["Right-click", "Open timeline actions or enter a slider value"], ["Double-click", "Reset volume sliders and resize dividers"],
-  ["Ctrl + Enter", "Split caption at text cursor"], ["Drag caption", "Move subtitles on the video or retime on the timeline"],
-  ["B (hold)", "Preview the original video and sound"], ["F", "Toggle focus mode"],
-  ["Ctrl + Z", "Undo"], ["Ctrl + Shift + Z", "Redo"], ["Esc", "Clear selection or close menu"], ["?", "Show controls"],
-];
-function filterGuide() {
-  const query = guide.querySelector("input").value.toLowerCase();
-  guide.querySelector("dl").replaceChildren(...shortcuts.filter(pair => pair.join(" ").toLowerCase().includes(query))
-    .flatMap(([key, text]) => [el("dt", null, key), el("dd", null, text)]));
-}
-guide.querySelector("input").oninput = filterGuide;
-guide.querySelector("button").onclick = () => guide.close();
-$("help").onclick = () => {
-  guide.querySelector("input").value = "";
-  filterGuide();
-  guide.showModal();
-  guide.querySelector("input").focus();
-};
-document.addEventListener("keydown", e => {
-  if (e.key === "Escape") $("actions").hidden = true;
-  if (typingIn(e.target) || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]")) return;
-  const key = e.key.toLowerCase();
-  if (key === "?") $("help").click();
-  if (!ed.info || e.repeat) return;
-  if (key === "b") compareOriginal(true);
-  if (key === "f") $("focus-mode").click();
-  if (key === "m") toggleMarker(position());
-  if (key === "s") $("snap").click();
-});
-window.addEventListener("keyup", e => { if (e.key.toLowerCase() === "b") compareOriginal(false); });
 for (const [id, title] of Object.entries({
-  undo: "Undo last edit (Ctrl + Z)", redo: "Redo last edit (Ctrl + Shift + Z)", play: "Play or pause (Space)",
   "export-start": "Export using this preset. You can edit another clip while it runs.",
   "mode-trim": "Quick trim using the recorded mix", "mode-multi": "Edit separate tracks and add media",
 })) $(id).title = title;
+showKeyHints(); // shortcuts.js
 $("export-preset").value = prefs.preset || "full";
 if (!$("export-preset").value) $("export-preset").value = "full";
 $("advanced-export").open = $("export-preset").value === "custom";

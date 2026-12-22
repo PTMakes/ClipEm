@@ -32,7 +32,7 @@ def test_the_setup_script_refuses_without_root():
 
 
 class _Stat:
-    def __init__(self, uid=0, gid=0, mode=0o102755):
+    def __init__(self, uid=0, gid=0, mode=0o102750):
         self.st_uid, self.st_gid, self.st_mode = uid, gid, mode
 
 
@@ -44,6 +44,7 @@ def test_helper_state(monkeypatch):
     assert "should be" in input_helper.helper_state(stat=lambda p: _Stat(1000, 5))
     assert "should be" in input_helper.helper_state(stat=lambda p: _Stat(0, 0))
     assert "should be" in input_helper.helper_state(stat=lambda p: _Stat(0, 5, 0o100755))  # not setgid
+    assert "should be" in input_helper.helper_state(stat=lambda p: _Stat(0, 5, 0o102755))  # any user may run it
     assert "should be" in input_helper.helper_state(stat=lambda p: _Stat(0, 5, 0o102777))  # anyone may write it
 
     def missing(_path):
@@ -291,3 +292,16 @@ def test_the_helper_refuses_without_a_root_owned_allow_list(built):
         pytest.skip("this machine has the helper set up")
     result = subprocess.run([str(built)], capture_output=True, text=True, timeout=10)
     assert result.returncode == 2 and result.stdout == ""
+
+
+def test_removing_says_it_wasnt_removed_when_the_password_isnt_given():
+    which = lambda name: f"/usr/bin/{name}"  # noqa: E731
+    calls = []
+
+    def run(cmd, **_k):
+        calls.append(cmd)
+        return types.SimpleNamespace(returncode=126, stderr="")
+
+    with pytest.raises(input_helper.SetupError, match="Not removed - the password"):
+        input_helper.remove(run=run, which=which)
+    assert calls[0][3:] == ["remove"]

@@ -59,8 +59,10 @@ __pycache__/
 /App/App/Shared/.update-backup/
 /App/App/Shared/update_config.json
 /App/App/.run.lock
+/App/App/.run.lock.guard
 /App/App/.run.raise
 /App/App/Shared/tray-widget/.tray.lock
+/App/App/Shared/tray-widget/.*.lock.guard
 /App/App/Shared/tray-widget/.settings.lock
 /App/App/Shared/tray-widget/.settings.raise
 /App/App/Shared/tray-widget/.settings.request

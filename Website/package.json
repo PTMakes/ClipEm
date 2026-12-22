@@ -19,7 +19,7 @@
     "eslint": "^9",
     "eslint-config-next": "16.5.3",
     "typescript": "^5.5.3",
-    "wrangler": "4.153.0"
+    "wrangler": "4.177.0"
   },
   "engines": {
     "node": ">=20.9"

@@ -129,7 +129,7 @@ def remove_entries(log=print):
     own = [entry for entry in autostart.find_autostart_entries() if entry["this_install"]]
     if own:
         autostart.remove_autostart_entries(own)
-    for kind in (autostart.SHORTCUT_START_MENU, autostart.SHORTCUT_DESKTOP):
+    for kind in (autostart.SHORTCUT_START_MENU, autostart.SHORTCUT_EDITOR, autostart.SHORTCUT_DESKTOP):
         try:
             autostart.uninstall_shortcut(kind)
         except OSError as exc:

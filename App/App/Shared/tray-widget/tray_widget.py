@@ -228,6 +228,7 @@ SETTINGS_DIALOG_SCRIPT = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "settings_dialog.py"
 )
 POST_CLIP_HOTKEY = "clipem_post_clip"  # Scripts/post_clip.py's HOTKEY_NAME
+FINISH_WAIT_SECONDS = 60  # quitting: how long the clips being finished get
 CLIP_BROWSER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clip_browser.py")
 
 
@@ -952,6 +953,7 @@ class TrayApp:
         # open it again - see run.py's REOPEN_EDITOR_FLAG.
         if os.environ.pop(OPEN_EDITOR_ENV, "") == "1":
             self._start_helper(CLIP_BROWSER_SCRIPT, "the clip editor")
+        self.clip_finisher.resume_unfinished()
         self.app_tracks.start()  # records apps whether or not OBS is connected yet
         threading.Thread(target=self._poll_loop, daemon=True).start()
         threading.Thread(target=self._check_tray_available, daemon=True).start()
@@ -970,6 +972,12 @@ if __name__ == "__main__":
         app.obs_window.stop()
         app.input_activity.stop()
         app.kde_windows.stop()
+        # A clip saved just before is still being renamed and split: its app
+        # tracks are only in here. The lock goes first, so ClipEm can be
+        # started again meanwhile.
+        release_instance_lock(LOCK_PATH)
+        if not app.clip_finisher.wait(FINISH_WAIT_SECONDS):
+            log.warning("Closing before a clip was finished - it's finished the next time ClipEm starts.")
         # The icon is gone: end the process now, rather than waiting on
         # whatever else is still running in it (a menu action closing OBS,
         # a stuck D-Bus or websocket call) - that left a python3 running in

@@ -76,7 +76,7 @@ async function api(path, body) {
   // A POST is something the user did: it goes before the thumbnails.
   const res = await (body === undefined ? fetch(path, options) : userJob(fetch(path, options)));
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { code: data.code });
   return data;
 }
 
@@ -1360,45 +1360,6 @@ try {
   if (localStorage.getItem(SIDEBAR_KEY)) setSidebarHidden(true);
 } catch (err) { /* storage unavailable */ }
 
-function typingIn(target) {
-  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
-    || target instanceof HTMLSelectElement;
-}
-
-document.addEventListener("keydown", (e) => {
-  if (tagsDialog.open) return;
-  // Ctrl+A picks every clip shown; Escape goes back to the open one.
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a" && !typingIn(e.target)
-      && (e.target === document.body || $("sidebar").contains(e.target))) {
-    e.preventDefault();
-    pickAll();
-    return;
-  }
-  if (e.key === "Escape" && state.picked.size > 1 && !typingIn(e.target)) {
-    clearPicked();
-    return;
-  }
-  if (typingIn(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
-  // Keep Tab available for normal keyboard navigation.
-  if (e.key === "F6" && !e.shiftKey) {
-    e.preventDefault();
-    setSidebarHidden(!document.body.classList.contains("sidebar-hidden"));
-    return;
-  }
-  if (!["ArrowUp", "ArrowDown"].includes(e.key)) return;
-  const shown = visibleClips();
-  const index = shown.findIndex((c) => c.name === state.selected);
-  const next = shown[index + (e.key === "ArrowDown" ? 1 : -1)];
-  if (next) {
-    e.preventDefault();
-    state.picked = new Set([next.name]);
-    state.anchor = next.name;
-    renderBulkBar();
-    select(next.name);
-    list.querySelector(`[data-name="${CSS.escape(next.name)}"]`)?.scrollIntoView({ block: "nearest" });
-  }
-});
-
 // ---------------------------------------------------------------------------
 // Changing the folder (ClipEm's own window has a folder dialog)
 // ---------------------------------------------------------------------------
@@ -1572,6 +1533,8 @@ async function loadClips(open = null) {
       window.focus();
     } else if (!selectedClip()) {
       // First load (or the selected clip was deleted): open the latest one.
+      // Its unsaved edits are only asked about once.
+      if (ed.dirty && (keptUnsaved === ed.key || !await finishEdits())) return;
       state.selected = null;
       const pick = open && data.clips.some((c) => c.name === open) ? open : newest;
       if (pick) select(pick);
@@ -1579,13 +1542,11 @@ async function loadClips(open = null) {
     } else if (loaded !== editSource(state.clips, state.selected)) {
       // Its "-extra.mkv"/"-tracks.mkv" was finished after it was opened
       // (they're written just after the clip): open it again from that.
-      const name = state.selected;
-      state.selected = null; // or select() takes it as already open
-      select(name);
+      select(state.selected, true);
     } else {
       if (!first && newest && newest !== hadNewest) setStatus(`New clip: ${newest}`);
       // Only a refresh: not while a dropdown is open (redrawing it would close it).
-      if (!afterChoosing(renderDetails)) renderDetails();
+      if (!afterChoosing(renderDetails)) renderDetails(false);
     }
   } catch (err) {
     setStatus(`Can't reach ClipEm: ${err.message}`, true);

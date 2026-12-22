@@ -399,6 +399,7 @@ function colorSwatch(track) {
     track.color = swatch.value;
     swatch.closest(".transcript-row")?.style.setProperty("--cue-color", track.color);
     captionsChanged();
+    scheduleSave();
   });
   swatch.addEventListener("change", () => {
     remember({ colors: { ...prefs.colors, [colorKey(track.track)]: track.color } });
@@ -531,7 +532,6 @@ function captionsSidebarFor() {
 
 // Beside the clips list: the editor in the middle narrows to make room.
 function openCaptionsSidebar() {
-  if (document.body.classList.contains("focused")) $("focus-mode").click();
   if (captionsSidebarOpen()) return;
   captionsSidebar.hidden = false;
   document.body.classList.add("captions-open");
@@ -684,7 +684,7 @@ function transcriptRow({ track, cue, echo }, selected, named) {
     row.append(who);
   }
   const text = el("textarea", "transcript-text");
-  text.title = "Click to seek and edit. Ctrl + Enter splits at the cursor.";
+  text.title = `Click to seek and edit.${keyHint("split", " ", " splits at the cursor.")}`;
   text.rows = 1;
   text.value = cue.text;
   text.maxLength = 200;
@@ -696,21 +696,40 @@ function transcriptRow({ track, cue, echo }, selected, named) {
     if (!isPlaying()) seek(cue.start);
     markSelected(cue);
   });
-  text.addEventListener("input", () => {
+  const saved = cue.text; // before anything's typed in this box
+  let untyped = false; // all of the typing was undone, so redo brings it back
+  text.addEventListener("input", (e) => {
     beginEdit();
     cue.text = text.value.replace(/\s*\n\s*/g, " ");
+    untyped = e.inputType === "historyUndo" && text.value === saved;
     captionsChanged();
     renderTimeline();
     fitText(text);
+    scheduleSave();
   });
   text.addEventListener("change", () => {
-    if (!text.value.trim()) track.cues.splice(track.cues.indexOf(cue), 1);
+    const index = track.cues.indexOf(cue);
+    if (!text.value.trim() && index >= 0) track.cues.splice(index, 1);
     endEdit();
   });
   text.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    const typed = text.value !== saved;
+    if (shortcutFor(e, "split")) {
       e.preventDefault();
       splitCaption(track, cue, text.selectionStart);
+    } else if (shortcutFor(e, "undo")) {
+      // What's being typed first, then the edits before it (a split puts the
+      // cursor here, and has to be undone from here).
+      e.preventDefault();
+      if (typed) document.execCommand("undo");
+      else {
+        endEdit();
+        undo();
+      }
+    } else if (shortcutFor(e, "redo")) {
+      e.preventDefault();
+      if (typed || untyped) document.execCommand("redo");
+      else redo();
     } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       const next = text.closest(".transcript-row").nextElementSibling?.nextElementSibling;
@@ -1042,6 +1061,7 @@ function renderCaptionLook(parent) {
   for (const track of c.tracks) add.append(new Option(trackTitle(track.track), String(track.track)));
   add.addEventListener("change", () => {
     const track = captionTrack(Number(add.value));
+    add.value = ""; // so the same track can be chosen again
     if (track) addCue(track, position());
   });
   const srt = el("button", null, "Save .srt");
@@ -1198,6 +1218,8 @@ function replayCaption(track, cue) {
 }
 
 function splitCaption(track, cue, cursor, time = position()) {
+  endEdit(); // what was typed is a step of its own
+  if (!track.cues.includes(cue)) return;
   const length = cue.end - cue.start;
   if (length < 0.2 || cue.text.trim().length < 2) return setStatus("This caption is too short to split.", true);
   const inside = time >= cue.start + 0.1 && time <= cue.end - 0.1;

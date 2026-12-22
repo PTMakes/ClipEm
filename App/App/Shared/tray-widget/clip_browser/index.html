@@ -81,7 +81,6 @@
         <button id="status-copy" class="link" title="Copy this error">Copy</button>
         <button id="status-report" class="link" title="Send a bug report about this error">Send Bug Report</button>
       </span>
-      <button id="focus-mode" class="toggle" aria-pressed="false" title="Hide side panels (F)">Focus</button>
       <button id="help" title="Keyboard shortcuts and controls (?)" aria-label="Keyboard shortcuts and controls">?</button>
       <button id="open-settings" title="Open ClipEm Settings">Settings</button>
       <button id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
@@ -263,8 +262,23 @@
     </form>
   </dialog>
   <div id="undo-toast" role="status" hidden><span></span> <button>Undo</button></div>
-  <dialog id="guide"><header><strong>Shortcuts and controls</strong><button>Close</button></header>
-    <input type="search" placeholder="Search controls" aria-label="Search controls"><dl></dl></dialog>
+  <dialog id="guide" aria-label="Shortcuts and controls">
+    <header><strong>Shortcuts and controls</strong><button id="guide-close">Close</button></header>
+    <input type="search" placeholder="Search controls" aria-label="Search controls">
+    <p id="guide-note" class="small muted" role="status"></p>
+    <dl></dl>
+    <footer><button id="guide-reset">Reset all keys</button></footer>
+  </dialog>
+  <dialog id="save-problem" aria-labelledby="save-problem-title">
+    <strong id="save-problem-title">Couldn't save this edit</strong>
+    <p></p>
+    <footer>
+      <button value="keep">Keep editing</button>
+      <button value="discard">Discard changes</button>
+      <button value="retry" class="primary">Try again</button>
+      <button value="apply" class="primary">Use on the new file</button>
+    </footer>
+  </dialog>
   <div id="actions" hidden></div>
   <script src="browser.js"></script>
   <script src="layers.js"></script>
@@ -274,6 +288,7 @@
   <script src="inputs.js"></script>
   <script src="captions.js"></script>
   <script src="view.js"></script>
+  <script src="shortcuts.js"></script>
   <script src="workspace.js"></script>
 </body>
 </html>

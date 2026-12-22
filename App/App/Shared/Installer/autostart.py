@@ -28,6 +28,7 @@ from clipem_common import (
 )
 
 RUN_PY = os.path.join(INSTALLER_DIR, "run.py")
+EDITOR_PY = os.path.join(SHARED_DIR, "tray-widget", "clip_browser.py")
 MACOS_LAUNCH_AGENT_LABEL = "com.ptmakes.clipem"
 # The tray widget's AppUserModelID, also stamped on the Start Menu shortcut
 # so Windows names its notifications "ClipEm" - see set_shortcut_app_id.
@@ -36,6 +37,11 @@ WINDOWS_APP_ID = "PTMakes.ClipEm"
 # launch (ensure_start_menu_entry) - e.g. when what the entry carries changes.
 # Kept in run_config.json as "start_menu_registered".
 START_MENU_REGISTRATION = 1
+# The same for the clip editor's own entry ("editor_menu_registered").
+EDITOR_MENU_REGISTRATION = 1
+# The editor window's AppUserModelID (editor-window/main.js), so its taskbar
+# button and a pinned Start Menu entry are one.
+WINDOWS_EDITOR_APP_ID = "ClipEm.Editor"
 # Launches that try it before giving up (until Setup runs again): where it
 # can't work, each try would hold up starting ClipEm for PowerShell.
 START_MENU_MAX_ATTEMPTS = 3
@@ -170,10 +176,11 @@ def _points_at_clipem(name, command):
     return any(launcher.lower() in text for launcher in LEGACY_LAUNCHER_NAMES)
 
 
-def _points_at_this_install(command):
-    """Whether the entry's command runs this install's run.py - as written
+def _points_at_this_install(command, script=None):
+    """Whether the entry's command runs this install's run.py (or script) - as written
     in a .lnk/plist/.desktop file, i.e. possibly XML- or Exec=-escaped."""
-    forms = {RUN_PY, xml_escape(RUN_PY), desktop_exec_arg(RUN_PY)[1:-1]}
+    script = script or RUN_PY
+    forms = {script, xml_escape(script), desktop_exec_arg(script)[1:-1]}
     command = os.path.normcase(command)
     return any(os.path.normcase(form) in command for form in forms)
 
@@ -490,17 +497,86 @@ def ensure_start_menu_entry():
         raise
 
 
+def editor_menu_shortcut_path():
+    """The clip editor's own Start Menu entry, next to ClipEm's."""
+    path = start_menu_shortcut_path()
+    return os.path.join(os.path.dirname(path), "ClipEm Editor.lnk") if path else None
+
+
+def create_editor_menu_shortcut():
+    """Writes the clip editor's Start Menu entry and records it in
+    run_config.json. Returns its path, or None without APPDATA. Raises on
+    failure."""
+    path = editor_menu_shortcut_path()
+    if not path:
+        return None
+    pythonw = _windows_launch_target()[0]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    run_powershell(windows_shortcut_script(path, pythonw, windows_command_line_arg(EDITOR_PY), ROOT_DIR,
+                                           os.path.join(SHARED_DIR, "tray-widget", "ClipEmEditor.ico")),
+                   check=True, capture_output=True)
+    set_shortcut_app_id(path, WINDOWS_EDITOR_APP_ID)
+    config = load_run_config()
+    config["editor_menu_registered"] = EDITOR_MENU_REGISTRATION
+    config.pop("editor_menu_failures", None)
+    save_run_config(config)
+    return path
+
+
+def editor_menu_wanted():
+    """Whether the clip editor gets its own menu entry: unless it was
+    uninstalled in Settings - or ClipEm's own was, and the editor's never
+    asked for."""
+    config = load_run_config()
+    return config.get(f"{SHORTCUT_EDITOR}_shortcut", config.get(f"{SHORTCUT_START_MENU}_shortcut")) is not False
+
+
+def ensure_editor_menu_entry():
+    """Gives an install from before the editor had its own Start Menu /
+    application menu entry one. run.py calls this on each launch. Returns the
+    entry's path when it wrote one, else None. Raises on failure."""
+    system = platform.system()
+    if system not in ("Windows", "Linux") or not editor_menu_wanted():
+        return None
+    if system == "Linux":
+        # A hidden one, for the taskbar's icon, may be there already.
+        if shortcut_state(SHORTCUT_EDITOR) in (SHORTCUT_OURS, SHORTCUT_OTHER):
+            return None
+        return create_linux_editor_entry()
+    config = load_run_config()
+    try:
+        done = int(config.get("editor_menu_registered") or 0)
+        failed = int(config.get("editor_menu_failures") or 0)
+    except (TypeError, ValueError):
+        done = failed = 0
+    if done >= EDITOR_MENU_REGISTRATION or failed >= START_MENU_MAX_ATTEMPTS:
+        return None
+    try:
+        return create_editor_menu_shortcut()
+    except Exception:
+        config = load_run_config()
+        config["editor_menu_failures"] = failed + 1
+        save_run_config(config)
+        raise
+
+
 def remove_start_menu_shortcut():
-    """Removes the Start Menu (Windows) / application menu (Linux) entry if
+    """Removes the Start Menu entries (Windows) / application menu entry
+    (Linux; the editor's: remove_window_desktop_entries) if
     it starts this install (one from another ClipEm folder is left alone)."""
     if platform.system() == "Linux":
         remove_linux_menu_entry()
         return
-    path = start_menu_shortcut_path() if platform.system() == "Windows" else None
-    if not path or not os.path.exists(path):
+    if platform.system() != "Windows":
         return
+    for path, script in ((start_menu_shortcut_path(), RUN_PY), (editor_menu_shortcut_path(), EDITOR_PY)):
+        if path and os.path.exists(path):
+            _remove_windows_menu_shortcut(path, script)
+
+
+def _remove_windows_menu_shortcut(path, script):
     for shortcut, command in _windows_startup_shortcuts(os.path.dirname(path)):
-        if os.path.normcase(shortcut) == os.path.normcase(path) and _points_at_this_install(command):
+        if os.path.normcase(shortcut) == os.path.normcase(path) and _points_at_this_install(command, script):
             try:
                 os.remove(path)
                 print(f"Removed the Start Menu entry {path}")
@@ -592,12 +668,13 @@ def remove_linux_menu_entry():
 # nothing puts it back by itself; installing it clears that.
 # ---------------------------------------------------------------------------
 
-SHORTCUT_START_MENU, SHORTCUT_DESKTOP = "start_menu", "desktop"
+# SHORTCUT_EDITOR: the clip editor's own Start Menu entry.
+SHORTCUT_START_MENU, SHORTCUT_DESKTOP, SHORTCUT_EDITOR = "start_menu", "desktop", "editor_menu"
 # What a shortcut found at its path runs: this install, another ClipEm folder
 # that still exists, a ClipEm folder that's gone (its icon and launch are
 # broken), or nothing there.
 SHORTCUT_OURS, SHORTCUT_OTHER, SHORTCUT_BROKEN, SHORTCUT_MISSING = "ours", "other", "broken", "missing"
-_RUN_PY_IN_COMMAND = re.compile(r'"([^"]*run\.py)"|(\S*run\.py)')
+_SCRIPT_IN_COMMAND = re.compile(r'"([^"]*(?:run|clip_browser)\.py)"|(\S*(?:run|clip_browser)\.py)')
 
 
 def _windows_desktop_dir():
@@ -633,6 +710,8 @@ def shortcut_path(kind):
     system = platform.system()
     if kind == SHORTCUT_START_MENU:
         return {"Windows": start_menu_shortcut_path, "Linux": linux_menu_entry_path}.get(system, lambda: None)()
+    if kind == SHORTCUT_EDITOR:
+        return {"Windows": editor_menu_shortcut_path, "Linux": linux_editor_entry_path}.get(system, lambda: None)()
     if system == "Windows":
         folder = _windows_desktop_dir()
         return os.path.join(folder, "ClipEm.lnk") if folder else None
@@ -657,14 +736,16 @@ def _shortcut_command(path):
 
 def shortcut_state(kind):
     """SHORTCUT_OURS/OTHER/BROKEN/MISSING for the kind's shortcut (MISSING
-    where there's no such shortcut on this system)."""
+    where there's no such shortcut on this system, or it's hidden from menus)."""
     path = shortcut_path(kind)
     if not path or not os.path.exists(path):
         return SHORTCUT_MISSING
     command = _shortcut_command(path)
-    if _points_at_this_install(command):
+    if kind == SHORTCUT_EDITOR and "\nNoDisplay=true" in command:
+        return SHORTCUT_MISSING
+    if _points_at_this_install(command, EDITOR_PY if kind == SHORTCUT_EDITOR else RUN_PY):
         return SHORTCUT_OURS
-    match = _RUN_PY_IN_COMMAND.search(command)
+    match = _SCRIPT_IN_COMMAND.search(command)
     target = match and (match.group(1) or match.group(2))
     if target and not os.path.exists(target):
         return SHORTCUT_BROKEN
@@ -689,6 +770,8 @@ def install_shortcut(kind):
         create_start_menu_shortcut()
     elif kind == SHORTCUT_START_MENU:
         create_linux_menu_entry(find_linux_python_bin(), _linux_icon())
+    elif kind == SHORTCUT_EDITOR:
+        (create_editor_menu_shortcut if system == "Windows" else create_linux_editor_entry)()
     elif system == "Windows":
         pythonw, arguments, icon = _windows_launch_target()
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -716,8 +799,11 @@ def uninstall_shortcut(kind):
     _remember_shortcut(kind, False)
     if not path or shortcut_state(kind) not in (SHORTCUT_OURS, SHORTCUT_BROKEN):
         return False
-    os.remove(path)
-    if kind == SHORTCUT_START_MENU and platform.system() == "Linux":
+    if kind == SHORTCUT_EDITOR and platform.system() == "Linux":
+        write_window_desktop_entry(os.path.basename(path), editor_desktop_entry(hidden=True))  # the taskbar's icon
+    else:
+        os.remove(path)
+    if kind != SHORTCUT_DESKTOP and platform.system() == "Linux":
         _refresh_linux_menus(os.path.dirname(path))
     print(f"Removed the {kind.replace('_', ' ')} shortcut: {path}")
     return True
@@ -748,19 +834,53 @@ def applications_dir():
     return os.path.join(data_home, "applications")
 
 
-def window_desktop_entry(name, script, icon, wm_class):
-    """A hidden .desktop entry for one of ClipEm's own windows: Linux taskbars
-    take a window's icon from the entry matching its class or app id."""
+def window_desktop_entry(name, script, icon, wm_class, menu=()):
+    """A .desktop entry for one of ClipEm's own windows: Linux taskbars take a
+    window's icon from the entry matching its class or app id. Hidden from
+    menus, unless there are lines for one."""
     return "\n".join([
         "[Desktop Entry]",
         "Type=Application",
         f"Name={name}",
-        f"Exec={desktop_exec_arg(sys.executable)} {desktop_exec_arg(script)}",
+        f"Exec={desktop_exec_arg(find_linux_python_bin() if menu else sys.executable)} {desktop_exec_arg(script)}",
         f"Icon={icon}",
         f"StartupWMClass={wm_class}",
-        "NoDisplay=true",
+        *(menu or ["NoDisplay=true"]),
         "Terminal=false",
     ]) + "\n"
+
+
+def linux_editor_entry_path():
+    return os.path.join(applications_dir(), WINDOW_DESKTOP_FILES[0])
+
+
+def editor_desktop_entry(hidden=None):
+    """The clip editor's entry: its window's icon, and its own place in the
+    application menu unless that's hidden (default: editor_menu_wanted)."""
+    hidden = not editor_menu_wanted() if hidden is None else hidden
+    return window_desktop_entry(
+        "ClipEm Editor", EDITOR_PY, os.path.join(SHARED_DIR, "tray-widget", "ClipEmEditor.png"), "clipem-editor",
+        menu=() if hidden else ("Comment=Trim, edit and export your clips",
+                                "Categories=AudioVideo;Video;AudioVideoEditing;"))
+
+
+def create_linux_editor_entry():
+    path = write_window_desktop_entry(WINDOW_DESKTOP_FILES[0], editor_desktop_entry(hidden=False))
+    _refresh_linux_menus(os.path.dirname(path))
+    return path
+
+
+def create_editor_menu_entry():
+    """Setup's: the clip editor in the Start Menu / application menu. Best
+    effort - the tray icon opens it too."""
+    if not editor_menu_wanted():
+        return
+    try:
+        path = create_editor_menu_shortcut() if platform.system() == "Windows" else create_linux_editor_entry()
+        if path:
+            print(f"Added the clip editor to the menu: {path}")
+    except Exception as exc:
+        print(f"Could not add the clip editor to the menu ({exc}) - skipping it.", file=sys.stderr)
 
 
 def write_window_desktop_entry(file_name, content, directory=None):
@@ -829,7 +949,9 @@ def create_shortcut():
     system = platform.system()
     if system == "Windows":
         create_shortcut_windows()
+        create_editor_menu_entry()
     elif system == "Darwin":
         create_shortcut_macos()
     elif system == "Linux":
         create_shortcut_linux()
+        create_editor_menu_entry()

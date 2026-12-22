@@ -420,3 +420,32 @@ def test_a_failure_finishing_a_clip_stays_on_its_worker(monkeypatch, tmp_path):
     monkeypatch.setattr(tray_tracks, "find_ffmpeg", lambda: "ffmpeg")
     monkeypatch.setattr(tray_tracks, "finish_clip", fail)
     tray_tracks.ClipFinisher._finish(str(clip), "snapshot", {"naming": tray_tracks.clip_naming.DEFAULTS})
+
+
+def test_quitting_waits_for_the_clip_being_finished(monkeypatch, tmp_path):
+    release = threading.Event()
+    monkeypatch.setattr(tray_tracks.ClipFinisher, "_finish", staticmethod(lambda *_args: release.wait(10)))
+    finisher = tray_tracks.ClipFinisher(types.SimpleNamespace(snapshot=lambda: "snapshot"), enabled=lambda: True)
+    finisher.on_replay_saved({"savedReplayPath": str(tmp_path / "Replay.mp4")})
+    assert finisher.wait(0.05) is False
+    release.set()
+    assert finisher.wait(5) is True
+
+
+def test_a_clip_left_half_finished_is_finished_at_the_next_start(monkeypatch, tmp_path):
+    left, done, busy = (tmp_path / f"{name}.mp4" for name in ("left", "done", "busy"))
+    for clip in (left, done, busy):
+        clip.write_bytes(b"x")
+        assert tray_tracks.clip_claim.claim(str(clip), "tray")
+    tray_tracks.clip_claim.note(str(done), str(done), tray_tracks.clip_claim.DONE)
+    assert tray_tracks.clip_claim.unfinished("tray", lambda pid: True) == []  # that tray is still at it
+    finished = []
+    monkeypatch.setattr(tray_tracks, "find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(tray_tracks.clip_post, "read_state", lambda **_k: None)
+    monkeypatch.setattr(tray_tracks, "finish_interrupted", lambda path, *_a: finished.append(path))
+    busy.unlink()
+    finisher = tray_tracks.ClipFinisher(None, enabled=lambda: True)
+    finisher.resume_unfinished(alive=lambda pid: False)
+    assert finisher.wait(5)
+    assert len(finished) == 1 and not left.exists() and os.path.isfile(finished[0])  # named, and given its copies
+    assert tray_tracks.clip_claim.unfinished("tray", lambda pid: False) == []

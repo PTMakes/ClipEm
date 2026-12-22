@@ -1167,3 +1167,7 @@ def test_a_file_used_while_the_cache_is_pruned_stays(tmp_path, monkeypatch):
 
     monkeypatch.setattr(clip_edit.os, "scandir", scandir)
     assert clip_edit.prune_cache(str(tmp_path), now=now) == (0, 0) and path.exists()
+
+
+def test_filter_times_keep_their_milliseconds_in_a_long_clip():
+    assert clip_edit._s(1234.567) == "1234.567" and clip_edit._s(3600.0) == "3600" and clip_edit._s(0) == "0"

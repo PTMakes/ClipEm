@@ -345,7 +345,8 @@ def test_a_click_on_the_scrub_bar_jumps_to_that_spot(preview):
     preview.scrub.event_generate("<ButtonRelease-1>", x=x, y=5)
     assert preview.scrub_var.get() == pytest.approx(expected, abs=0.02)
     assert _FakeFrames.made[-1].args[1] == pytest.approx(expected, abs=0.02)  # the frame there
-    assert preview.poster  # was paused: stays paused there
+    # Was paused, stays paused: playing only until that frame is shown, which may be done already.
+    assert preview.poster or not preview.playing
 
 
 def test_seeking_while_playing_carries_on_playing(preview):

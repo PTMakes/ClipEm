@@ -156,13 +156,13 @@ def start_editor_window(url, profile_dir, exe=None, extra_args=()):
         raise RuntimeError("ClipEm's editor window isn't installed - run Setup, or set CLIPEM_EDITOR_WINDOW.")
     port = _free_port()
     cmd = [arg if not arg.startswith("--clipem-profile=") else f"--clipem-profile={profile_dir}"
-           for arg in clip_browser.window_command(exe, url)]
+           for arg in clip_browser.window_command(exe)]
     cmd += [f"--remote-debugging-port={port}", "--mute-audio", *NO_THROTTLING, *extra_args]
     if sys.platform.startswith("linux"):
         # No display, and no GPU then: without --disable-gpu, video frames and
         # some canvases never reach a screenshot.
         cmd += ["--ozone-platform=headless", "--disable-gpu"]
-    proc = subprocess.Popen(cmd, env=clip_browser.window_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(cmd, env=clip_browser.window_env(url), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.monotonic() + START_SECONDS
     while True:
         try:

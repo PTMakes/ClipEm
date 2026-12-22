@@ -8,6 +8,7 @@ tray widget reaches it by putting App/Shared/Installer on sys.path.
 """
 
 import atexit
+import contextlib
 import hashlib
 import json
 import logging
@@ -500,20 +501,52 @@ def outlive_parent():
             pass
 
 
+@contextlib.contextmanager
+def _lock_guard(lock_path):
+    """One process at a time: held while an instance lock is looked at and
+    taken, or two starting together could both take it. Goes on without after
+    a few seconds, or where the file can't be locked."""
+    try:
+        guard = open(lock_path + ".guard", "a+b")  # noqa: SIM115
+    except OSError:
+        yield
+        return
+    with guard:
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+
+                    guard.seek(0)
+                    msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.02)
+        yield  # closing the file lets go of it
+
+
 def acquire_instance_lock(lock_path):
     """True if no other live process holds lock_path (a pid file), in which
     case it's now ours and removed again at exit. False if another process
     that's still running owns it."""
-    try:
-        with open(lock_path, "r", encoding="utf-8") as f:
-            old_pid = int(f.read().strip())
-    except (ValueError, OSError):
-        old_pid = None
-    if old_pid and old_pid != os.getpid() and holds_lock(old_pid, lock_path):
-        return False
+    with _lock_guard(lock_path):
+        try:
+            with open(lock_path, "r", encoding="utf-8") as f:
+                old_pid = int(f.read().strip())
+        except (ValueError, OSError):
+            old_pid = None
+        if old_pid and old_pid != os.getpid() and holds_lock(old_pid, lock_path):
+            return False
 
-    with open(lock_path, "w", encoding="utf-8") as f:
-        f.write(str(os.getpid()))
+        with open(lock_path, "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
 
     atexit.register(release_instance_lock, lock_path)
     return True

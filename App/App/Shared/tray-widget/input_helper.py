@@ -28,7 +28,7 @@ SETUP_SCRIPT = os.path.join(SHARED_DIR, "Installer", "Scripts", "clipem-input-se
 GROUP = "clipem-input"
 RULE_PATH = "/etc/udev/rules.d/70-clipem-input.rules"
 INPUT_DIR = "/dev/input"
-SETGID_MODE = 0o2755
+SETGID_MODE = 0o2750  # and an ACL entry for who set it up: other users can't run it
 
 
 class SetupError(Exception):
@@ -44,7 +44,7 @@ def sha256(path):
 
 
 def helper_state(path=input_capture.HELPER_PATH, stat=os.lstat):
-    """"missing", "ok" (root:clipem-input, 2755, a plain file), or what's wrong."""
+    """"missing", "ok" (root:clipem-input, 2750, a plain file), or what's wrong."""
     try:
         st = stat(path)
     except OSError:
@@ -56,7 +56,7 @@ def helper_state(path=input_capture.HELPER_PATH, stat=os.lstat):
     if not stat_mode.S_ISREG(st.st_mode):
         return "not a plain file"
     if st.st_uid != 0 or group != GROUP or (st.st_mode & 0o7777) != SETGID_MODE:
-        return f"owner {st.st_uid}:{group}, mode {st.st_mode & 0o7777:o} (should be 0:{GROUP}, 2755)"
+        return f"owner {st.st_uid}:{group}, mode {st.st_mode & 0o7777:o} (should be 0:{GROUP}, 2750)"
     return "ok"
 
 
@@ -127,19 +127,19 @@ def needs_setup(keys, state=None):
     return "allow" if state["allow"] != "ok" else None
 
 
-def _pkexec(args, run, which):
+def _pkexec(args, run, which, not_done="Not set up", failed="Couldn't set up the key helper"):
     pkexec = which("pkexec")
     if not pkexec:
-        raise SetupError("pkexec isn't installed (polkit) - it asks for the password ClipEm needs to set this up.")
+        raise SetupError("pkexec isn't installed (polkit) - it asks for the password this needs.")
     try:
         result = run([pkexec, "/bin/bash", SETUP_SCRIPT, *args], capture_output=True, text=True, timeout=300)
     except (OSError, subprocess.SubprocessError) as exc:
         raise SetupError(f"Couldn't run the setup: {exc}") from exc
     if result.returncode in (126, 127) and not result.stderr.strip().startswith("clipem-input-setup"):
-        raise SetupError("Not set up - the password wasn't given.")
+        raise SetupError(f"{not_done} - the password wasn't given.")
     if result.returncode != 0:
         detail = (result.stderr.strip().splitlines() or ["it failed"])[-1]
-        raise SetupError(f"Couldn't set up the key helper: {detail}")
+        raise SetupError(f"{failed}: {detail}")
 
 
 def setup(keys, how="install", run=subprocess.run, which=shutil.which):
@@ -158,4 +158,4 @@ def setup(keys, how="install", run=subprocess.run, which=shutil.which):
 
 
 def remove(run=subprocess.run, which=shutil.which):
-    _pkexec(["remove"], run, which)
+    _pkexec(["remove"], run, which, "Not removed", "Couldn't remove the key helper")

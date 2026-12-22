@@ -325,6 +325,7 @@ $("main").addEventListener("drop", (e) => {
 // trimmed off would show up again.
 function moveClipState() {
   return { start: ed.clip_start, trim: [...ed.trim], cuts: ed.cuts.map((c) => [...c]), length: duration(),
+    markers: [...ed.markers],
     regions: ed.tracks.map((t) => t.regions.map((r) => [r.start, r.end])),
     cues: ed.captions ? ed.captions.tracks.map((t) => t.cues.map((c) => [c.start, c.end])) : [] };
 }
@@ -333,6 +334,7 @@ function moveClip(base, to) {
   const shift = to - base.start;
   ed.clip_start = to;
   ed.cuts = base.cuts.map(([a, b]) => [a + shift, b + shift]);
+  ed.markers = base.markers.map((at) => round3(Math.max(0, at + shift)));
   ed.tracks.forEach((track, t) => track.regions.forEach((region, r) => {
     [region.start, region.end] = base.regions[t][r].map((v) => round3(v + shift));
   }));

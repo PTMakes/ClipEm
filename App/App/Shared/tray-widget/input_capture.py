@@ -439,7 +439,7 @@ class XInputPads:
     def _release(self):
         changes = [("button", button, False) for button, down in self._down.items() if down]
         self._down = dict.fromkeys(XINPUT_BUTTONS, False)
-        return changes
+        return changes + self._axes.changes(dict.fromkeys(("LX", "LY", "RX", "RY", "LT", "RT"), 0.0), self._clock())
 
     def close(self):
         pass
@@ -507,6 +507,7 @@ class EvdevPads:
         self._devices = devices
         self._clock = clock
         self._queue = collections.deque()
+        self._down = {}  # fd: the buttons held on it
         self._stop = threading.Event()
         self._axes = AxisFilter()
         self._thread = threading.Thread(target=self._read, daemon=True)
@@ -546,6 +547,7 @@ class EvdevPads:
                 except OSError:  # unplugged
                     os.close(fd)
                     open_fds.pop(fd, None)
+                    self._queue.append((fd, None, 0, 0, {}))  # poll() lets go of what it held
                     continue
                 for offset in range(0, len(data) - _EVENT.size + 1, _EVENT.size):
                     _sec, _usec, kind, code, value = _EVENT.unpack_from(data, offset)
@@ -556,7 +558,12 @@ class EvdevPads:
     def poll(self):
         changes, axes = [], {}
         while self._queue:
-            _fd, kind, code, value, ranges = self._queue.popleft()
+            fd, kind, code, value, ranges = self._queue.popleft()
+            first = len(changes)
+            if kind is None:  # unplugged
+                changes += [("button", button, False) for button in sorted(self._down.pop(fd, ()))]
+                axes.update(dict.fromkeys(EVDEV_AXES.values(), 0.0))
+                continue
             if kind == EV_KEY and code in EVDEV_BUTTONS:
                 changes.append(("button", EVDEV_BUTTONS[code], value != 0))
             elif kind == EV_ABS and code in (ABS_HAT0X, ABS_HAT0Y):
@@ -572,6 +579,9 @@ class EvdevPads:
                     centred = fraction * 2 - 1
                     centred = -centred if axis in ("LY", "RY") else centred  # evdev's down is +
                     axes[axis] = 0.0 if abs(centred) < DEADZONE else centred
+            held = self._down.setdefault(fd, set())
+            for _kind, button, down in changes[first:]:
+                (held.add if down else held.discard)(button)
         return changes + self._axes.changes(axes, self._clock())
 
     def close(self):

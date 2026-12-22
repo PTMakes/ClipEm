@@ -744,10 +744,16 @@ def gate_presets(noise_db, speech_db):
     return presets
 
 
+def _s(seconds):
+    """Seconds for a filter, to the millisecond. (":g" keeps 6 digits: past
+    1000 s that's 10 ms steps.)"""
+    return f"{seconds:.3f}".rstrip("0").rstrip(".") or "0"
+
+
 def _fade_filters(fade_in, fade_out, start, end):
     """Audio fades of the stretch from start to end, in the stream's time."""
-    filters = [f"afade=t=in:st={start:g}:d={fade_in:g}"] if fade_in else []
-    return filters + ([f"afade=t=out:st={max(start, end - fade_out):g}:d={fade_out:g}"] if fade_out else [])
+    filters = [f"afade=t=in:st={_s(start)}:d={_s(fade_in)}"] if fade_in else []
+    return filters + ([f"afade=t=out:st={_s(max(start, end - fade_out))}:d={_s(fade_out)}"] if fade_out else [])
 
 
 def _track_chain(track, duration, span=None, clip_start=0.0):
@@ -763,12 +769,12 @@ def _track_chain(track, duration, span=None, clip_start=0.0):
         filters.append(MONO_PAN)
     offset = track["offset"]
     if offset < 0:
-        filters += [f"atrim=start={-offset:g}", "asetpts=PTS-STARTPTS"]
+        filters += [f"atrim=start={_s(-offset)}", "asetpts=PTS-STARTPTS"]
     delay = max(offset, 0.0) + clip_start
     if delay > 0:
         filters.append(f"adelay=delays={round(delay * 1000)}:all=1")
-    filters.append(f"apad=whole_dur={duration:g}")
-    filters.append(f"atrim=end={duration:g}")
+    filters.append(f"apad=whole_dur={_s(duration)}")
+    filters.append(f"atrim=end={_s(duration)}")
     filters += _gain_filters(track)
     if span and not track["muted"]:
         filters += _fade_filters(track.get("fade_in"), track.get("fade_out"), *span)
@@ -787,7 +793,7 @@ def _gain_filters(track):
 def _region_filters(track, channel):
     """The volume changes on both channels (None), or on just one."""
     return [
-        f"volume=enable='between(t,{region['start']:g},{region['end']:g})':volume={_gain(region['db'])}"
+        f"volume=enable='between(t,{_s(region['start'])},{_s(region['end'])})':volume={_gain(region['db'])}"
         for region in track["regions"] if region["db"] and region.get("channel") == channel
     ]
 
@@ -843,14 +849,14 @@ def _cut(graph, label, keep, audio):
     for number, (part, (start, end)) in enumerate(zip(parts, keep, strict=True)):
         out = graph.label("p")
         if audio:
-            filters = [f"atrim=start={start:g}:end={end:g}", "asetpts=PTS-STARTPTS"]
+            filters = [f"atrim=start={_s(start)}:end={_s(end)}", "asetpts=PTS-STARTPTS"]
             length = end - start
             if number > 0:
-                filters.append(f"afade=t=in:d={JOIN_FADE_SECONDS:g}")
+                filters.append(f"afade=t=in:d={_s(JOIN_FADE_SECONDS)}")
             if number < len(keep) - 1:
-                filters.append(f"afade=t=out:st={max(0.0, length - JOIN_FADE_SECONDS):g}:d={JOIN_FADE_SECONDS:g}")
+                filters.append(f"afade=t=out:st={_s(max(0.0, length - JOIN_FADE_SECONDS))}:d={_s(JOIN_FADE_SECONDS)}")
         else:
-            filters = [f"trim=start={start:g}:end={end:g}", "setpts=PTS-STARTPTS"]
+            filters = [f"trim=start={_s(start)}:end={_s(end)}", "setpts=PTS-STARTPTS"]
         graph.add([part], filters, [out])
         pieces.append(out)
     if len(pieces) == 1:
@@ -874,7 +880,7 @@ def input_args(source, project):
     args = ["-i", source]
     for _layer, item, asset in layer_inputs(project):
         if asset["kind"] == "image":
-            args += ["-loop", "1", "-framerate", str(IMAGE_RATE), "-t", f"{item['out'] - item['in']:g}"]
+            args += ["-loop", "1", "-framerate", str(IMAGE_RATE), "-t", f"{_s(item['out'] - item['in'])}"]
         args += ["-i", asset["path"]]
     for key in FRAME_KEYS:
         frames = project.get(key)
@@ -899,7 +905,7 @@ def _add_input_overlay(graph, label, project):
         if not frames:
             continue
         picture = graph.label("k")
-        graph.add([f"{number}:v:0"], [f"setpts=PTS-STARTPTS+{frames['start']:g}/TB", "format=yuva420p"], [picture])
+        graph.add([f"{number}:v:0"], [f"setpts=PTS-STARTPTS+{_s(frames['start'])}/TB", "format=yuva420p"], [picture])
         out = graph.label("v")
         graph.add([label, picture], [f"overlay=x={int(frames['x'])}:y={int(frames['y'])}:eof_action=pass"], [out])
         label = out
@@ -918,7 +924,7 @@ def item_box(item, asset, width, height):
 
 def _slide(start, seconds, begin, end):
     """An overlay position running from begin to end over the transition."""
-    return f"if(lt(t,{start + seconds:g}),{end}+({begin}-({end}))*(1-(t-{start:g})/{seconds:g}),{end})"
+    return f"if(lt(t,{_s(start + seconds)}),{end}+({begin}-({end}))*(1-(t-{_s(start)})/{seconds:g}),{end})"
 
 
 def _item_position(item, left, top, out_w, out_h, width, height):
@@ -952,20 +958,20 @@ def _add_overlays(graph, label, project, info):
             continue
         start, end = item["start"], item_end(item)
         out_w, out_h, left, top = item_box(item, asset, info["width"], info["height"])
-        filters = [] if asset["kind"] == "image" else [f"trim=start={item['in']:g}:end={item['out']:g}"]
-        filters += [f"setpts=PTS-STARTPTS+{start:g}/TB", f"scale={out_w}:{out_h}:flags=lanczos", "format=yuva420p"]
+        filters = [] if asset["kind"] == "image" else [f"trim=start={_s(item['in'])}:end={_s(item['out'])}"]
+        filters += [f"setpts=PTS-STARTPTS+{_s(start)}/TB", f"scale={out_w}:{out_h}:flags=lanczos", "format=yuva420p"]
         fade_in = max(item["fade_in"], item["transition_s"] if item["transition"] == "crossfade" else 0.0)
         if fade_in:
-            filters.append(f"fade=t=in:st={start:g}:d={fade_in:g}:alpha=1")
+            filters.append(f"fade=t=in:st={_s(start)}:d={_s(fade_in)}:alpha=1")
         if item["fade_out"]:
-            filters.append(f"fade=t=out:st={end - item['fade_out']:g}:d={item['fade_out']:g}:alpha=1")
+            filters.append(f"fade=t=out:st={_s(end - item['fade_out'])}:d={_s(item['fade_out'])}:alpha=1")
         if item["opacity"] < 1:
             filters.append(f"colorchannelmixer=aa={item['opacity']:g}")
         picture = graph.label("o")
         graph.add([f"{number}:v:0"], filters, [picture])
         out = graph.label("v")
         x, y = _item_position(item, left, top, out_w, out_h, info["width"], info["height"])
-        graph.add([label, picture], [f"overlay=x={x}:y={y}:eof_action=pass:enable='between(t,{start:g},{end:g})'"],
+        graph.add([label, picture], [f"overlay=x={x}:y={y}:eof_action=pass:enable='between(t,{_s(start)},{_s(end)})'"],
                   [out])
         label = out
     return label
@@ -979,13 +985,13 @@ def _add_layer_sound(graph, project, duration):
         if layer["muted"] or not (asset["has_audio"] or asset["kind"] == "audio"):
             continue
         filters = ["aformat=sample_rates=48000:channel_layouts=stereo",
-                   f"atrim=start={item['in']:g}:end={item['out']:g}", "asetpts=PTS-STARTPTS"]
+                   f"atrim=start={_s(item['in'])}:end={_s(item['out'])}", "asetpts=PTS-STARTPTS"]
         if item["volume_db"]:
             filters.append(f"volume={_gain(item['volume_db'])}")
         filters += _fade_filters(*_sound_fades(layer, item), 0.0, item["out"] - item["in"])
         if item["start"]:
             filters.append(f"adelay=delays={round(item['start'] * 1000)}:all=1")
-        filters += [f"apad=whole_dur={duration:g}", f"atrim=end={duration:g}"]
+        filters += [f"apad=whole_dur={_s(duration)}", f"atrim=end={_s(duration)}"]
         piece = graph.label("a")
         graph.add([f"{number}:a:0"], filters, [piece])
         pieces.setdefault(layer["id"], (layer, []))[1].append(piece)
@@ -1070,8 +1076,8 @@ def build_graph(project, info, video_height=None, audio="tracks", with_video=Tru
         after = round(duration - clip_start - info["duration"], 3)
         if clip_start or after > 0:  # black where the timeline has no clip
             base = graph.label("b")
-            pad = [f"start_mode=add:start_duration={clip_start:g}"] if clip_start else []
-            pad += [f"stop_mode=add:stop_duration={after:g}"] if after > 0 else []
+            pad = [f"start_mode=add:start_duration={_s(clip_start)}"] if clip_start else []
+            pad += [f"stop_mode=add:stop_duration={_s(after)}"] if after > 0 else []
             graph.add(["0:v:0"], [f"tpad=color=black:{':'.join(pad)}"], [base])
         video = _cut(graph, _add_input_overlay(graph, _add_overlays(graph, base, project, info), project), keep,
                      audio=False)
@@ -1080,10 +1086,10 @@ def build_graph(project, info, video_height=None, audio="tracks", with_video=Tru
         if crop:
             post.append(f"crop={crop['w']}:{crop['h']}:{crop['x']}:{crop['y']}")
         if project.get("fade_in"):
-            post.append(f"fade=t=in:st=0:d={project['fade_in']:g}")
+            post.append(f"fade=t=in:st=0:d={_s(project['fade_in'])}")
         if project.get("fade_out"):
-            post.append(f"fade=t=out:st={max(0.0, kept_duration(project) - project['fade_out']):g}"
-                        f":d={project['fade_out']:g}")
+            post.append(f"fade=t=out:st={_s(max(0.0, kept_duration(project) - project['fade_out']))}"
+                        f":d={_s(project['fade_out'])}")
         if video_height:
             post.append(f"scale=-2:{int(video_height)}:flags=lanczos")
         post += ["format=nv12", "hwupload"] if upload else ["format=yuv420p"]
@@ -1548,10 +1554,28 @@ class ExportJob:
         self._lock = threading.Lock()
         self._proc = None
         self._cancel = False
+        self._reserved = False
         self.status = {"state": "idle", "message": "", "progress": 0.0, "files": []}
 
     def running(self):
         return self.status["state"] == "running"
+
+    def reserve(self):
+        """Counts as running from now, while the export is prepared: start()
+        or release() has to follow. False if one is running already."""
+        with self._lock:
+            if self.running():
+                return False
+            self._reserved, self._cancel = True, False
+            self.status = {"state": "running", "message": "Preparing...", "progress": 0.0, "files": []}
+        return True
+
+    def release(self):
+        """Gives up a reservation that start() hasn't used."""
+        with self._lock:
+            if self._reserved:
+                self._reserved = False
+                self.status = {"state": "idle", "message": "", "progress": 0.0, "files": []}
 
     def start(self, steps, outputs, total_seconds, cleanup=(), on_done=None, fallback=None):
         """steps: [(command, label, weight)] writing to the partial paths in
@@ -1559,9 +1583,11 @@ class ExportJob:
         all in place. fallback: steps to try if those fail (a hardware encoder
         that won't open). Returns False if one is already running."""
         with self._lock:
-            if self.running():
+            if self.running() and not self._reserved:
                 return False
-            self._cancel = False
+            if not self._reserved:  # else it may have been cancelled while it was prepared
+                self._cancel = False
+            self._reserved = False
             self.status = {"state": "running", "message": "Starting...", "progress": 0.0, "files": []}
         threading.Thread(target=self._run, args=(steps, outputs, total_seconds, cleanup, on_done, fallback),
                          daemon=True).start()

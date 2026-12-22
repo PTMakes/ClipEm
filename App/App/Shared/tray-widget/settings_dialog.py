@@ -77,6 +77,7 @@ from app_window import ICON_DIR, SETTINGS_ICON, style_app_window, use_windows_ap
 from autostart import (  # noqa: E402
     SHORTCUT_BROKEN,
     SHORTCUT_DESKTOP,
+    SHORTCUT_EDITOR,
     SHORTCUT_OTHER,
     SHORTCUT_OURS,
     SHORTCUT_START_MENU,
@@ -214,6 +215,64 @@ def remove_key_helper(log=print):
     except input_helper.SetupError as exc:
         log(f"The input overlay's key helper is still installed ({exc}) - "
             "remove it with: sudo bash clipem-input-setup.sh remove")
+
+
+class KeyHelperRow(tk.Frame):
+    """Settings > Input Overlay, on Linux while the key helper is set up: says
+    so, with a button that removes it. That also switches recording off (in
+    run_config too, not only on Save): it can't see keys without the helper,
+    and Save would ask to set it up again."""
+
+    def __init__(self, parent, form, px=lambda n: n):
+        super().__init__(parent)
+        self.form = form
+        self.label = tk.Label(self, text="Key helper (clipem-keys): installed on this PC")
+        self.label.pack(side="left")
+        self.button = tk.Button(self, text="Remove Key Helper...", command=self.remove)
+        self.button.pack(side="left", padx=(px(8), 0))
+        self._pady = (px(8), 0)
+        self.refresh()
+
+    def refresh(self):
+        if key_helper_installed():
+            self.pack(anchor="w", pady=self._pady)
+        else:
+            self.pack_forget()
+
+    def remove(self):
+        import input_helper
+
+        window = self.winfo_toplevel()
+        recording = bool(self.form.record_var.get() or self.form.settings["record"])
+        if not popups.askyesno(
+                "Input Overlay", "Remove ClipEm's key helper, its list of allowed keys and its access to keyboards "
+                "and mice? The system asks for your password."
+                + (" Recording for the input overlay is switched off too." if recording else "")
+                + " Turning recording on again offers to set it up again.", parent=window):
+            return
+        self.button.config(state="disabled", text="Removing...")
+        run_in_background(window, input_helper.remove, self._removed)
+
+    def _removed(self, _result, error):
+        self.button.config(state="normal", text="Remove Key Helper...")
+        if error is not None:
+            log.error(f"The key helper wasn't removed: {error}")
+            popups.showerror("Input Overlay", str(error), parent=self.winfo_toplevel())
+            self.refresh()
+            return
+        log.info("Removed the input overlay's key helper")
+        self.form.record_var.set(False)
+        self.form.set_status(None)
+        self.form.settings = {**self.form.settings, "record": False}
+        self.refresh()
+        try:
+            run_config = load_run_config()
+            if (run_config.get("input_overlay") or {}).get("record"):
+                run_config["input_overlay"] = {**run_config["input_overlay"], "record": False}
+                save_run_config(run_config)
+        except Exception as exc:
+            popups.showerror("Save Failed", "The key helper is removed, but switching recording off couldn't be "
+                                            f"saved: {exc}", parent=self.winfo_toplevel())
 
 
 def uninstall_clipem(log=print, pid=None):
@@ -1144,7 +1203,8 @@ def open_dialog(start_tab=None, highlight=()):
         overlay_form_row, run_config.get("input_overlay"), px=px,
         confirm=lambda title, text: popups.askyesno(title, text, parent=root),
         overlay_needs=lambda: overlay_needs(), on_change=lambda: overlay_editor.keys_changed())
-    overlay_form.pack(side="left")
+    overlay_form.pack(anchor="w")
+    key_helper_row = KeyHelperRow(overlay_form_row, overlay_form, px=px)
     highlightable("input_overlay", overlay_form, TAB_OVERLAY)
     next_row += 1
 
@@ -1662,6 +1722,7 @@ def open_dialog(start_tab=None, highlight=()):
     # Like autostart: each shortcut's buttons act straight away, and only
     # the ones that apply are shown.
     shortcut_kinds = [(kind, name) for kind, name in ((SHORTCUT_START_MENU, "Start Menu"),
+                                                      (SHORTCUT_EDITOR, "Editor Start Menu"),
                                                       (SHORTCUT_DESKTOP, "Desktop"))
                       if shortcut_path(kind)]
     if shortcut_kinds:
@@ -2296,6 +2357,7 @@ def open_dialog(start_tab=None, highlight=()):
             popups.showerror("Save Failed", f"Couldn't save screen-detection and disk-space settings: {exc}")
             return
         set_up_key_helper(overlay_settings)
+        key_helper_row.refresh()
         overlay_editor.mark_saved(overlay_settings["keys"], overlay_settings["controller"])
         # The editor and the tray menu pick the colors up themselves (they
         # poll run_config); this window is rebuilt with them once it closes.
@@ -2313,10 +2375,28 @@ def open_dialog(start_tab=None, highlight=()):
         else:
             finish_save(outcome)
 
+    def offer_key_helper_removal(why):
+        """Taking the key helper off the system again, once nothing uses it."""
+        if not popups.askyesno("Input Overlay", f"{why} ClipEm's key helper is still installed, and any program you "
+                                                "run could start it and see the allowed keys. Remove it? The system "
+                                                "asks for your password. Turning recording on again sets it up again.",
+                               parent=root):
+            return
+        remove_key_helper(log=log.info)
+        if key_helper_installed():
+            popups.showerror("Input Overlay", "The key helper wasn't removed. Remove Key Helper, in this tab, tries "
+                                              "again; logs/settings.log says what happened.", parent=root)
+
     def set_up_key_helper(overlay_settings):
         """On Linux, the key helper the overlay records with - set up, or its
         allow list brought up to date, with the user's say and password."""
-        if not (sys.platform.startswith("linux") and overlay_settings["record"] and overlay_settings["keys"]):
+        if not sys.platform.startswith("linux"):
+            return
+        if not (overlay_settings["record"] and overlay_settings["keys"]):
+            before = overlay_form.settings  # as they were when this window opened
+            if before["record"] and before["keys"] and key_helper_installed():
+                offer_key_helper_removal("Keys aren't recorded now.")
+                overlay_form.settings = overlay_settings  # asked once
             return
         import input_helper
 
@@ -2327,7 +2407,8 @@ def open_dialog(start_tab=None, highlight=()):
         if how == "install":
             text = ("To see the allowed keys on Linux, ClipEm sets up its key helper, clipem-keys: it alone may read "
                     "keyboards and mice, and it reports only these keys: " + keys + ". You aren't added to any "
-                    "group. The system asks for your password. Set it up now?")
+                    "group. While it's set up, any program you run could start it and see those keys too; Remove "
+                    "Key Helper, in this tab, takes it off again. The system asks for your password. Set it up now?")
         else:
             text = f"The key helper's list of allowed keys needs updating to: {keys}. The system asks for your password."
         if not popups.askyesno("Input Overlay", text, parent=root):

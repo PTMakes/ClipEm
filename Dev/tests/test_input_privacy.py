@@ -156,21 +156,6 @@ def test_the_input_group_warning(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def tk_root():
-    tk = pytest.importorskip("tkinter")
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no display")
-    root.withdraw()
-    yield root
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-
-
 def test_the_form_saves_what_it_shows(tk_root):
     form = input_overlay_form.InputOverlayForm(tk_root, {"record": True, "keys": ["W", "A"], "controller": True})
     value = form.value()
@@ -204,7 +189,6 @@ def test_all_the_keys_fit_the_limit(tk_root):
     form = input_overlay_form.InputOverlayForm(tk_root, {"keys": []})
     form.use_selection("all")
     assert form.keys == list(input_capture.KEYS) and len(form.keys) <= input_capture.MAX_KEYS
-
 
 
 def test_quick_selections_are_ticked_when_all_their_keys_are_and_x_clears_them(tk_root):

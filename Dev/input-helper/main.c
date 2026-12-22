@@ -5,7 +5,8 @@
  * Reading a keyboard's /dev/input/event* node sees every key typed, which
  * is why the session user can't, and why ClipEm doesn't add them to the
  * "input" group (every program they run could then read every key). This
- * helper is installed setgid clipem-input (mode 2755, owned by root), and a
+ * helper is installed setgid clipem-input (mode 2750, owned by root, and
+ * only the user who set it up may run it), and a
  * udev rule (70-clipem-input.rules) gives that group read access to
  * keyboards and mice. So only this program - whose source this is - can
  * read them, and it:

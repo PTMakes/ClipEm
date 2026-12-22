@@ -109,7 +109,31 @@ echo "ClipEm install directory: $ROOT_DIR"
 
 MANIFEST_JSON=""
 MANIFEST_SIG=""
-trap 'rm -f "$MANIFEST_JSON" "$MANIFEST_SIG"' EXIT
+STAGING=""
+trap 'rm -f "$MANIFEST_JSON" "$MANIFEST_SIG"; [ -z "$STAGING" ] || rm -rf "$STAGING"' EXIT
+
+# Unpacked next to where it goes and only then moved there, whole: a run that's
+# stopped halfway leaves nothing the next one would take for installed.
+new_staging() {
+    # $1 = the folder it goes in
+    mkdir -p "$1"
+    rm -rf "$1"/.clipem-staging-*
+    STAGING="$(mktemp -d "$1/.clipem-staging-XXXXXX")"
+}
+
+unpack_into() {
+    # $1 = .tar.gz, $2 = the folder its top-level folders go in
+    local entry name
+    new_staging "$2"
+    tar -xzf "$1" -C "$STAGING"
+    for entry in "$STAGING"/*; do
+        name="$(basename "$entry")"
+        rm -rf "${2:?}/$name"
+        mv "$entry" "$2/$name"
+    done
+    rm -rf "$STAGING"
+    STAGING=""
+}
 
 ensure_manifest() {
     if [ -n "$MANIFEST_JSON" ]; then
@@ -190,7 +214,7 @@ sha256_verify() {
 # under the tray widget's compiled dependencies with the next distro upgrade.
 
 PYTHON_BIN="${APP_DIR}/Linux/python/bin/python3"
-if [ ! -x "$PYTHON_BIN" ]; then
+if [ ! -x "$PYTHON_BIN" ] || ! "$PYTHON_BIN" -c 'import json, zipfile' >/dev/null 2>&1; then
     echo "Fetching ClipEm's portable Python (one-time, ~30MB, stays inside App/Linux/python)..."
     ensure_manifest
     URL="$(manifest_linux_python_field url)"
@@ -200,7 +224,7 @@ if [ ! -x "$PYTHON_BIN" ]; then
     TMP_PY="$(mktemp)"
     curl -L --fail -o "$TMP_PY" "$URL"
     sha256_verify "$TMP_PY" "$EXPECTED_SHA256"
-    tar -xzf "$TMP_PY" -C "${APP_DIR}/Linux"
+    unpack_into "$TMP_PY" "${APP_DIR}/Linux"
     rm -f "$TMP_PY"
 fi
 echo "Using Python: $PYTHON_BIN"
@@ -237,7 +261,7 @@ if [ ! -x "${APP_DIR}/Linux/obs-install/bin/obs" ]; then
     TMP_OBS="$(mktemp)"
     fetch_and_verify obs "$TMP_OBS"
     mkdir -p "${APP_DIR}/Linux"
-    tar -xzf "$TMP_OBS" -C "${APP_DIR}/Linux"
+    unpack_into "$TMP_OBS" "${APP_DIR}/Linux"
     rm -f "$TMP_OBS"
     OBS_FRESHLY_FETCHED=1
 fi
@@ -249,7 +273,7 @@ if [ ! -x "${APP_DIR}/Linux/ffmpeg/bin/ffmpeg" ]; then
     TMP_FFMPEG="$(mktemp)"
     fetch_and_verify ffmpeg "$TMP_FFMPEG"
     mkdir -p "${APP_DIR}/Linux"
-    tar -xzf "$TMP_FFMPEG" -C "${APP_DIR}/Linux"
+    unpack_into "$TMP_FFMPEG" "${APP_DIR}/Linux"
     rm -f "$TMP_FFMPEG"
 fi
 
@@ -259,12 +283,23 @@ if [ ! -f "${APP_DIR}/Shared/Installer/setup.py" ]; then
     echo "Fetching shared ClipEm resources..."
     TMP_SHARED="$(mktemp)"
     fetch_and_verify shared "$TMP_SHARED"
-    mkdir -p "$APP_DIR"
+    new_staging "$APP_DIR"
     if command -v unzip >/dev/null 2>&1; then
-        unzip -q -o "$TMP_SHARED" -d "$APP_DIR"
+        unzip -q -o "$TMP_SHARED" -d "$STAGING"
     else
-        "$PYTHON_BIN" -c "import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$TMP_SHARED" "$APP_DIR"
+        "$PYTHON_BIN" -c "import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$TMP_SHARED" "$STAGING"
     fi
+    if [ -d "${APP_DIR}/Shared" ]; then
+        # Part of an install is there: written over, with setup.py - which says
+        # it's complete - last.
+        mv "$STAGING/Shared/Installer/setup.py" "$STAGING/setup.py"
+        cp -a "$STAGING/Shared/." "${APP_DIR}/Shared/"
+        mv "$STAGING/setup.py" "${APP_DIR}/Shared/Installer/setup.py"
+    else
+        mv "$STAGING/Shared" "${APP_DIR}/Shared"
+    fi
+    rm -rf "$STAGING"
+    STAGING=""
     rm -f "$TMP_SHARED"
 fi
 

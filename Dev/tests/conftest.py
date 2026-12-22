@@ -127,6 +127,30 @@ def active_app_file(tmp_path, monkeypatch):
     monkeypatch.setattr(clip_claim, "STATUS_DIR", str(tmp_path / "cache" / "clip_status"))
 
 
+@pytest.fixture(autouse=True)
+def no_key_helper_here(monkeypatch):
+    """The input overlay's real key helper may be installed on this PC: Settings
+    must never offer to remove it in a test (that waits for an answer, and
+    "Yes" would do it)."""
+    if "settings_dialog" in sys.modules:
+        monkeypatch.setattr(sys.modules["settings_dialog"], "key_helper_installed", lambda: False)
+
+
+@pytest.fixture
+def tk_root():
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    yield root
+    try:
+        root.destroy()
+    except tk.TclError:
+        pass
+
+
 @pytest.fixture
 def links(tmp_path):
     if not can_link(str(tmp_path)):

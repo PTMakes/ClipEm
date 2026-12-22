@@ -990,6 +990,7 @@ class Launch:
         monkeypatch.setattr(config, "fit_replay_buffer_size", lambda: step("fit_buffer") or 512)
         monkeypatch.setattr(config, "load_split_tracks", lambda: False)
         monkeypatch.setattr(run.autostart, "ensure_start_menu_entry", lambda: step("start_menu"))
+        monkeypatch.setattr(run.autostart, "ensure_editor_menu_entry", lambda: step("editor_menu"))  # never the real one
         monkeypatch.setattr(run.autostart, "repair_linux_menu_entry", lambda: step("repair_menu"))
         import setup
 
@@ -1048,6 +1049,7 @@ def test_no_queued_settings_means_nothing_to_apply(monkeypatch, tmp_path):
     ("obs_config", "fit_replay_buffer_size"),
     ("obs_config", "load_split_tracks"),
     ("autostart", "ensure_start_menu_entry"),
+    ("autostart", "ensure_editor_menu_entry"),
     ("autostart", "repair_linux_menu_entry"),
 ])
 def test_no_single_step_stops_obs_starting(monkeypatch, tmp_path, module, name):

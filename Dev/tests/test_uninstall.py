@@ -104,8 +104,8 @@ def test_the_entries_outside_the_folder_are_removed(monkeypatch):
     monkeypatch.setattr(uninstall.autostart, "remove_start_menu_shortcut", lambda: calls.append(("menu",)))
     monkeypatch.setattr(uninstall.autostart, "remove_window_desktop_entries", lambda: calls.append(("windows",)))
     uninstall.remove_entries(log=print)
-    assert calls == [("autostart", [entries[0]]), ("shortcut", "start_menu"), ("shortcut", "desktop"), ("menu",),
-                     ("windows",)]
+    assert calls == [("autostart", [entries[0]]), ("shortcut", "start_menu"), ("shortcut", "editor_menu"),
+                     ("shortcut", "desktop"), ("menu",), ("windows",)]
 
 
 def test_uninstall_exe_starts_once_settings_has_exited():

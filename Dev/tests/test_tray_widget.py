@@ -337,6 +337,7 @@ def test_apps_are_recorded_before_obs_is_even_reached(app, monkeypatch):
     started = []
     monkeypatch.setattr(tray_widget.threading, "Thread",
                         lambda target, daemon=None: types.SimpleNamespace(start=lambda: started.append(target)))
+    app.clip_finisher = types.SimpleNamespace(resume_unfinished=lambda: None)
     app.icon.run = lambda: app.steps.append("icon.run")
     app.run()
     assert "app_tracks.start" in app.steps

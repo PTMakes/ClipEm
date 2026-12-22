@@ -183,17 +183,24 @@ def test_launch_page_and_icon_need_no_token_and_never_leak_it(server):
         urllib.request.urlopen(f"http://127.0.0.1:{port}/clipem-editor/api/clips", timeout=5)
 
 
-def test_desktop_entry_gives_the_window_clipem_icon(tmp_path):
+def test_desktop_entry_gives_the_window_clipem_icon(tmp_path, monkeypatch):
+    import autostart
+
+    config = {}
+    monkeypatch.setattr(autostart, "load_run_config", lambda: dict(config))
     stale = tmp_path / "chrome-127.0.0.1__clipem-editor_-Default.desktop"
     stale.write_text("old browser window entry")
     path = clip_browser.ensure_app_desktop_entry(directory=str(tmp_path))
     assert os.path.basename(path) == "clipem-editor.desktop" and not stale.exists()
     text = open(path, encoding="utf-8").read()
     assert "StartupWMClass=clipem-editor" in text
-    assert "NoDisplay=true" in text and text.count("Icon=") == 1 and "ClipEmEditor.png" in text
+    assert "NoDisplay" not in text and text.count("Icon=") == 1 and "ClipEmEditor.png" in text
     mtime = os.path.getmtime(path)
     assert clip_browser.ensure_app_desktop_entry(directory=str(tmp_path)) == path
     assert os.path.getmtime(path) == mtime  # unchanged - not rewritten
+    config["editor_menu_shortcut"] = False  # uninstalled in Settings: only the window's icon
+    clip_browser.ensure_app_desktop_entry(directory=str(tmp_path))
+    assert "NoDisplay=true" in open(path, encoding="utf-8").read()
 
 
 def test_window_app_id_matches_the_desktop_entry():
@@ -307,7 +314,8 @@ def test_export_needs_a_new_enough_ffmpeg(server, editor):
 def test_export_starts_the_job_with_safe_names(server, editor, monkeypatch):
     started = []
     monkeypatch.setattr(editor.export_job, "start",
-                        lambda steps, outputs, total, cleanup=(), on_done=None, fallback=None: started.append((steps, outputs, total)))
+                        lambda steps, outputs, total, cleanup=(), on_done=None, fallback=None:
+                        (started.append((steps, outputs, total)), editor.export_job.release()))
     clips = server.folder_fn()
     open(os.path.join(clips, "a-edit.mp4"), "w").close()
     status, _h, _body = _post(server, "api/export", {"name": "a.mp4", "preset": "full"})
@@ -460,7 +468,7 @@ def test_a_saved_edit_with_nothing_changed_is_not_edited(server, editor):
 def test_export_as_goes_where_picked_and_can_be_shown(server, editor, tmp_path, monkeypatch):
     started = []
     monkeypatch.setattr(editor.export_job, "start", lambda steps, outputs, total, cleanup=(), on_done=None, fallback=None:
-                        started.append((outputs, on_done)))
+                        (started.append((outputs, on_done)), editor.export_job.release()))
     monkeypatch.setattr(editor, "exports_path", str(tmp_path / "exports.json"))
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -532,20 +540,21 @@ def test_real_thumbnail_and_duration(tmp_path):
 
 def test_window_command_runs_clipems_own_window_app(monkeypatch):
     monkeypatch.setattr(clip_browser.editor_window, "linux_needs_no_sandbox", lambda root: False)
-    cmd = clip_browser.window_command("/app/editor-window/clipem-editor", "http://127.0.0.1:1/x/#t", "Linux")
-    assert cmd[:3] == ["/app/editor-window/clipem-editor", clip_browser.EDITOR_APP_DIR,
-                       "--clipem-url=http://127.0.0.1:1/x/#t"]
+    cmd = clip_browser.window_command("/app/editor-window/clipem-editor", "Linux")
+    assert cmd[:2] == ["/app/editor-window/clipem-editor", clip_browser.EDITOR_APP_DIR]
+    assert not any("http" in arg for arg in cmd)  # other users can read a command line
     assert f"--clipem-profile={clip_browser.EDITOR_PROFILE_DIR}" in cmd and "--no-sandbox" not in cmd
     assert any(arg.startswith("--clipem-icon=") and arg.endswith("ClipEmEditor.png") for arg in cmd)
     monkeypatch.setattr(clip_browser.editor_window, "linux_needs_no_sandbox", lambda root: True)
-    assert "--no-sandbox" in clip_browser.window_command("/x/clipem-editor", "http://127.0.0.1:1/", "Linux")
-    windows = clip_browser.window_command("C:/x/ClipEm Editor.exe", "http://127.0.0.1:1/", "Windows")
+    assert "--no-sandbox" in clip_browser.window_command("/x/clipem-editor", "Linux")
+    windows = clip_browser.window_command("C:/x/ClipEm Editor.exe", "Windows")
     assert windows[-1].endswith("ClipEmEditor.ico") and "--no-sandbox" not in windows
 
 
 def test_window_runs_as_electron_not_node(monkeypatch):
     monkeypatch.setenv("ELECTRON_RUN_AS_NODE", "1")
-    assert "ELECTRON_RUN_AS_NODE" not in clip_browser.window_env()
+    env = clip_browser.window_env("http://127.0.0.1:1/x/#t")
+    assert "ELECTRON_RUN_AS_NODE" not in env and env["CLIPEM_EDITOR_URL"] == "http://127.0.0.1:1/x/#t"
 
 
 def test_editor_label_and_command():
@@ -1674,3 +1683,110 @@ def test_caption_result_waits_for_originating_clip_and_acknowledged_save(server,
     assert batch["key"] == original["key"]
     assert _post(server, "api/project", {**body, "applied": batch["id"]})[0] == 200
     assert "pending_captions" not in json.loads(_get(server, "api/project?name=a.mp4")[2])
+
+
+def test_edits_of_clips_on_a_drive_thats_gone_keep_their_imports(editor, tmp_path):
+    edits, unplugged, folder = tmp_path / "e", tmp_path / "unplugged", tmp_path / "mount"
+    edits.mkdir()
+    folder.mkdir()
+    editor.edits_dir = str(edits)
+
+    def used_by(clip):
+        (edits / "x.json").write_text(json.dumps({"clip": str(clip), "layers": [{"items": [{"asset": "import"}]}]}))
+        return editor.assets_in_use()
+
+    assert used_by(unplugged / "a.mp4") == {"import"}  # its folder is gone
+    assert used_by(folder / "a.mp4") == {"import"}  # an empty mount point
+    _touch(folder, "b.mp4")
+    assert used_by(folder / "a.mp4") == set()  # deleted: other clips are there
+
+
+def test_export_records_of_a_drive_thats_gone_are_kept(editor, tmp_path):
+    editor.exports_path = str(tmp_path / "exports.json")
+    gone = str(tmp_path / "unplugged" / "a.mp4")
+    with open(editor.exports_path, "w", encoding="utf-8") as f:
+        json.dump({gone: {"file": "/x.mp4", "time": 1}}, f)
+    clip = _touch(tmp_path, "b.mp4")
+    editor.record_export(str(clip), [str(clip)])
+    with open(editor.exports_path, encoding="utf-8") as f:
+        assert gone in json.load(f)
+
+
+def test_only_videos_are_served_or_opened_from_a_folder(server, monkeypatch):
+    folder = server.folder_fn()
+    with open(os.path.join(folder, "passwords.txt"), "w", encoding="utf-8") as f:
+        f.write("secret")
+    monkeypatch.setattr(clip_browser, "open_with_default_app", lambda path: pytest.fail("opened it"))
+    with pytest.raises(urllib.error.HTTPError):
+        urllib.request.urlopen(f"{server.url}media/passwords.txt", timeout=5)
+    for route in ("api/play", "api/path", "api/reveal"):
+        assert _post(server, route, {"name": "passwords.txt"})[0] == 404
+
+
+def test_an_edit_shows_through_a_linked_clip_folder(server, editor, tmp_path, monkeypatch, links):
+    folder = server.folder_fn()
+    link = tmp_path / "linked"
+    os.symlink(folder, link)
+    monkeypatch.setattr(server, "folder_fn", lambda: str(link))
+    clip = os.path.realpath(os.path.join(folder, "a.mp4"))
+    os.makedirs(editor.edits_dir, exist_ok=True)
+    with open(editor.project_path(clip), "w", encoding="utf-8") as f:
+        json.dump({"edited": True}, f)
+    listed = json.loads(urllib.request.urlopen(f"{server.url}api/clips", timeout=5).read())["clips"]
+    assert next(c for c in listed if c["name"] == "a.mp4")["edited"]
+
+
+def test_export_as_doesnt_replace_a_file_the_dialog_never_asked_about(tmp_path):
+    _touch(tmp_path, "Taken.mp4")
+    clip = str(tmp_path / "clip.mp4")
+    with pytest.raises(ValueError, match="already there"):
+        clip_browser.export_as_target(str(tmp_path / "Taken"), clip, clip)
+    picked = str(tmp_path / "Taken.mp4")  # picked as it is: the dialog asked
+    assert clip_browser.export_as_target(picked, clip, clip) == picked
+
+
+def test_an_export_counts_as_running_while_its_prepared(server, editor, monkeypatch, tmp_path):
+    frames = tmp_path / "frames"
+    seen = []
+
+    def draw(*_args):
+        frames.mkdir()
+        seen.append((editor.export_job.running(), _post(server, "api/export", {"name": "a.mp4", "preset": "full"})[0],
+                     _post(server, "api/delete", {"name": "a.mp4"})[0]))
+        return str(frames)
+
+    def fail(*_args):
+        raise ValueError("no fonts")
+
+    monkeypatch.setattr(editor, "render_input_overlay", draw)
+    monkeypatch.setattr(editor, "render_captions", fail)
+    assert _post(server, "api/export", {"name": "a.mp4", "preset": "full"})[0] == 400
+    assert seen == [(True, 409, 409)]
+    assert not frames.exists() and not editor.export_job.running()
+
+
+def test_leftovers_of_a_crash_are_removed(tmp_path, monkeypatch):
+    cache, clips = tmp_path / "cache", tmp_path / "clips"
+    monkeypatch.setattr(clip_browser, "CACHE_DIR", str(cache))
+    for name in ("input-overlay-abcd1234", "captions-abcd1234", "edits/undo-abcd", "edits", "thumbs"):
+        (cache / name).mkdir(parents=True, exist_ok=True)
+    clips.mkdir()
+    _touch(clips, ".clipem-undo-abc")
+    _touch(clips, "a.mp4")
+    clip_browser.remove_leftovers(str(clips))
+    assert sorted(os.listdir(cache)) == ["edits", "thumbs"] and os.listdir(cache / "edits") == []
+    assert os.listdir(clips) == ["a.mp4"]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the freedesktop.org trash")
+def test_undoing_a_delete_takes_it_out_of_the_trash_again(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    clip, other = _touch(tmp_path, "a.mp4"), _touch(tmp_path, "b.mp4")
+    os.link(clip, tmp_path / "kept")
+    clip_browser._trash_linux(str(clip))
+    clip_browser._trash_linux(str(other))
+    os.link(tmp_path / "kept", clip)  # as TrashUndo puts it back
+    clip_browser.forget_trash_copies([str(clip)], system="Linux")
+    trash = tmp_path / "data" / "Trash"
+    assert os.listdir(trash / "files") == ["b.mp4"] and os.listdir(trash / "info") == ["b.mp4.trashinfo"]
+    assert clip.read_bytes() == b"x"

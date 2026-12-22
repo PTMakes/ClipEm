@@ -1029,6 +1029,12 @@ def main():
     except Exception as exc:
         log.warning(f"Could not add ClipEm to the Start Menu: {exc}")
     try:
+        path = autostart.ensure_editor_menu_entry()
+        if path:
+            log.info(f"Added the clip editor to the menu: {path}")
+    except Exception as exc:
+        log.warning(f"Could not add the clip editor to the menu: {exc}")
+    try:
         path = autostart.repair_linux_menu_entry()
         if path:
             log.info(f"Replaced a broken application menu entry (from a deleted ClipEm folder): {path}")

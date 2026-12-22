@@ -102,7 +102,8 @@ def test_disabling_autostart_removes_our_own_entry(autostart_dir):
     assert not (autostart_dir / "clipem.desktop").exists()
 
 
-def test_uninstall_script_only_removes_this_copy(autostart_dir, capsys):
+def test_uninstall_script_only_removes_this_copy(autostart_dir, capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))  # not this PC's own menu entries
     _write(autostart_dir, "clipem.desktop", autostart.linux_desktop_entry("/usr/bin/python3", ["--boot"]))
     other = _write(autostart_dir, "old.desktop", "[Desktop Entry]\nExec=/home/pt/Old/RunLinux.sh\n")
     uninstall_autostart.main()
@@ -401,5 +402,45 @@ def test_each_platform_gets_its_own_shortcut(monkeypatch, system, name):
     monkeypatch.setattr(autostart.platform, "system", lambda: system)
     for other in ("create_shortcut_linux", "create_shortcut_windows", "create_shortcut_macos"):
         monkeypatch.setattr(autostart, other, lambda who=other: made.append(who))
+    monkeypatch.setattr(autostart, "create_editor_menu_entry", lambda: made.append("editor"))  # never the real one
     autostart.create_shortcut()
-    assert made == [name]
+    assert made == ([name] if system == "Darwin" else [name, "editor"])
+
+
+# --- The clip editor's own menu entry ------------------------------------------
+
+def test_the_editor_gets_its_own_menu_entry(shortcuts):
+    config, menu, _desktop = shortcuts
+    kind = autostart.SHORTCUT_EDITOR
+    path = menu / "clipem-editor.desktop"
+    assert autostart.ensure_editor_menu_entry() == str(path)
+    text = path.read_text()
+    assert "Name=ClipEm Editor\n" in text and "clip_browser.py" in text and "NoDisplay" not in text
+    assert autostart.shortcut_state(kind) == autostart.SHORTCUT_OURS
+    assert autostart.ensure_editor_menu_entry() is None  # once
+    # Uninstalled: gone from the menu, still there for the taskbar's icon.
+    assert autostart.uninstall_shortcut(kind) is True
+    assert "NoDisplay=true" in path.read_text() and autostart.shortcut_state(kind) == autostart.SHORTCUT_MISSING
+    assert autostart.ensure_editor_menu_entry() is None
+    autostart.install_shortcut(kind)
+    assert autostart.shortcut_state(kind) == autostart.SHORTCUT_OURS and config["editor_menu_shortcut"] is True
+
+
+def test_no_editor_entry_for_who_removed_clipems(shortcuts):
+    config, menu, _desktop = shortcuts
+    config["start_menu_shortcut"] = False
+    assert autostart.ensure_editor_menu_entry() is None and not menu.exists()
+
+
+def test_the_editors_start_menu_entry_on_windows(monkeypatch, tmp_path):
+    config, scripts, ids = {}, [], []
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(autostart.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(autostart, "load_run_config", lambda: dict(config))
+    monkeypatch.setattr(autostart, "save_run_config", lambda new: (config.clear(), config.update(new)))
+    monkeypatch.setattr(autostart, "run_powershell", lambda script, **_k: scripts.append(script))
+    monkeypatch.setattr(autostart, "set_shortcut_app_id", lambda path, app_id: ids.append((path, app_id)))
+    path = autostart.ensure_editor_menu_entry()
+    assert os.path.basename(path) == "ClipEm Editor.lnk" and ids == [(path, "ClipEm.Editor")]
+    assert "clip_browser.py" in scripts[0] and "ClipEmEditor.ico" in scripts[0]
+    assert autostart.ensure_editor_menu_entry() is None and len(scripts) == 1

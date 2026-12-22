@@ -28,6 +28,7 @@ SIGTERM does the same.
 
 import atexit
 import contextlib
+import glob
 import hashlib
 import json
 import logging
@@ -85,8 +86,8 @@ import obs_config  # noqa: E402
 import obs_install  # noqa: E402
 import ui_colors  # noqa: E402
 import updater  # noqa: E402 - Installer/updater.py
-from autostart import applications_dir, window_desktop_entry, write_window_desktop_entry  # noqa: E402
-from clip_groups import COPY_KEYS, list_clips  # noqa: E402
+from autostart import applications_dir, editor_desktop_entry, write_window_desktop_entry  # noqa: E402
+from clip_groups import COPY_KEYS, VIDEO_EXTENSIONS, list_clips  # noqa: E402
 from clipem_common import (  # noqa: E402
     APP_DIR,
     LOG_DIR,
@@ -104,12 +105,20 @@ from clipem_common import (  # noqa: E402
     write_text_atomic,
 )
 
+# Pillow (the overlay's and captions' frames), when this wasn't started by the
+# tray widget, which has it on its path: opened from the menu, say.
+for _platform_dir in ("Linux", "macOS"):
+    _tray_deps = os.path.join(APP_DIR, _platform_dir, "tray-deps")
+    if os.path.isdir(_tray_deps) and _tray_deps not in sys.path:
+        sys.path.append(_tray_deps)
+
 log = logging.getLogger("clip_browser")
 
 UI_DIR = os.path.join(SCRIPT_DIR, "clip_browser")
 UI_FILES = {"": "index.html", "index.html": "index.html", "browser.js": "browser.js", "editor.js": "editor.js",
-            "workspace.js": "workspace.js", "project.js": "project.js", "persistence.js": "persistence.js",
-            "layers.js": "layers.js", "inputs.js": "inputs.js", "captions.js": "captions.js", "view.js": "view.js", "app.css": "app.css"}
+            "workspace.js": "workspace.js", "shortcuts.js": "shortcuts.js",
+            "project.js": "project.js", "persistence.js": "persistence.js", "layers.js": "layers.js",
+            "inputs.js": "inputs.js", "captions.js": "captions.js", "view.js": "view.js", "app.css": "app.css"}
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
     ".mp4": "video/mp4", ".mkv": "video/x-matroska", ".mov": "video/quicktime", ".flv": "video/x-flv", ".ts": "video/mp2t",
@@ -196,6 +205,25 @@ def resolve_clip(folder, name):
     if os.path.dirname(path) != root or not os.path.isfile(path):
         return None
     return path
+
+
+def resolve_video(folder, name):
+    """resolve_clip(), for videos only: the page can be shown any folder, and
+    mustn't read or open what else is in there."""
+    path = resolve_clip(folder, name)
+    return path if path and os.path.splitext(path)[1].lower() in VIDEO_EXTENSIONS else None
+
+
+def clip_deleted(path):
+    """Whether a clip that was at path has been deleted. Not when its folder is
+    gone or empty: that's also how a drive that isn't connected looks."""
+    if os.path.isfile(path):
+        return False
+    try:
+        with os.scandir(os.path.dirname(path)) as entries:
+            return any(True for _ in entries)
+    except OSError:
+        return False
 
 
 class RangeNotSatisfiable(Exception):
@@ -378,7 +406,7 @@ class Thumbnailer:
         if folder:
             for clip in list_clips(folder):
                 try:
-                    keep.update(self.paths(os.path.join(folder, clip["name"])))
+                    keep.update(self.paths(os.path.join(os.path.realpath(folder), clip["name"])))
                 except OSError:
                     pass
         removed = clip_edit.prune_cache(self._cache_dir, max_bytes=None, now=now, keep=keep)
@@ -404,7 +432,7 @@ def file_to_edit(folder, clip):
     seconds (Scripts/clip_post.py) and every audio track - else the
     "-tracks.mkv" copy - editors get every audio track - else the clip."""
     info = next((c for c in list_clips(folder) if c["name"] == clip), None)
-    return resolve_clip(folder, (info and (info["extra_file"] or info["tracks_file"])) or clip)
+    return resolve_video(folder, (info and (info["extra_file"] or info["tracks_file"])) or clip)
 
 
 def inputs_file_of(folder, clip):
@@ -592,8 +620,9 @@ class Editor:
         return found
 
     def assets_in_use(self):
-        """The ids of the imports saved edits use. An edit whose clip is gone
-        doesn't count; one from before edits named their clip does."""
+        """The ids of the imports saved edits use. An edit whose clip was
+        deleted (clip_deleted) doesn't count; one from before edits named
+        their clip does."""
         used = set()
         try:
             names = os.listdir(self.edits_dir)
@@ -601,7 +630,7 @@ class Editor:
             return used
         for name in names:
             saved = load_json(os.path.join(self.edits_dir, name), None) if name.endswith(".json") else None
-            if not isinstance(saved, dict) or (saved.get("clip") and not os.path.isfile(saved["clip"])):
+            if not isinstance(saved, dict) or (saved.get("clip") and clip_deleted(saved["clip"])):
                 continue
             used.update(item.get("asset") for layer in saved.get("layers") or [] for item in layer.get("items") or [])
         return used
@@ -750,14 +779,14 @@ class Editor:
 
     def record_export(self, clip_path, files, now=None):
         """Remembers files[0] (the .mp4) as clip_path's newest export, and
-        forgets entries whose clip is gone (not ones whose export is: the
+        forgets entries whose clip was deleted (not ones whose export is: the
         clip was still exported - export_times)."""
         with self._lock:
             exports = load_json(self.exports_path, {})
             if not isinstance(exports, dict):
                 exports = {}
             exports = {clip: entry for clip, entry in exports.items()
-                       if isinstance(entry, dict) and os.path.isfile(clip)}
+                       if isinstance(entry, dict) and not clip_deleted(clip)}
             exports[os.path.realpath(clip_path)] = {"file": os.path.realpath(files[0]),
                                                     "time": time.time() if now is None else now}
             os.makedirs(os.path.dirname(self.exports_path), exist_ok=True)
@@ -973,17 +1002,30 @@ class Editor:
         solo: the track indexes soloed on the page - the mix is just those,
         as it's heard there (solo isn't saved with the project).
         out_path: "Export As" - the custom export goes exactly there."""
+        # Taken before the overlay and captions are drawn, which can take a
+        # while: nothing else may start, or move the clip, meanwhile.
+        if not self.export_job.reserve():
+            raise ValueError("An export is already running.")
+        drawn = []  # folders of frames
+        try:
+            self._prepare_export(drawn, folder, clip_path, source, preset, custom, out_name, solo, out_path)
+        except BaseException:
+            for path in drawn:
+                shutil.rmtree(path, ignore_errors=True)
+            self.export_job.release()
+            raise
+        return self.export_job.status
+
+    def _prepare_export(self, drawn, folder, clip_path, source, preset, custom, out_name, solo, out_path):
         info = self.info(source)
         project = self.load_project(clip_path, info)
         if preset == "custom" and isinstance(custom, dict) and custom.get("portrait"):
             project["crop"] = clip_edit.portrait_crop(info, project)
-        frames_dir = self.render_input_overlay(folder, clip_path, info, project)
-        try:
-            caption_dir = self.render_captions(info, project)
-        except Exception:
-            if frames_dir:
-                shutil.rmtree(frames_dir, ignore_errors=True)
-            raise
+        for draw in (lambda: self.render_input_overlay(folder, clip_path, info, project),
+                     lambda: self.render_captions(info, project)):
+            made = draw()
+            if made:
+                drawn.append(made)
         if isinstance(solo, list):
             project["solo"] = [index for index in solo if isinstance(index, int) and not isinstance(index, bool)]
         stem = os.path.splitext(os.path.basename(clip_path))[0]
@@ -1033,12 +1075,11 @@ class Editor:
             if clip_edit.is_multitrack(project, info):
                 outputs[mkv_partial] = mkv
             cleanup = []
-        cleanup = list(cleanup) + [path for path in (frames_dir, caption_dir) if path]
+        cleanup = list(cleanup) + drawn
         log.info(f"Exporting {os.path.basename(clip_path)} ({preset}) to {', '.join(outputs.values())}")
         self.export_job.start(steps, outputs, clip_edit.kept_duration(project), cleanup=cleanup,
                               on_done=lambda files: self.record_export(clip_path, files),
                               fallback=fallback if export["encoder"] != encoders.X264 else None)
-        return self.export_job.status
 
 
 def mic_index(info):
@@ -1074,6 +1115,8 @@ def export_as_target(path, clip_path, source):
     path = os.path.normpath(path)
     if os.path.splitext(path)[1].lower() != ".mp4":
         path += ".mp4"
+        if os.path.lexists(path):  # the dialog only asked about the name without it
+            raise ValueError(f"{os.path.basename(path)} is already there - pick it in the dialog to replace it.")
     if not os.path.isdir(os.path.dirname(path)):
         raise ValueError(f"The folder {os.path.dirname(path)} isn't there.")
     if os.path.realpath(path) in (os.path.realpath(clip_path), os.path.realpath(source)):
@@ -1238,6 +1281,45 @@ def move_to_trash(path, system=None):
         _trash_linux(path)
 
 
+def forget_trash_copies(paths, system=None):
+    """Takes files that were put back out of the trash again. Only ever another
+    name (hard link) of the file that's back, so nothing can be lost. Windows
+    and Linux; elsewhere, or if it can't be read, it stays in there."""
+    system = system or _SYSTEM
+    for path in paths:
+        try:
+            if system == "Windows":
+                folders = glob.glob(os.path.join(glob.escape(os.path.splitdrive(os.path.abspath(path))[0] + os.sep),
+                                                 "$Recycle.Bin", "*"))
+            elif system == "Linux":
+                folders = [os.path.join(_linux_trash_dir(path), "files")]
+            else:
+                return
+            for folder in folders:
+                _forget_trash_copy(path, folder, system)
+        except OSError as exc:
+            log.info(f"{os.path.basename(path)} is back, but its copy in the trash stays: {exc}")
+
+
+def _forget_trash_copy(path, folder, system):
+    ext = os.path.splitext(path)[1].lower()
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return  # another user's recycle bin
+    for name in names:
+        if os.path.splitext(name)[1].lower() != ext or (system == "Windows" and not name.startswith("$R")):
+            continue
+        copy = os.path.join(folder, name)
+        if os.path.islink(copy) or not os.path.isfile(copy) or not os.path.samefile(copy, path):
+            continue
+        os.remove(copy)
+        about = (os.path.join(folder, "$I" + name[2:]) if system == "Windows"
+                 else os.path.join(os.path.dirname(folder), "info", name + ".trashinfo"))
+        with contextlib.suppress(OSError):
+            os.remove(about)
+
+
 def request_open(clip_path, now=None):
     """Asks the editor to open clip_path (see OPEN_REQUEST_PATH)."""
     now = time.time() if now is None else now
@@ -1269,6 +1351,9 @@ def clip_files(folder, name):
     return [path for n in names if (path := resolve_clip(folder, n))]
 
 
+UNDO_PREFIX = ".clipem-undo-"
+
+
 class TrashUndo:
     """One short-lived undo per editor. Never overwrite a new recording."""
     def __init__(self, editor, folder, names):
@@ -1295,7 +1380,7 @@ class TrashUndo:
                     directory = self.staging.name
                     if os.stat(path).st_dev != os.stat(directory).st_dev:
                         directory = os.path.dirname(path)
-                    backup = os.path.join(directory, ".clipem-undo-" + secrets.token_hex(16))
+                    backup = os.path.join(directory, UNDO_PREFIX + secrets.token_hex(16))
                     os.link(path, backup, follow_symlinks=False)
                     self.links[path] = backup
         except OSError:
@@ -1343,6 +1428,7 @@ class TrashUndo:
                         os.unlink(path)
                 raise
             self.expire()
+            forget_trash_copies(restored)
             for path in restored:
                 key = os.path.realpath(path)
                 if key in self.tags:
@@ -1671,7 +1757,7 @@ class Handler(BaseHTTPRequestHandler):
     def _clip_and_source(self, folder, name):
         """(clip path, file to edit) - the "-tracks.mkv" copy when there is
         one - or (None, None), with a 404 sent, if the clip is gone."""
-        clip = resolve_clip(folder, name)
+        clip = resolve_video(folder, name)
         source = file_to_edit(folder, name) if clip else None
         if not source:
             self._json({"error": "That clip isn't there any more."}, 404)
@@ -1682,7 +1768,7 @@ class Handler(BaseHTTPRequestHandler):
         """For "<kind>/<n>/<clip name>": (source, n), or None with a 404 sent."""
         _kind, _sep, rest = route.partition("/")
         number, _sep, name = rest.partition("/")
-        source = file_to_edit(folder, name) if number.isdigit() and resolve_clip(folder, name) else None
+        source = file_to_edit(folder, name) if number.isdigit() and resolve_video(folder, name) else None
         if not source or int(number) >= len(self.server.editor.info(source)["audio"]):
             self._send(404, b"Not found", "text/plain")
             return None
@@ -1742,6 +1828,7 @@ class Handler(BaseHTTPRequestHandler):
         """The listed clips with what the page shows of them, each with its
         "auto" tags and "stamp" (clip_tags) - and the tags data they came from."""
         editor = self.server.editor
+        root = os.path.realpath(folder)  # as edits are saved (resolve_clip)
         clips = list_clips(folder)
         exports = editor.last_exports(folder)
         origins = editor.export_origins(folder, [clip["name"] for clip in clips])
@@ -1755,7 +1842,7 @@ class Handler(BaseHTTPRequestHandler):
             exported.setdefault(origin, mtimes[name])
         data = editor.tags.load()
         for clip in clips:
-            path = os.path.join(folder, clip["name"])
+            path = os.path.join(root, clip["name"])
             if with_info:
                 clip["duration"] = self.server.thumbnailer.info(path).get("duration")
             clip["last_export"] = exports.get(clip["name"])
@@ -1957,7 +2044,7 @@ class Handler(BaseHTTPRequestHandler):
                 log.exception(f"{route} failed")
                 self._json({"error": str(exc)}, 500)
         elif route.startswith("media/"):
-            path = resolve_clip(folder, route[len("media/"):])
+            path = resolve_video(folder, route[len("media/"):])
             if not path:
                 self._send(404, b"Not found", "text/plain")
                 return
@@ -1967,7 +2054,7 @@ class Handler(BaseHTTPRequestHandler):
                 log.warning(f"No preview copy of {os.path.basename(path)}: {exc}")
             self._send_file(path)
         elif route.startswith("thumb/"):
-            path = resolve_clip(folder, route[len("thumb/"):])
+            path = resolve_video(folder, route[len("thumb/"):])
             # Not while clips are being moved: that's the user's, and reads the same drive.
             moving = self.server.editor.move_job.running()
             thumb = BUSY if moving and path else self.server.thumbnailer.thumbnail(path) if path else None
@@ -2008,7 +2095,8 @@ class Handler(BaseHTTPRequestHandler):
             if "key" in body and route in ("api/project", "api/export", "api/captions-srt", "api/captions-make"):
                 clip = resolve_clip(folder, body.get("name"))
                 if not clip or self.server.editor._key(clip) != body["key"]:
-                    self._json({"error": "This clip changed. Reopen it before continuing."}, 409)
+                    self._json({"error": "This clip changed. Reopen it before continuing.",
+                                "code": "clip-changed" if clip else "clip-gone"}, 409)
                     return
             if route == "api/folder":
                 self._set_folder(body)
@@ -2186,7 +2274,7 @@ class Handler(BaseHTTPRequestHandler):
             elif route in ("api/reveal", "api/play", "api/path"):
                 path = body.get("path")
                 if not (self.server.editor.is_recorded_export(path) and os.path.isfile(path)):
-                    path = resolve_clip(folder, body.get("name"))
+                    path = resolve_video(folder, body.get("name"))
                 if not path:
                     self._json({"error": "That clip isn't there any more."}, 404)
                     return
@@ -2256,7 +2344,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _import_clip(self, folder, body):
         """Imports a clip in the folder as _import_asset() does an upload."""
-        path = resolve_clip(folder, body.get("name"))
+        path = resolve_video(folder, body.get("name"))
         if not path:
             self._json({"error": "That clip isn't there any more."}, 404)
             return
@@ -2430,13 +2518,9 @@ EDITOR_PROFILE_DIR = os.path.join(CACHE_DIR, "editor-window-profile")
 DESKTOP_ID = "clipem-editor"
 
 
-def app_desktop_entry():
-    return window_desktop_entry("ClipEm Editor", os.path.abspath(__file__), LAUNCH_FILES["icon.png"], DESKTOP_ID)
-
-
 def ensure_app_desktop_entry(directory=None):
     """Linux taskbars take a window's icon from the desktop entry named after
-    its app id. Hidden from menus (NoDisplay), rewritten if this install has
+    its app id. It's also the editor's own menu entry (autostart.py), rewritten if this install has
     moved, and the entries older versions wrote for browser --app windows
     (chrome-127.0.0.1__clipem-editor_-Default.desktop...) are removed."""
     directory = directory or applications_dir()
@@ -2448,25 +2532,26 @@ def ensure_app_desktop_entry(directory=None):
     except OSError:
         pass
     try:
-        return write_window_desktop_entry(DESKTOP_ID + ".desktop", app_desktop_entry(), directory)
+        return write_window_desktop_entry(DESKTOP_ID + ".desktop", editor_desktop_entry(), directory)
     except OSError as exc:
         log.warning(f"Couldn't write {path} for the editor's taskbar icon: {exc}")
         return None
 
 
-def window_command(exe, url, system=None):
-    """ClipEm's Electron running its editor-window app at url."""
+def window_command(exe, system=None):
+    """ClipEm's Electron running its editor-window app, at window_env()'s url."""
     system = system or _SYSTEM
     icon = LAUNCH_FILES["icon.ico" if system == "Windows" else "icon.png"]
-    cmd = [exe, EDITOR_APP_DIR, f"--clipem-url={url}", f"--clipem-profile={EDITOR_PROFILE_DIR}",
-           f"--clipem-icon={icon}"]
+    cmd = [exe, EDITOR_APP_DIR, f"--clipem-profile={EDITOR_PROFILE_DIR}", f"--clipem-icon={icon}"]
     if system == "Linux" and editor_window.linux_needs_no_sandbox(os.path.dirname(exe)):
         cmd.append("--no-sandbox")
     return cmd
 
 
-def window_env():
-    env = dict(os.environ)
+def window_env(url):
+    """Its environment. The url is in here and not on the command line, which
+    other users can read: its token lets whoever has it use the editor."""
+    env = dict(os.environ, CLIPEM_EDITOR_URL=url)
     # Set when started from inside another Electron app (e.g. a VS Code
     # terminal) - it would run Electron as plain Node, with no window.
     env.pop("ELECTRON_RUN_AS_NODE", None)
@@ -2500,13 +2585,13 @@ def _start_window(exe, url, wait):
         ensure_app_desktop_entry()
     os.makedirs(EDITOR_PROFILE_DIR, exist_ok=True)
     kwargs = {"creationflags": 0x08000000} if _SYSTEM == "Windows" else {}
-    cmd = window_command(exe, url)
+    cmd = window_command(exe)
     if wait:
         # The window serving this process's page closes if this process dies
         # without closing it (killed, or a lost terminal's SIGHUP).
         cmd.append(f"--clipem-parent-pid={os.getpid()}")
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            env=window_env(), **kwargs)
+                            env=window_env(url), **kwargs)
     if wait:
         _window["proc"] = proc
         if _quitting.is_set():  # quit while it was starting
@@ -2554,6 +2639,20 @@ def reopen_existing():
         _start_window(editor_window.exe_path(), url, wait=False)
 
 
+def show_open_error():
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror("ClipEm Editor", "The clip editor couldn't open: its window isn't installed, and "
+                                              "downloading it failed. Check your internet connection and try again.")
+        root.destroy()
+    except Exception as exc:
+        log.warning(f"Couldn't show why the editor didn't open: {exc}")
+
+
 def parent_pid_from_args(argv):
     """The tray widget passes --parent-pid <its pid> when it opens this."""
     if "--parent-pid" in argv:
@@ -2561,6 +2660,19 @@ def parent_pid_from_args(argv):
         if index + 1 < len(argv) and argv[index + 1].isdigit():
             return int(argv[index + 1])
     return None
+
+
+def remove_leftovers(clip_folder):
+    """What an editor that crashed or was killed left: frames drawn for an
+    export, and a delete's undo (hard links of files that are in the trash).
+    Only with the editor's lock held, so none of it is in use."""
+    for pattern in ("input-overlay-*", "captions-????????", os.path.join("edits", "undo-*")):
+        for path in glob.glob(os.path.join(glob.escape(CACHE_DIR), pattern)):
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+    for path in glob.glob(os.path.join(glob.escape(clip_folder or CACHE_DIR), UNDO_PREFIX + "*")):
+        with contextlib.suppress(OSError):
+            os.remove(path)
 
 
 def main():
@@ -2573,6 +2685,7 @@ def main():
         return
     # The editor lock ensures no active job is using these temporary recordings.
     shutil.rmtree(CAPTIONS_WORK_DIR, ignore_errors=True)
+    remove_leftovers(obs_config.load_clip_folder())
     server = ClipBrowserServer(obs_config.load_clip_folder)
     server.on_quit = lambda: quit_editor(server)
     if _SYSTEM != "Windows":
@@ -2602,7 +2715,9 @@ def main():
             pass
         release_instance_lock(LOCK_PATH)
     if not opened:
-        sys.exit(1)  # the tray widget tells the user
+        if parent_pid is None:  # opened from the menu; else the tray widget tells the user
+            show_open_error()
+        sys.exit(1)
 
 
 if __name__ == "__main__":

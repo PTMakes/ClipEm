@@ -68,8 +68,32 @@ def claim(clip_path, who, directory=None, now=None):
     except OSError:
         return True
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(f"{who} {clip_path}\n")
+        f.write(f"{who} {clip_path}\n{os.getpid()}\n")
     return True
+
+
+def unfinished(who, alive, directory=None, status_directory=None):
+    """The clips `who` claimed but never got to DONE, as OBS saved them, whose
+    process has gone since: it was closed, or the PC shut down, halfway.
+    alive(pid): whether a process is still running."""
+    directory = directory or CLAIMS_DIR
+    found = []
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return found
+    for name in names:
+        try:
+            with open(os.path.join(directory, name), encoding="utf-8") as f:
+                claimant, _, rest = f.read().partition(" ")
+        except (OSError, ValueError):
+            continue
+        clip_path, _, pid = rest.rstrip("\n").rpartition("\n")
+        if claimant != who or not clip_path or not pid.isdigit() or alive(int(pid)):
+            continue  # (no pid: a claim from before there was one)
+        if (status(clip_path, status_directory) or {}).get("stage") != DONE:
+            found.append(clip_path)
+    return found
 
 
 def claimed_by(clip_path, directory=None):

@@ -408,3 +408,17 @@ def test_windows_wheel_registers_for_mice_and_stops():
     wheel.close()
     wheel._thread.join(2)
     assert not wheel._thread.is_alive()
+
+
+def test_a_controller_unplugged_lets_go_of_what_it_held():
+    pads = input_capture.EvdevPads(devices=lambda: [])
+    pads.close()
+    button = next(iter(input_capture.EVDEV_BUTTONS))
+    axis = next(code for code, name in input_capture.EVDEV_AXES.items() if name == "LX")
+    pads._queue.append((7, input_capture.EV_KEY, button, 1, {}))
+    pads._queue.append((7, input_capture.EV_ABS, axis, 32767, {}))
+    name = input_capture.EVDEV_BUTTONS[button]
+    assert ("button", name, True) in pads.poll()
+    pads._queue.append((7, None, 0, 0, {}))
+    changes = pads.poll()
+    assert ("button", name, False) in changes and ("axis", "LX", 0.0) in changes

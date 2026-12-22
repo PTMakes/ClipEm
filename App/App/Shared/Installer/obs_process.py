@@ -131,9 +131,7 @@ def request_obs_close(log):
             WM_CLOSE = 0x0010
             ctypes.windll.user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
             return True
-        if sys.platform == "darwin":
-            subprocess.run(["osascript", "-e", 'tell application "OBS" to quit'], timeout=5)
-            return True
+        # macOS: by pid too. Asking "OBS" to quit by name can reach the user's own.
         # Linux: OBS is started with --minimize-to-tray, so under Wayland it
         # may have no window at all for wmctrl/xdotool to close. SIGTERM is
         # what OBS's own window-close path boils down to anyway
