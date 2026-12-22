@@ -183,6 +183,12 @@ class TagStore:
                 data["clips"][moved[old]] = entry
             self._save(data)
 
+    def restore(self, path, entry):
+        with self._lock:
+            data = self.load()
+            data["clips"][os.path.realpath(path)] = entry
+            self._save(data)
+
     def drop(self, path):
         """A deleted clip's tags (a clip given its name later has none)."""
         key = os.path.realpath(path)

@@ -12,6 +12,7 @@
     <header class="sidebar-head">
       <h1>Clips</h1>
       <span id="clip-count" class="muted"></span>
+      <select id="clip-view" aria-label="Clip view"><option value="list">List</option><option value="grid">Grid</option></select>
       <button id="toggle-filters" class="icon-btn" title="Show or hide the filters" aria-label="Filters" aria-pressed="true" aria-controls="clip-filters"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12L9.5 8.5v4.25L6.5 14V8.5z"/></svg></button>
       <input id="folder-path" type="text" readonly aria-label="Clip folder" title="The folder these clips are in">
       <button id="change-folder" class="icon-btn" title="Choose another folder to view clips from" aria-label="Change folder" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25v8a1 1 0 0 0 1 1h10.5a1 1 0 0 0 1-1v-6.5a1 1 0 0 0-1-1H8L6.5 3.25H2.75a1 1 0 0 0-1 1z"/></svg></button>
@@ -70,6 +71,8 @@
           <input id="out-name" type="text" spellcheck="false" autocomplete="off" aria-label="Clip name">
           <span id="out-name-ext" class="muted small"></span>
         </label>
+        <span id="save-state" role="status"></span>
+        <button id="retry-save" hidden>Retry save</button>
         <span id="clip-meta" class="muted"></span>
       </div>
       <div class="spacer"></div>
@@ -78,8 +81,8 @@
         <button id="status-copy" class="link" title="Copy this error">Copy</button>
         <button id="status-report" class="link" title="Send a bug report about this error">Send Bug Report</button>
       </span>
-      <span id="save-state" role="status"></span>
-      <button id="retry-save" hidden>Retry save</button>
+      <button id="focus-mode" class="toggle" aria-pressed="false" title="Hide side panels (F)">Focus</button>
+      <button id="help" title="Keyboard shortcuts and controls (?)" aria-label="Keyboard shortcuts and controls">?</button>
       <button id="open-settings" title="Open ClipEm Settings">Settings</button>
       <button id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
       <button id="redo" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
@@ -146,7 +149,10 @@
          title="Drag to resize the video and the tracks (double-click to reset)" hidden></div>
     <section id="editor" hidden>
       <div id="transport">
+        <button id="previous-frame" aria-label="Previous frame" title="Previous frame (Left arrow)">❮</button>
         <button id="play" class="icon" title="Play / pause (Space)" aria-label="Play">&#9654;</button>
+        <button id="next-frame" aria-label="Next frame" title="Next frame (Right arrow)">❯</button>
+        <button id="original" title="Hold to compare the unedited recording (B)">Original</button>
         <span id="time" class="mono"></span>
         <span id="kept-length" class="muted"></span>
         <div id="layer-tools" hidden>
@@ -154,9 +160,15 @@
           <button id="show-assets" class="toggle" title="Everything you've imported">Assets</button>
           <input id="import-file" type="file" multiple hidden accept="video/*,audio/*,image/*,.mkv,.flv,.ts">
         </div>
-        <button id="captions-button" class="toggle" aria-pressed="false" title="Captions from what's said on the clip's tracks - made on this computer">Captions</button>
         <div class="spacer"></div>
-        <span class="muted hint" title="Hold Alt while dragging on a stereo track to select just its left (top) or right (bottom) channel - a volume change there only affects that side.">Drag on the timeline to select &middot; drag the handles to trim &middot; Alt-drag a stereo track for one channel</span>
+        <div class="tool-group">
+          <button id="timeline-out" aria-label="Zoom timeline out" title="Zoom timeline out (Ctrl + wheel)">−</button>
+          <button id="timeline-fit" title="Fit entire timeline">Fit</button>
+          <button id="timeline-in" aria-label="Zoom timeline in" title="Zoom timeline in (Ctrl + wheel)">+</button>
+          <button id="snap" class="toggle" aria-pressed="true" title="Snap edits to nearby boundaries (S)">Snap</button>
+          <button id="add-marker" title="Add or remove a marker at the playhead (M)">Marker</button>
+          <button id="fold-tracks">Collapse All</button>
+        </div>
         <div id="mode" role="group" aria-label="Editing mode">
           <button id="mode-trim" class="toggle" title="Trim the clip: just the video and the Mix track">Trim</button>
           <button id="mode-multi" class="toggle" title="Edit every track, add video and audio tracks, and import files">Full Editor</button>
@@ -167,16 +179,22 @@
         <button id="toggle-unused" class="link" hidden></button>
       </div>
       <footer id="export-bar">
-        <button id="export-full" class="primary">Export full quality</button>
-        <button id="export-discord" class="primary">Export for Discord</button>
+        <select id="export-preset" aria-label="Export preset">
+          <option value="full">Original quality</option><option value="discord">Discord</option>
+          <option value="youtube">YouTube</option><option value="shorts">YouTube Shorts</option>
+          <option value="tiktok">TikTok</option><option value="custom">Custom</option>
+        </select>
+        <span id="export-summary" class="small"></span>
+        <details id="advanced-export"><summary>Advanced settings</summary>
+          <div id="custom-export">
+            <label class="check"><input id="custom-portrait" type="checkbox"> 9:16 centre crop</label>
+            <select id="custom-height" aria-label="Output resolution"></select>
+            <select id="custom-fps" aria-label="Frame rate"></select>
+            <select id="custom-bitrate" aria-label="Bitrate"></select>
+          </div>
+        </details>
+        <button id="export-start" class="primary">Export</button>
         <span id="discord-note" class="muted"></span>
-        <div id="custom-export">
-          <span class="muted small">Custom</span>
-          <select id="custom-height" title="Resolution"></select>
-          <select id="custom-fps" title="Frame rate"></select>
-          <select id="custom-bitrate" title="Bitrate (largest file size - simple footage comes out smaller)"></select>
-          <button id="export-custom" class="primary" title="Export with these settings - choose where to save it">Export As...</button>
-        </div>
         <div class="spacer"></div>
         <button id="edit-custom" hidden></button>
         <button id="reveal">Show in folder</button>
@@ -197,11 +215,25 @@
   </main>
   <!-- Captions (captions.js): on the right, the editor narrows between it and the clips list. -->
   <aside id="captions-sidebar" hidden aria-labelledby="captions-title">
+    <div id="caption-width" tabindex="0" role="separator" aria-orientation="vertical"
+         aria-label="Resize caption sidebar" title="Drag to resize. Double-click to reset."></div>
     <header class="captions-head">
       <h2 id="captions-title">Captions</h2>
       <button id="captions-close" title="Close the captions">Close</button>
     </header>
+    <div id="caption-tools">
+      <div class="tool-group"><input type="search" id="cue-find" placeholder="Search transcript" aria-label="Search transcript">
+        <button id="cue-next">Next</button><label><input type="checkbox" id="cue-follow" title="Scroll the transcript with playback" checked> Follow</label></div>
+      <div class="tool-group" id="replace-row" hidden><input id="cue-replace" placeholder="Replace with" aria-label="Replace with">
+        <button id="replace-one">Replace</button><button id="replace-all">Replace all</button></div>
+      <div class="tool-group"><button id="cue-split" title="Split at the text cursor or playhead (Ctrl + Enter)">Split</button>
+        <button id="cue-merge" title="Merge with the next caption on this track">Merge next</button>
+        <span class="muted small" id="cue-count"></span></div>
+    </div>
     <div id="transcript" aria-label="Transcript"></div>
+    <div id="captions-resize" role="separator" tabindex="0" aria-label="Caption settings height"
+         aria-controls="captions-options" aria-orientation="horizontal" aria-valuenow="55"
+         title="Drag to resize settings. Double-click to reset."></div>
     <div id="captions-options"></div>
   </aside>
   <dialog id="tags-dialog" aria-labelledby="tags-title">
@@ -230,6 +262,10 @@
       </footer>
     </form>
   </dialog>
+  <div id="undo-toast" role="status" hidden><span></span> <button>Undo</button></div>
+  <dialog id="guide"><header><strong>Shortcuts and controls</strong><button>Close</button></header>
+    <input type="search" placeholder="Search controls" aria-label="Search controls"><dl></dl></dialog>
+  <div id="actions" hidden></div>
   <script src="browser.js"></script>
   <script src="layers.js"></script>
   <script src="project.js"></script>
@@ -238,5 +274,6 @@
   <script src="inputs.js"></script>
   <script src="captions.js"></script>
   <script src="view.js"></script>
+  <script src="workspace.js"></script>
 </body>
 </html>

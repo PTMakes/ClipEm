@@ -30,6 +30,9 @@ const caps = {
   fonts: {}, // font id -> "loading" | "ready" | "failed"
   poll: null,
   clip: null, // the clip captions are being made for
+  expanded: false,
+  regenOpen: false,
+  starting: false,
   picked: null, // the tracks ticked in the panel, for this clip
   model: null,
   language: "auto",
@@ -83,7 +86,7 @@ function loadCaptionFonts() {
 }
 
 function defaultStyle() {
-  return caps.info ? { ...caps.info.style }
+  return caps.info ? { ...caps.info.style, ...prefs.captionStyle }
     : { font: "nunito", size: 1.3, position: "bottom", outline: true, outline_color: "shade", background: false };
 }
 
@@ -215,7 +218,13 @@ function drawCaptionFrame(lines, frameW, frameH, style) {
   ctx.font = `${font.weight} ${m.size}px ${ready ? `"${fontFamily(font.id)}"` : "sans-serif"}`;
   const rows = lines.flatMap((line) => wrapCaption(ctx, line.text, frameW * L.width).map((text) => ({ text, color: line.color })));
   const margin = Math.round(frameH * L.margin);
-  const top = style.position === "top" ? margin + m.pad : frameH - margin - m.pad - rows.length * m.lineH;
+  const w = Math.min(frameW, Math.max(...rows.map(row => ctx.measureText(row.text).width)) + 2 * m.pad);
+  const h = rows.length * m.lineH + 2 * m.pad;
+  const x = (style.x ?? 0.5) * (frameW - w);
+  const y = style.y == null ? (style.position === "top" ? margin : frameH - margin - h) : style.y * (frameH - h);
+  caps.bounds = { x, y, w, h };
+  const top = y + m.pad;
+  const center = x + w / 2;
   const metrics = ctx.measureText("Hg");
   // Pillow's "mm" anchor: the middle of the font's ascender and descender.
   const baseline = (metrics.fontBoundingBoxAscent - metrics.fontBoundingBoxDescent) / 2;
@@ -227,15 +236,15 @@ function drawCaptionFrame(lines, frameW, frameH, style) {
     if (style.background) {
       const width = ctx.measureText(row.text).width;
       ctx.fillStyle = "rgba(0, 0, 0, 0.667)";
-      ctx.fillRect(frameW / 2 - width / 2 - m.pad, middle - m.lineH / 2, width + 2 * m.pad, m.lineH);
+      ctx.fillRect(center - width / 2 - m.pad, middle - m.lineH / 2, width + 2 * m.pad, m.lineH);
     }
     if (m.outline) {
       ctx.strokeStyle = outlineColor(row.color, style);
       ctx.lineWidth = m.outline * 2;
-      ctx.strokeText(row.text, frameW / 2, middle + baseline);
+      ctx.strokeText(row.text, center, middle + baseline);
     }
     ctx.fillStyle = row.color;
-    ctx.fillText(row.text, frameW / 2, middle + baseline);
+    ctx.fillText(row.text, center, middle + baseline);
   });
 }
 
@@ -282,9 +291,65 @@ function sortCues(track, keep) {
   if (keep) ed.captionCue = { track: track.track, cue: track.cues.indexOf(keep) };
 }
 
-// One row per caption track, above the clip's video.
 function captionsRows() {
-  if (!ed.info || !ed.captions || !ed.captions.tracks.length) return [];
+  if (!ed.info) return [];
+  const tracks = ed.captions?.tracks || [];
+  const shown = tracks.length > 0 && ed.captions.shown;
+  const busy = caps.starting || caps.info?.job?.state === "running";
+  const row = el("div", "row captions-row captions-master");
+  row.classList.toggle("muted-track", !shown);
+  const head = el("div", "row-head");
+  const title = el("div", "title-line");
+  if (tracks.length) {
+    const expand = el("button", "captions-expand", caps.expanded ? "▾" : "▸");
+    expand.setAttribute("aria-expanded", String(caps.expanded));
+    expand.setAttribute("aria-label", "Caption tracks");
+    expand.addEventListener("click", () => {
+      caps.expanded = !caps.expanded;
+      remember({ expanded: caps.expanded });
+      renderTimeline();
+    });
+    title.append(expand);
+  }
+  const toggle = el("button", "toggle captions-toggle", shown ? "On" : "Off");
+  toggle.setAttribute("aria-pressed", String(shown));
+  toggle.disabled = busy || (!tracks.length && !ed.info.tracks.length);
+  toggle.title = tracks.length ? "Show or hide captions in preview and export" :
+    ed.info.tracks.length ? "Turn on captions and transcribe audio" : "No audio to transcribe";
+  toggle.addEventListener("click", () => {
+    if (tracks.length) change(() => { ed.captions.shown = !shown; });
+    else {
+      openCaptionsSidebar();
+      startCaptions();
+    }
+  });
+  const edit = el("button", "toggle", "Edit");
+  edit.id = "captions-button";
+  edit.setAttribute("aria-expanded", String(captionsSidebarOpen()));
+  edit.classList.toggle("open", captionsSidebarOpen());
+  edit.addEventListener("click", () => captionsSidebarOpen() ? closeCaptionsSidebar() : openCaptionsSidebar());
+  title.append(el("strong", null, "Captions"), toggle, edit);
+  head.append(title);
+  const lane = el("div", "lane captions-lane");
+  if (!caps.expanded) {
+    for (const { track, cue, position, echo } of captionCues()) {
+      if (echo && !ed.captions.echoes) continue;
+      const mark = el("div", "input-press");
+      placeSpan(mark, cue.start, cue.end);
+      mark.style.background = track.color;
+      mark.style.top = (100 * position / tracks.length) + "%";
+      mark.style.height = (100 / tracks.length) + "%";
+      lane.append(mark);
+    }
+  }
+  addRemoved(lane, false);
+  lane.append(el("div", "playhead"));
+  lane.addEventListener("pointerdown", (e) => laneDown(e, null));
+  row.append(head, lane);
+  return caps.expanded && tracks.length ? [row, ...captionTrackRows()] : [row];
+}
+
+function captionTrackRows() {
   const echoes = new Set(captionCues().filter((c) => c.echo).map((c) => c.cue));
   return ed.captions.tracks.map((track) => {
     const row = el("div", "row captions-row");
@@ -296,11 +361,7 @@ function captionsRows() {
     toggle.setAttribute("aria-pressed", String(track.shown));
     toggle.title = track.shown ? "Hide this track's captions (they aren't exported)" : "Show this track's captions";
     toggle.addEventListener("click", () => change(() => { track.shown = !track.shown; }));
-    const edit = el("button", "toggle", "Edit");
-    edit.title = "The transcript, and the captions' options";
-    edit.classList.toggle("open", captionsSidebarOpen());
-    edit.addEventListener("click", () => (captionsSidebarOpen() ? closeCaptionsSidebar() : openCaptionsSidebar()));
-    title.append(toggle, edit);
+    title.append(toggle);
     head.append(title);
     const lane = el("div", "lane captions-lane");
     lane.title = "Click a caption to edit it in the transcript, drag it or its ends to move it - double-click to add one";
@@ -313,6 +374,7 @@ function captionsRows() {
         ? `${cue.text}\n(The same as another track's - heard through the mic, so it's left out)` : cue.text;
       block.classList.toggle("echo", echoes.has(cue) && !ed.captions.echoes);
       block.classList.toggle("selected", !!selected && selected.cue === cue);
+      block.oncontextmenu = e => captionMenu(e, track, cue);
       block.addEventListener("pointerdown", (e) => cueDown(e, track, cue, block));
       block.addEventListener("dblclick", (e) => e.stopPropagation());
       lane.append(block);
@@ -331,18 +393,23 @@ function colorSwatch(track) {
   swatch.type = "color";
   swatch.value = track.color;
   swatch.title = `${trackTitle(track.track)}'s caption colour`;
+  swatch.setAttribute("aria-label", swatch.title);
   swatch.addEventListener("input", () => {
     beginEdit();
     track.color = swatch.value;
+    swatch.closest(".transcript-row")?.style.setProperty("--cue-color", track.color);
     captionsChanged();
   });
-  swatch.addEventListener("change", endEdit);
+  swatch.addEventListener("change", () => {
+    remember({ colors: { ...prefs.colors, [colorKey(track.track)]: track.color } });
+    endEdit();
+  });
   return swatch;
 }
 
-function addCue(track, at) {
+function addCue(track, at, limit = duration()) {
   const next = track.cues.find((c) => c.start > at);
-  const end = Math.min(duration(), next ? next.start : at + NEW_CUE_SECONDS, at + NEW_CUE_SECONDS);
+  const end = Math.min(limit, next ? next.start : at + NEW_CUE_SECONDS, at + NEW_CUE_SECONDS);
   if (end - at < 0.2) {
     setStatus("There's no room for a caption there.", true);
     return;
@@ -362,7 +429,8 @@ function cueDown(e, track, cue, block) {
   e.stopPropagation();
   e.preventDefault();
   const rect = block.getBoundingClientRect();
-  const edge = e.clientX - rect.left < CUE_EDGE_PX ? "start" : rect.right - e.clientX < CUE_EDGE_PX ? "end" : "move";
+  const zone = Math.min(rect.width / 3, CUE_EDGE_PX + 4);
+  const edge = e.clientX - rect.left < zone ? "start" : rect.right - e.clientX < zone ? "end" : "move";
   const begin = { x: e.clientX, start: cue.start, end: cue.end };
   let moved = false;
   const move = (ev) => {
@@ -373,14 +441,16 @@ function cueDown(e, track, cue, block) {
       document.body.classList.add("dragging");
     }
     const shift = (ev.clientX - begin.x) * secondsPerPixel();
+    const snap = t => snapToEdges(t, cue, secondsPerPixel());
     if (edge === "move") {
       const length = begin.end - begin.start;
-      cue.start = round3(clamp(begin.start + shift, 0, duration() - length));
+      const start = begin.start + shift;
+      cue.start = round3(clamp(snap(start) === start ? snap(start + length) - length : snap(start), 0, duration() - length));
       cue.end = round3(cue.start + length);
     } else if (edge === "start") {
-      cue.start = round3(clamp(begin.start + shift, 0, cue.end - 0.1));
+      cue.start = round3(clamp(snap(begin.start + shift), 0, cue.end - 0.1));
     } else {
-      cue.end = round3(clamp(begin.end + shift, cue.start + 0.1, duration()));
+      cue.end = round3(clamp(snap(begin.end + shift), cue.start + 0.1, duration()));
     }
     captionsChanged();
     renderTimeline();
@@ -419,21 +489,52 @@ function cueId(cue) {
   return cueIds.get(cue);
 }
 
+const settingsHandle = $("captions-resize");
+const settingsPanel = $("captions-options");
+
+function resizeCaptionSettings(height) {
+  const space = captionsSidebar.clientHeight - captionsSidebar.querySelector("header").offsetHeight
+    - $("caption-tools").offsetHeight - settingsHandle.offsetHeight;
+  const max = Math.max(24, space - 120);
+  settingsPanel.style.maxHeight = height == null ? "" : max + "px";
+  settingsPanel.style.height = height == null ? "" : clamp(height, 24, max) + "px";
+  settingsHandle.setAttribute("aria-valuenow", String(Math.round(100 * settingsPanel.offsetHeight / max)));
+}
+
+settingsHandle.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  const initial = settingsPanel.offsetHeight;
+  settingsHandle.setPointerCapture(e.pointerId);
+  trackPointer(e, (ev) => resizeCaptionSettings(initial + e.clientY - ev.clientY), () => {});
+});
+settingsHandle.addEventListener("dblclick", () => resizeCaptionSettings(null));
+settingsHandle.addEventListener("keydown", (e) => {
+  if (!["ArrowUp", "ArrowDown", "Home"].includes(e.key)) return;
+  e.preventDefault();
+  resizeCaptionSettings(e.key === "Home" ? null : settingsPanel.offsetHeight + (e.key === "ArrowUp" ? 24 : -24));
+});
+new ResizeObserver(() => {
+  if (captionsSidebarOpen() && captionsSidebar.offsetWidth) {
+    resizeCaptionSettings(prefs.settingsHeight || null);
+    for (const box of transcript.querySelectorAll("textarea")) fitText(box);
+  }
+}).observe(captionsSidebar);
+
 function captionsSidebarOpen() {
   return !captionsSidebar.hidden;
 }
 
 // The clip the sidebar was last drawn for.
 function captionsSidebarFor() {
-  return captionsSidebarOpen() ? caps.drawnFor : ed.name;
+  return captionsSidebarOpen() ? caps.drawnFor : ed.key;
 }
 
 // Beside the clips list: the editor in the middle narrows to make room.
 function openCaptionsSidebar() {
+  if (document.body.classList.contains("focused")) $("focus-mode").click();
   if (captionsSidebarOpen()) return;
   captionsSidebar.hidden = false;
   document.body.classList.add("captions-open");
-  $("captions-button").setAttribute("aria-pressed", "true");
   renderCaptionsSidebar();
   renderTimeline();
   window.dispatchEvent(new Event("resize"));
@@ -444,7 +545,6 @@ function closeCaptionsSidebar() {
   captionsSidebar.hidden = true;
   document.body.classList.remove("captions-open");
   ed.captionCue = null;
-  $("captions-button").setAttribute("aria-pressed", "false");
   if (ed.info) renderTimeline();
   window.dispatchEvent(new Event("resize"));
 }
@@ -463,7 +563,12 @@ function parseCueTime(text) {
 // Draws it again, keeping whatever box was being typed in.
 function renderCaptionsSidebar() {
   if (!captionsSidebarOpen()) return;
-  caps.drawnFor = ed.name;
+  if (caps.drawnFor !== ed.key) {
+    $("cue-find").value = $("cue-replace").value = "";
+    $("replace-row").hidden = true;
+    $("cue-count").textContent = "";
+  }
+  caps.drawnFor = ed.key;
   const focused = document.activeElement && captionsSidebar.contains(document.activeElement) ? document.activeElement : null;
   const keep = focused && focused.dataset.cue ? { cue: focused.dataset.cue, field: focused.dataset.field,
     start: focused.selectionStart, end: focused.selectionEnd } : null;
@@ -498,17 +603,28 @@ function renderTranscript() {
   if (!rows.length) {
     transcript.append(el("p", "muted transcript-empty",
       ed.captions ? "No captions yet - double-click a captions track to add one." :
-        "Pick the tracks below and Make captions: what's said on each turns into its own captions, in its own colour."));
+        "Turn on Captions in the timeline to transcribe audio, or choose tracks and a model below."));
     return;
   }
   transcript.style.setProperty("--time-chars", formatCueTime(duration()).length);
   const selected = selectedCue();
   const multi = ed.captions.tracks.length > 1;
   transcript.append(insertGap(null, rows[0]));
+  let lastEnd = 0;
   rows.forEach((entry, number) => {
     // Lines one track says in a row go together, under one name.
     const first = number === 0 || rows[number - 1].track !== entry.track;
-    transcript.append(transcriptRow(entry, selected, multi && first), insertGap(entry, rows[number + 1] || null));
+    lastEnd = Math.max(lastEnd, entry.cue.end);
+    const next = rows[number + 1];
+    const gap = insertGap(entry, next, lastEnd);
+    if (next && next.cue.start - lastEnd >= 0.55) {
+      gap.classList.add("pause");
+      const time = lastEnd;
+      gap.title = "Seek to the gap or use + to add a caption";
+      gap.onclick = e => { if (!e.target.closest("button")) seek(time); };
+      gap.append(el("span", "muted", (next.cue.start - lastEnd).toFixed(1) + " s gap"));
+    }
+    transcript.append(transcriptRow(entry, selected, multi && first), gap);
   });
   for (const box of transcript.querySelectorAll("textarea")) fitText(box);
 }
@@ -520,6 +636,13 @@ function transcriptRow({ track, cue, echo }, selected, named) {
   const row = el("div", "transcript-row");
   row.classList.toggle("first", named);
   row.dataset.row = id;
+  row.onclick = e => {
+    if (!e.target.closest("button,input")) {
+      selectCue(track.track, track.cues.indexOf(cue));
+      seek(cue.start);
+      markSelected(cue);
+    }
+  };
   row.style.setProperty("--cue-color", track.color);
   row.classList.toggle("selected", !!selected && selected.cue === cue);
   row.classList.toggle("echo", echo);
@@ -561,6 +684,7 @@ function transcriptRow({ track, cue, echo }, selected, named) {
     row.append(who);
   }
   const text = el("textarea", "transcript-text");
+  text.title = "Click to seek and edit. Ctrl + Enter splits at the cursor.";
   text.rows = 1;
   text.value = cue.text;
   text.maxLength = 200;
@@ -584,7 +708,10 @@ function transcriptRow({ track, cue, echo }, selected, named) {
     endEdit();
   });
   text.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      splitCaption(track, cue, text.selectionStart);
+    } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       const next = text.closest(".transcript-row").nextElementSibling?.nextElementSibling;
       const box = next && next.querySelector("textarea");
@@ -600,24 +727,29 @@ function transcriptRow({ track, cue, echo }, selected, named) {
     track.cues.splice(track.cues.indexOf(cue), 1);
     if (selected && selected.cue === cue) ed.captionCue = null;
   }));
-  body.append(text, remove);
-  row.append(times, body);
+  const replay = el("button", "cue-replay", "▶");
+  replay.title = "Replay caption with surrounding audio";
+  replay.onclick = () => replayCaption(track, cue);
+  body.append(text, replay, remove);
+  const strip = colorSwatch(track);
+  strip.classList.add("transcript-strip");
+  row.append(strip, times, body);
   return row;
 }
 
 // The gap between two rows: near it, a bar and a + show - clicked, a new
 // caption goes there, on the track of the line above (the first: below's).
-function insertGap(before, after) {
+function insertGap(before, after, lastEnd) {
   const gap = el("div", "transcript-gap");
-  if (before && after && before.track === after.track) { // inside a run: its colour strip carries on
-    gap.classList.add("inside");
-    gap.style.setProperty("--cue-color", before.track.color);
-  }
   const add = el("button", "transcript-add");
   add.title = "Add a caption here";
   add.setAttribute("aria-label", "Add a caption here");
   add.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>';
-  add.addEventListener("click", () => insertCue(before, after));
+  add.addEventListener("click", () => {
+    if (before && after && after.cue.start - lastEnd >= 0.2) {
+      addCue(before.track, lastEnd, after.cue.start);
+    } else insertCue(before, after);
+  });
   gap.append(el("span", "transcript-gap-bar"), add);
   return gap;
 }
@@ -696,7 +828,7 @@ function followTranscript(t) {
   if (!row) return;
   row.classList.add("now");
   const typing = document.activeElement && transcript.contains(document.activeElement);
-  if (isPlaying() && !typing) row.scrollIntoView({ block: "nearest" });
+  if ($("cue-follow").checked && isPlaying() && !typing) row.scrollIntoView({ block: "nearest" });
 }
 
 function renderCaptionsOptions() {
@@ -712,13 +844,14 @@ function renderCaptionsOptions() {
     options.append(el("span", "muted", "Captions can't be made on this system yet."));
     return;
   }
-  renderMakeCaptions(options);
   if (ed.captions && ed.captions.tracks.length) renderCaptionLook(options);
+  renderMakeCaptions(options);
 }
 
 // Which tracks to caption, first time: the Mic and each app (a split clip),
 // else the clip's one track.
 function defaultPicked() {
+  if (!ed.info.tracks.length) return new Set();
   if (!ed.info.split) return new Set([ed.info.tracks[0].index]);
   return new Set(ed.info.tracks.filter((t) => t.index === MIC || (t.index > 2 && !isUnused(t.index))).map((t) => t.index));
 }
@@ -730,17 +863,33 @@ function optionRow(parent, label, ...controls) {
   return row;
 }
 
-function renderMakeCaptions(parent) {
+function ensurePicked() {
   if (caps.clip !== ed.key || !caps.picked) {
     caps.clip = ed.key;
-    caps.picked = defaultPicked();
+    const saved = prefs.picked?.[layoutKey()];
+    const valid = ed.info.tracks.filter(t => saved?.includes(t.index) && !isUnused(t.index));
+    caps.picked = valid.length ? new Set(valid.map(t => t.index)) : defaultPicked();
+    caps.regenOpen = false;
   }
+}
+
+function renderMakeCaptions(parent) {
+  ensurePicked();
   const job = caps.info.job || { state: "idle" };
-  const busy = job.state === "running";
-  const box = el("section", "captions-make");
-  box.append(el("h3", null, "Make captions"));
+  const busy = caps.starting || job.state === "running";
+  const box = el("details", "captions-make");
+  box.open = caps.regenOpen;
+  box.append(el("summary", null, "Regenerate Captions"));
+  box.addEventListener("toggle", () => {
+    if (!box.isConnected) return;
+    if (box.open && !caps.regenOpen) parent.scrollTop = parent.scrollHeight;
+    caps.regenOpen = box.open;
+  });
   const tracks = el("div", "captions-tracks");
-  for (const t of ed.info.tracks) {
+  // Display Desktop before Mic, keeping the original indices for transcription.
+  const ordered = [...ed.info.tracks];
+  if (ed.info.split) [ordered[1], ordered[2]] = [ordered[2], ordered[1]];
+  for (const t of ordered) {
     if (ed.info.split && isUnused(t.index)) continue;
     const label = el("label", "check");
     const check = el("input");
@@ -750,6 +899,7 @@ function renderMakeCaptions(parent) {
     check.addEventListener("change", () => {
       if (check.checked) caps.picked.add(t.index);
       else caps.picked.delete(t.index);
+      if (caps.picked.size) remember({ picked: { ...prefs.picked, [layoutKey()]: [...caps.picked] } });
       renderCaptionsOptions();
     });
     label.append(check, document.createTextNode(` ${t.title}`));
@@ -771,6 +921,7 @@ function renderMakeCaptions(parent) {
   model.title = "Accurate is slower (a few times), and a bigger download";
   model.addEventListener("change", () => {
     caps.model = model.value;
+    api("api/captions-model", { model: caps.model }).catch((err) => setStatus(err.message, true));
     renderCaptionsOptions();
   });
   optionRow(box, "Model", model);
@@ -790,10 +941,13 @@ function renderMakeCaptions(parent) {
     bar.append(fill);
     const cancel = el("button", null, "Cancel");
     cancel.addEventListener("click", () => api("api/captions-cancel", {}).catch((err) => setStatus(err.message, true)));
-    box.append(el("p", "muted small captions-progress", job.message || ""));
-    optionRow(box, "", bar, cancel);
+    cancel.disabled = caps.starting;
+    const status = el("section", "captions-job");
+    status.append(el("p", "muted small captions-progress", job.message || "Starting…"));
+    optionRow(status, "", bar, cancel);
+    parent.prepend(status);
   } else {
-    const make = el("button", "primary", ed.captions && ed.captions.tracks.length ? "Make again" : "Make captions");
+    const make = el("button", "primary", "Regenerate");
     make.disabled = !caps.picked.size;
     make.title = "Turns what's said on these tracks into captions - on this computer, nothing is sent anywhere";
     make.addEventListener("click", startCaptions);
@@ -807,10 +961,12 @@ function renderMakeCaptions(parent) {
 
 function renderCaptionLook(parent) {
   const c = ed.captions;
-  const look = el("section", "captions-look");
-  look.append(el("h3", null, "Look"));
+  const look = captionSection("Appearance", true);
+  const tracks = captionSection("Track colours");
+  const advanced = captionSection("Advanced settings");
   const setStyle = (changes) => change(() => {
     c.style = { ...c.style, ...changes };
+    remember({ captionStyle: c.style });
     captionsChanged();
   });
   const colors = el("div", "captions-colors");
@@ -819,7 +975,18 @@ function renderCaptionLook(parent) {
     label.append(colorSwatch(track), document.createTextNode(` ${trackTitle(track.track)}`));
     colors.append(label);
   }
-  optionRow(look, "Colours", colors);
+  optionRow(tracks, "", colors);
+  const preset = el("select", "caption-preset");
+  preset.append(new Option("Choose style…", ""));
+  const presets = {
+    Classic: { font: "nunito", size: 1.3, background: false, outline: true },
+    Minimal: { font: "atkinson", size: 1, background: true, outline: false },
+    Bold: { font: "montserrat", size: 1.6, background: false, outline: true },
+    Gaming: { font: "bangers", size: 1.9, background: false, outline: true },
+  };
+  for (const name of Object.keys(presets)) preset.append(new Option(name, name));
+  preset.onchange = () => setStyle(presets[preset.value]);
+  optionRow(look, "Preset", preset);
   const font = el("select", "captions-font");
   for (const f of caps.info.fonts) font.append(new Option(f.label, f.id));
   font.value = c.style.font;
@@ -838,19 +1005,21 @@ function renderCaptionLook(parent) {
     sizeShown.textContent = `${Math.round(Number(size.value) * 100)}%`;
     captionsChanged();
   });
-  size.addEventListener("change", endEdit);
+  size.addEventListener("change", () => { remember({ captionStyle: c.style }); endEdit(); });
   optionRow(look, "Size", size, sizeShown);
   const where = el("select", "captions-position");
   where.append(new Option("Bottom", "bottom"), new Option("Top", "top"));
-  where.value = c.style.position;
-  where.addEventListener("change", () => setStyle({ position: where.value }));
+  if (c.style.x != null) where.append(new Option("Custom", "custom"));
+  where.value = c.style.x == null ? c.style.position : "custom";
+  where.title = "Drag the caption in the preview for a custom position";
+  where.addEventListener("change", () => setStyle({ position: where.value, x: undefined, y: undefined }));
   optionRow(look, "Position", where);
   const outline = el("select", "captions-outline");
   outline.append(new Option("Darker shade of the text", "shade"), new Option("Black", "black"), new Option("None", "none"));
   outline.value = c.style.outline ? c.style.outline_color || "shade" : "none";
   outline.addEventListener("change", () => setStyle(outline.value === "none" ? { outline: false }
     : { outline: true, outline_color: outline.value }));
-  optionRow(look, "Outline", outline);
+  optionRow(advanced, "Outline", outline);
   const checks = el("div", "captions-checks");
   const checkbox = (text, value, onChange, title) => {
     const label = el("label", "check");
@@ -863,12 +1032,11 @@ function renderCaptionLook(parent) {
     checks.append(label);
   };
   checkbox("Background", c.style.background, (on) => setStyle({ background: on }));
-  checkbox("Show captions", c.shown, (on) => change(() => { c.shown = on; }), "Off: none are shown or exported");
   if (ed.info.split && c.tracks.some((t) => t.track === MIC)) {
     checkbox("Keep Mic echoes", c.echoes, (on) => change(() => { c.echoes = on; }),
       "Lines on the Mic that are another track's words heard through your speakers are left out - keep them anyway");
   }
-  optionRow(look, "", checks);
+  optionRow(advanced, "", checks);
   const add = el("select", "captions-add");
   add.append(new Option("Add a caption at the playhead...", ""));
   for (const track of c.tracks) add.append(new Option(trackTitle(track.track), String(track.track)));
@@ -894,9 +1062,9 @@ function renderCaptionLook(parent) {
     ed.captions = null;
     ed.captionCue = null;
   }));
-  optionRow(look, "", add);
-  optionRow(look, "", srt, remove);
-  parent.append(look);
+  parent.append(look, tracks, advanced);
+  optionRow(parent, "", add);
+  optionRow(parent, "", srt, remove);
 }
 
 // ---------------------------------------------------------------------------
@@ -904,17 +1072,29 @@ function renderCaptionLook(parent) {
 // ---------------------------------------------------------------------------
 
 async function startCaptions() {
+  if (caps.starting || caps.info?.job?.state === "running") return;
   const { name, key } = ed;
+  caps.starting = true;
   try {
+    const info = await loadCaptionsInfo();
+    if (key !== ed.key || info.job?.state === "running") return;
+    if (!info.supported) throw new Error("Captions are unavailable on this system.");
+    ensurePicked();
+    if (!caps.picked.size) throw new Error("Choose an audio track under Regenerate Captions.");
+    renderTimeline();
+    renderCaptionsOptions();
+    settingsPanel.scrollTop = 0;
     if (!await flushSave() || key !== ed.key) return;
     caps.info.job = await api("api/captions-make", { name, key, tracks: [...caps.picked], model: caps.model,
       language: caps.language });
+    pollCaptions();
   } catch (err) {
     setStatus(err.message, true);
-    return;
+  } finally {
+    caps.starting = false;
+    renderTimeline();
+    renderCaptionsSidebar();
   }
-  renderCaptionsOptions();
-  pollCaptions();
 }
 
 function pollCaptions() {
@@ -924,6 +1104,7 @@ function pollCaptions() {
     try {
       job = await api("api/captions-status");
     } catch (err) {
+      pollCaptions();
       setStatus(err.message, true);
       return;
     }
@@ -931,7 +1112,7 @@ function pollCaptions() {
     if (job.state === "running") {
       pollCaptions();
       const progress = captionsSidebar.querySelector(".captions-progress");
-      const fill = captionsSidebar.querySelector(".captions-make .fill");
+      const fill = captionsSidebar.querySelector(".captions-job .fill");
       if (progress && fill) {
         progress.textContent = job.message || "";
         fill.style.width = `${Math.round((job.progress || 0) * 100)}%`;
@@ -944,6 +1125,7 @@ function pollCaptions() {
     } else if (job.state === "error") {
       setStatus(`Couldn't make captions: ${job.message}`, true);
     }
+    renderTimeline();
     renderCaptionsSidebar();
   }, CAPTION_POLL_MS);
 }
@@ -971,7 +1153,7 @@ function applyCaptions(result) {
         existing.cues = made.cues;
         continue;
       }
-      const track = { track: made.track, color: made.track === micIndex() ? "#ffffff" : nextColor(), shown: true,
+      const track = { track: made.track, color: prefs.colors?.[colorKey(made.track)] || (made.track === micIndex() ? "#ffffff" : nextColor()), shown: true,
         cues: made.cues };
       const mic = c.tracks.findIndex((t) => t.track === micIndex());
       if (mic >= 0 && made.track !== micIndex()) c.tracks.splice(mic, 0, track);
@@ -984,8 +1166,157 @@ function applyCaptions(result) {
   setStatus(count ? `Made ${count} caption${count === 1 ? "" : "s"}.` : "No speech was found on those tracks.");
 }
 
-$("captions-button").addEventListener("click", () => (captionsSidebarOpen() ? closeCaptionsSidebar() : openCaptionsSidebar()));
 $("captions-close").addEventListener("click", closeCaptionsSidebar);
 loadCaptionsInfo().then((info) => {
-  if (info.job?.state === "running") pollCaptions();
+  if (info.job?.state === "running") {
+    renderTimeline();
+    pollCaptions();
+  }
 }).catch(() => {});
+
+function layoutKey() { return ed.info.split ? "split" : "plain"; }
+function colorKey(index) { return layoutKey() + index; }
+function captionSection(label, open = false) {
+  const section = el("details", "caption-section");
+  section.append(el("summary", null, label));
+  section.open = prefs.sections?.[label] ?? open;
+  section.ontoggle = () => {
+    if (section.isConnected && (prefs.sections?.[label] ?? open) !== section.open)
+      remember({ sections: { ...prefs.sections, [label]: section.open } });
+  };
+  return section;
+}
+
+function replayCaption(track, cue) {
+  if (!ed.info) return;
+  pausePlayback();
+  selectCue(track.track, track.cues.indexOf(cue));
+  markSelected(cue);
+  seek(Math.max(0, cue.start - 0.25));
+  caps.replayEnd = Math.min(cue.end + 0.25, duration());
+  togglePlay();
+}
+
+function splitCaption(track, cue, cursor, time = position()) {
+  const length = cue.end - cue.start;
+  if (length < 0.2 || cue.text.trim().length < 2) return setStatus("This caption is too short to split.", true);
+  const inside = time >= cue.start + 0.1 && time <= cue.end - 0.1;
+  let cut = cursor;
+  if (!cut || cut >= cue.text.length) {
+    const ideal = cue.text.length * (inside ? (time - cue.start) / length : 0.5);
+    const spaces = [...cue.text.matchAll(/\s+/g)].map(m => m.index);
+    cut = spaces.sort((a,b) => Math.abs(a-ideal) - Math.abs(b-ideal))[0] || Math.round(ideal);
+  }
+  const first = cue.text.slice(0, cut).trim();
+  const second = cue.text.slice(cut).trim();
+  if (!first || !second) return setStatus("Place the cursor between words.", true);
+  const start = round3(inside ? time : cue.start + clamp(length * cut / cue.text.length, 0.1, length - 0.1));
+  const later = { text: second, start, end: cue.end };
+  change(() => {
+    cue.end = start;
+    cue.text = first;
+    track.cues.push(later);
+    sortCues(track, later);
+  });
+  focusCue(later, false);
+}
+
+function mergeCaption(track, cue) {
+  const index = track.cues.indexOf(cue);
+  const next = track.cues[index + 1];
+  if (!next) return setStatus("There is no later caption on this track.", true);
+  if (next.text.length + cue.text.length >= 200) return setStatus("The merged caption would exceed 200 characters.", true);
+  change(() => {
+    cue.text += " " + next.text;
+    cue.end = Math.max(cue.end, next.end);
+    track.cues.splice(index + 1, 1);
+    selectCue(track.track, index);
+  });
+}
+function editSelectedCaption(action) {
+  const selected = selectedCue();
+  if (selected) action(selected.track, selected.cue);
+  else setStatus("Select a caption first.");
+}
+$("cue-split").onclick = () => editSelectedCaption(splitCaption);
+$("cue-merge").onclick = () => editSelectedCaption(mergeCaption);
+$("cue-follow").onchange = () => { remember({ follow: $("cue-follow").checked }); activeRow = null; };
+
+let matchIndex = 0;
+function searchCaptions(step = 0) {
+  const term = $("cue-find").value.toLowerCase();
+  $("replace-row").hidden = !term;
+  resizeCaptionSettings(prefs.settingsHeight || null);
+  const matches = term && ed.info && ed.captions ? transcriptCues().filter(({ cue }) => cue.text.toLowerCase().includes(term)) : [];
+  matchIndex = matches.length ? (matchIndex + step) % matches.length : 0;
+  $("cue-count").textContent = term ? (matches.length ? (matchIndex + 1) + " / " + matches.length : "No matches") : "";
+  for (const row of transcript.querySelectorAll(".found")) row.classList.remove("found");
+  const found = matches[matchIndex];
+  if (found) {
+    const row = transcript.querySelector('[data-row="' + cueId(found.cue) + '"]');
+    row?.classList.add("found");
+    row?.scrollIntoView({ block: "nearest" });
+    selectCue(found.track.track, found.index);
+    seek(found.cue.start);
+  }
+  return matches;
+}
+function replaceCaptions(all) {
+  const matches = searchCaptions();
+  if (!matches.length) return;
+  const term = $("cue-find").value;
+  const replacement = $("cue-replace").value;
+  const changes = (all ? matches : [matches[matchIndex]]).map(({ cue }) => {
+    let rest = cue.text;
+    let text = "";
+    do {
+      const index = rest.toLowerCase().indexOf(term.toLowerCase());
+      if (index < 0) break;
+      text += rest.slice(0, index) + replacement;
+      rest = rest.slice(index + term.length);
+    } while (all);
+    return { cue, text: (text + rest).trim() };
+  });
+  if (changes.some(c => !c.text || c.text.length > 200)) return setStatus("Each caption needs 1–200 characters.", true);
+  change(() => { for (const c of changes) c.cue.text = c.text; });
+  searchCaptions();
+}
+$("cue-find").oninput = () => { matchIndex = 0; searchCaptions(); };
+$("cue-find").onkeydown = e => { if (e.key === "Enter") searchCaptions(1); };
+$("cue-next").onclick = () => searchCaptions(1);
+$("replace-one").onclick = () => replaceCaptions(false);
+$("replace-all").onclick = () => replaceCaptions(true);
+
+// Only capture a drag starting on the letters' bounding box. Other presses
+// still reach the video, crop handles and input overlay.
+$("stage").addEventListener("pointerdown", e => {
+  if (e.button || !ed.info || !ed.captions || ed.cropping || captionsCanvas.hidden || !caps.bounds || comparing) return;
+  const box = exportFrame();
+  const rect = captionsCanvas.getBoundingClientRect();
+  const scale = rect.width / ed.info.width;
+  const b = caps.bounds;
+  const dx = (e.clientX - rect.left) / scale - box.x - b.x;
+  const dy = (e.clientY - rect.top) / scale - box.y - b.y;
+  if (dx < 0 || dy < 0 || dx > b.w || dy > b.h) return;
+  e.stopImmediatePropagation();
+  e.preventDefault();
+  const c = ed.captions;
+  let dragged = false;
+  trackPointer(e, ev => {
+    if (ed.captions !== c || Math.hypot(ev.clientX-e.clientX, ev.clientY-e.clientY) < 3) return;
+    if (!dragged) beginEdit();
+    dragged = true;
+    const x = clamp((b.x + (ev.clientX - e.clientX) / scale) / Math.max(1, box.w - b.w), 0, 1);
+    const y = clamp((b.y + (ev.clientY - e.clientY) / scale) / Math.max(1, box.h - b.h), 0, 1);
+    c.style = { ...c.style, x, y };
+    captionsChanged();
+  }, () => {
+    if (!dragged) return;
+    remember({ captionStyle: c.style });
+    endEdit();
+    // A completed drag can also dispatch a click on the video.
+    const ignore = ev => ev.stopImmediatePropagation();
+    player.addEventListener("click", ignore, { capture: true, once: true });
+    setTimeout(() => player.removeEventListener("click", ignore, true), 0);
+  });
+}, true);

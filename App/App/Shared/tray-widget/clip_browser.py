@@ -26,6 +26,7 @@ URL_PATH, which cancels any export and closes the window (see quit_editor()).
 SIGTERM does the same.
 """
 
+import atexit
 import contextlib
 import hashlib
 import json
@@ -42,6 +43,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 USAGE = """
@@ -106,7 +108,7 @@ log = logging.getLogger("clip_browser")
 
 UI_DIR = os.path.join(SCRIPT_DIR, "clip_browser")
 UI_FILES = {"": "index.html", "index.html": "index.html", "browser.js": "browser.js", "editor.js": "editor.js",
-            "project.js": "project.js", "persistence.js": "persistence.js",
+            "workspace.js": "workspace.js", "project.js": "project.js", "persistence.js": "persistence.js",
             "layers.js": "layers.js", "inputs.js": "inputs.js", "captions.js": "captions.js", "view.js": "view.js", "app.css": "app.css"}
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -466,6 +468,9 @@ class Editor:
         self.edits_dir, self.track_dir, self.peaks_dir = edits_dir, track_dir, peaks_dir
         self.exports_path = exports_path
         self.export_job = clip_edit.ExportJob(log=log.warning)
+        self.undo_batch = None
+        self.workspace_path = os.path.join(os.path.dirname(edits_dir), "editor-workspace.json")
+        self.caption_model_path = os.path.join(os.path.dirname(edits_dir), "caption-model.json")
         self.caption_job = captions.CaptionJob(log=log.warning)
         self._info = {}
         self._missing = None
@@ -970,6 +975,8 @@ class Editor:
         out_path: "Export As" - the custom export goes exactly there."""
         info = self.info(source)
         project = self.load_project(clip_path, info)
+        if preset == "custom" and isinstance(custom, dict) and custom.get("portrait"):
+            project["crop"] = clip_edit.portrait_crop(info, project)
         frames_dir = self.render_input_overlay(folder, clip_path, info, project)
         try:
             caption_dir = self.render_captions(info, project)
@@ -1260,6 +1267,89 @@ def clip_files(folder, name):
         return []
     names = [name] + [clip[key] for key in COPY_KEYS if clip[key]]
     return [path for n in names if (path := resolve_clip(folder, n))]
+
+
+class TrashUndo:
+    """One short-lived undo per editor. Never overwrite a new recording."""
+    def __init__(self, editor, folder, names):
+        self.token = secrets.token_hex(16)
+        self.editor = editor
+        self.lock = threading.RLock()
+        self.links = {}
+        self.staging = None
+        self.folder = folder
+        self.tags = editor.tags.load()["clips"]
+        self.exports = load_json(editor.exports_path, {})
+        self.timer = threading.Timer(15, self.expire)
+        self.timer.daemon = True
+        try:
+            os.makedirs(editor.edits_dir, exist_ok=True)
+            self.staging = tempfile.TemporaryDirectory(prefix="undo-", dir=editor.edits_dir)
+            for name in names:
+                paths = clip_files(folder, name)
+                if paths:
+                    paths = [*paths, editor.project_path(paths[0])]
+                for path in paths:
+                    if path in self.links or not os.path.isfile(path):
+                        continue
+                    directory = self.staging.name
+                    if os.stat(path).st_dev != os.stat(directory).st_dev:
+                        directory = os.path.dirname(path)
+                    backup = os.path.join(directory, ".clipem-undo-" + secrets.token_hex(16))
+                    os.link(path, backup, follow_symlinks=False)
+                    self.links[path] = backup
+        except OSError:
+            self.expire()
+
+    def offer(self, result):
+        # Filesystems without hard links still use the regular system trash.
+        if not self.links or not result["files"] or result.get("failed") or any(map(os.path.lexists, self.links)):
+            self.expire()
+            return result
+        previous = self.editor.undo_batch
+        if previous:
+            previous.expire()
+        self.editor.undo_batch = self
+        atexit.register(self.expire)
+        self.timer.start()
+        return dict(result, undo=self.token)
+
+    def expire(self):
+        with self.lock:
+            self.timer.cancel()
+            atexit.unregister(self.expire)
+            for backup in self.links.values():
+                with contextlib.suppress(OSError):
+                    os.unlink(backup)
+            self.links.clear()
+            if self.staging:
+                self.staging.cleanup()
+                self.staging = None
+            if self.editor.undo_batch is self:
+                self.editor.undo_batch = None
+
+    def restore(self):
+        with self.lock:
+            if not self.links:
+                raise ValueError("Undo expired. Restore the files from the trash.")
+            restored = []
+            try:
+                for path, backup in self.links.items():
+                    os.link(backup, path, follow_symlinks=False)
+                    restored.append(path)
+            except OSError:
+                for path in restored:
+                    if os.path.samefile(path, self.links[path]):
+                        os.unlink(path)
+                raise
+            self.expire()
+            for path in restored:
+                key = os.path.realpath(path)
+                if key in self.tags:
+                    self.editor.tags.restore(path, self.tags[key])
+                entry = self.exports.get(key) if isinstance(self.exports, dict) else None
+                if isinstance(entry, dict) and entry.get("file"):
+                    self.editor.record_export(path, [entry["file"]], entry.get("time"))
 
 
 def delete_clip(folder, name, editor, trash=None, attempts=10):
@@ -1756,7 +1846,8 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(UI_DIR, "index.html"), "rb") as page:
                 html = page.read().replace(
                     b'<html lang="en">', b'<html lang="en" data-theme="%s">' % theme["theme"].encode(), 1)
-            style = f'<style id="custom-colors">{theme["css"]}</style>\n</head>'
+            prefs = escape(json.dumps(load_json(self.server.editor.workspace_path, {})))
+            style = f'<meta name="workspace" content="{prefs}"><style id="custom-colors">{theme["css"]}</style>\n</head>'
             html = html.replace(b"</head>", style.encode(), 1)
             self._send(200, html, "text/html; charset=utf-8")
         elif route == "api/theme":
@@ -1794,7 +1885,12 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "api/export-status":
             self._json(self.server.editor.export_job.status)
         elif route == "api/captions":
-            self._json(dict(captions.status_info(), job=self.server.editor.caption_job.status))
+            editor = self.server.editor
+            model = load_json(editor.caption_model_path)
+            info = captions.status_info()
+            if isinstance(model, str) and model in captions.MODELS:
+                info["default_model"] = model
+            self._json(dict(info, job=editor.caption_job.status))
         elif route == "api/captions-status":
             self._json(self.server.editor.caption_job.status)
         elif route.startswith("captions-font/"):
@@ -1969,6 +2065,20 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "api/quit":
                 self._json({"ok": True})
                 threading.Thread(target=self.server.on_quit, daemon=True).start()
+            elif route == "api/workspace":
+                prefs = body.get("preferences")
+                if not isinstance(prefs, dict) or len(json.dumps(prefs)) > 24000:
+                    self._json({"error": "Invalid workspace preferences."}, 400)
+                    return
+                write_json_atomic(self.server.editor.workspace_path, prefs)
+                self._json({"ok": True})
+            elif route == "api/captions-model":
+                model = body.get("model")
+                if not isinstance(model, str) or model not in captions.MODELS:
+                    self._json({"error": "Unknown caption model."}, 400)
+                    return
+                write_json_atomic(self.server.editor.caption_model_path, model)
+                self._json({"ok": True})
             elif route == "api/captions-make":
                 self._make_captions(folder, body)
             elif route == "api/captions-cancel":
@@ -1986,17 +2096,34 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "api/export-cancel":
                 self.server.editor.export_job.cancel()
                 self._json(self.server.editor.export_job.status)
+            elif route == "api/undo-delete":
+                batch = self.server.editor.undo_batch
+                if not batch or batch.token != body.get("token") or batch.folder != folder:
+                    self._json({"error": "Undo expired. Restore the files from the trash."}, 409)
+                    return
+                try:
+                    batch.restore()
+                except FileExistsError:
+                    self._json({"error": "A new file has that name. Restore the original from the trash."}, 409)
+                    return
+                self._json({"ok": True})
             elif route == "api/delete":
                 if self._busy():
                     self._json({"error": self._busy()}, 409)
                     return
+                batch = TrashUndo(self.server.editor, folder, [body.get("name")]) if body.get("undo") else None
                 try:
                     moved = delete_clip(folder, body.get("name"), self.server.editor)
-                except FileNotFoundError as exc:
+                except OSError as exc:
+                    if batch:
+                        batch.expire()
+                    if not isinstance(exc, FileNotFoundError):
+                        raise
                     self._json({"error": str(exc)}, 404)
                     return
                 log.info(f"Moved to the trash: {', '.join(moved)}")
-                self._json({"files": moved})
+                result = {"files": moved}
+                self._json(batch.offer(result) if batch else result)
             elif route in ("api/delete-many", "api/move"):
                 if self._busy():
                     self._json({"error": self._busy()}, 409)
@@ -2006,7 +2133,10 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"error": "Pick some clips first."}, 400)
                     return
                 if route == "api/delete-many":
+                    batch = TrashUndo(self.server.editor, folder, names) if body.get("undo") else None
                     result = delete_clips(folder, names, self.server.editor)
+                    if batch:
+                        result = batch.offer(result)
                     log.info(f"Moved to the trash: {', '.join(result['files'])}; failed: {result['failed']}")
                     self._json(result)
                     return
@@ -2083,11 +2213,16 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._json({"error": f"Can't edit this clip: {exc}"}, 422)
             return
-        project = editor.load_project(clip, info)
+        try:
+            project = editor.load_project(clip, info)
+            key = editor._key(clip)
+            record = load_json(editor.project_path(clip), None)
+        except FileNotFoundError:
+            self._json({"error": "Clip removed while opening."}, 404)
+            return
         payload = project_payload(os.path.basename(clip), source, info, project, editor.missing_features())
-        payload["key"] = editor._key(clip)
+        payload["key"] = key
         payload["defaults"] = clip_edit.default_project(info)
-        record = load_json(editor.project_path(clip), None)
         if isinstance(record, dict) and record.get("pending_captions"):
             payload["pending_captions"] = {**record["pending_captions"], "key": payload["key"]}
         payload["can_level"] = editor.can_level()

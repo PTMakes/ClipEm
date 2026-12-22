@@ -467,7 +467,8 @@ async function deleteClip(name) {
   if (!window.confirm(`Move ${name} to the ${TRASH_NAME}?${also}\n\n${DELETE_DETAILS}`)) return;
   if (!await releaseFiles([name])) return;
   try {
-    await api("api/delete", { name });
+    const result = await api("api/delete", { name, undo: true });
+    offerUndo(result, 1);
     await loadClips();
     setStatus(`Moved ${name} to the ${TRASH_NAME}.`);
   } catch (err) {
@@ -980,7 +981,8 @@ async function deleteClips(names) {
   if (!window.confirm(`Move these ${names.length} clips to the ${TRASH_NAME}?\n\n${lines.join("\n")}\n\n${DELETE_DETAILS}`)) return false;
   if (!await releaseFiles(names)) return false;
   try {
-    const result = await api("api/delete-many", { names });
+    const result = await api("api/delete-many", { names, undo: true });
+    offerUndo(result, names.length);
     await loadClips();
     if (result.failed.length) {
       setStatus(`Couldn't delete ${result.failed.map(([name, why]) => `${name} (${why})`).join(", ")}`, true);

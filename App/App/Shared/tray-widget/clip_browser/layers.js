@@ -535,6 +535,9 @@ function layerRow(layer) {
 
   const lane = el("div", `lane layer-lane ${layer.kind}`);
   lane.dataset.layer = layer.id;
+  row.append(head);
+  if (layer.kind === "audio") trackControls(row, layer, layer.id, value, slider);
+  else numberEntry(value, slider);
   addRemoved(lane, false);
   for (const item of layer.items) lane.append(itemNode(layer, item));
   lane.append(el("div", "playhead"));
@@ -610,8 +613,15 @@ function selectItem(id) {
 // Where an edge should land: on the playhead or another item's edge, when it's
 // that close. skip: the item being dragged - null for the clip, which only
 // snaps to items: the playhead and trim handles move with it.
-function snapToEdges(t, skip, perPx) {
-  const targets = skip === null ? [0] : [position(), ed.trim[0], ed.trim[1]];
+function snapToEdges(t, skip, perPx, playhead = position()) {
+  if (prefs.snap === false) return t;
+  const targets = [0, ...ed.markers];
+  if (skip !== null) {
+    targets.push(ed.clip_start, clipEnd(), ...ed.cuts.flat());
+    targets.push(playhead);
+    if (skip !== "trim") targets.push(...ed.trim);
+    for (const { cue } of captionCues()) if (cue !== skip) targets.push(cue.start, cue.end);
+  }
   for (const layer of ed.layers) {
     for (const item of layer.items) {
       if (item !== skip) targets.push(item.start, itemEnd(item));
@@ -732,9 +742,8 @@ function deleteItem(id) {
 }
 
 // Two items, cut where the playhead is.
-function splitItem(id) {
+function splitItem(id, t = position()) {
   const found = findItem(id);
-  const t = position();
   if (!found || t <= found.item.start + MIN_ITEM_SECONDS || t >= itemEnd(found.item) - MIN_ITEM_SECONDS) {
     setStatus("Move the playhead onto the item to split it there.", true);
     return;
@@ -781,7 +790,7 @@ function drawItemWaves() {
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext("2d");
-    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--wave").trim() || "#6c9bc7";
+    ctx.fillStyle = getComputedStyle(canvas).getPropertyValue("--wave").trim() || "#6c9bc7";
     const perPixel = itemLength(found.item) / width;
     for (let x = 0; x < width; x++) {
       const from = Math.floor((found.item.in + x * perPixel) * data.per_second);
@@ -977,7 +986,7 @@ function itemSound(asset) {
   gain.gain.value = 0;
   source.connect(gain);
   gain.connect(audio.out);
-  return { media, source, gain };
+  return { media, source, gain, probe: levelProbe(gain) };
 }
 
 function dropPreview(entry) {

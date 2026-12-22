@@ -27,7 +27,7 @@ function loadKeep(keep) {
 }
 
 function project() {
-  return { version: ed.defaults.version, keep: keepRanges(), tracks: ed.tracks, master_db: ed.master_db, crop: ed.crop || null,
+  return { markers: ed.markers, version: ed.defaults.version, keep: keepRanges(), tracks: ed.tracks, master_db: ed.master_db, crop: ed.crop || null,
     sources: ed.sources, clip_start: ed.clip_start, fade_in: ed.fade_in, fade_out: ed.fade_out, layers: ed.layers,
     inputs_overlay: ed.inputs_overlay, captions: ed.captions };
 }
@@ -42,13 +42,14 @@ function keptLength() {
 }
 
 function snapshot() {
-  return JSON.stringify({ trim: ed.trim, cuts: ed.cuts, tracks: ed.tracks, master_db: ed.master_db,
+  return JSON.stringify({ markers: ed.markers, trim: ed.trim, cuts: ed.cuts, tracks: ed.tracks, master_db: ed.master_db,
     crop: ed.crop || null, sources: ed.sources, clip_start: ed.clip_start, fade_in: ed.fade_in,
     fade_out: ed.fade_out, layers: ed.layers, inputs_overlay: ed.inputs_overlay, captions: ed.captions });
 }
 
 function restore(snap) {
   const data = JSON.parse(snap);
+  ed.markers = data.markers || [];
   ed.trim = data.trim;
   ed.cuts = data.cuts;
   ed.tracks = data.tracks;
@@ -126,11 +127,11 @@ function redo() {
 function isUnedited(index) {
   // The Full Editor's own choice of sub-tracks isn't an edit.
   const auto = (t) => ed.sources === "auto" && (t.index === 0 || t.index === DESKTOP);
-  const plain = (t) => !t.volume_db && !t.offset && !hasEffects(t) && (!t.muted || auto(t)) && !t.regions.length &&
+  const plain = (t) => !t.color && !t.title && !t.volume_db && !t.offset && !hasEffects(t) && (!t.muted || auto(t)) && !t.regions.length &&
     !t.fade_in && !t.fade_out;
   if (index !== undefined) return plain(trackOf(index));
   const [start, end] = ed.trim;
-  return start <= 0.001 && Math.abs(end - ed.defaults.keep[0][1]) <= 0.001 && !ed.cuts.length && !ed.crop &&
+  return !ed.markers.length && start <= 0.001 && Math.abs(end - ed.defaults.keep[0][1]) <= 0.001 && !ed.cuts.length && !ed.crop &&
     !ed.layers.length && !ed.clip_start && !ed.fade_in && !ed.fade_out && !ed.captions &&
     !ed.master_db && !ed.inputs_overlay && ed.tracks.every(plain);
 }

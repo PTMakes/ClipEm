@@ -430,6 +430,7 @@ def normalize_layers(layers, assets):
         cleaned.append({
             "id": _clean_id(layer.get("id"), layer_ids, "l"), "kind": layer["kind"],
             "title": title or f"{layer['kind'].title()} {len(cleaned) + 1}", "muted": bool(layer.get("muted", False)),
+            **track_color(layer),
             "hidden": bool(layer.get("hidden", False)),
             "volume_db": round(_clamp(_number(layer.get("volume_db")), MUTE_DB, MAX_GAIN_DB), 2), "items": items,
         })
@@ -455,6 +456,11 @@ def _fades(given, length):
     """(fade in, fade out) that fit in `length` seconds together."""
     fade_in = _clamp(_number(given.get("fade_in")), 0.0, length)
     return round(fade_in, 3), round(_clamp(_number(given.get("fade_out")), 0.0, length - fade_in), 3)
+
+
+def track_color(track):
+    color = track.get("color")
+    return {"color": color} if isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color) else {}
 
 
 def normalize_project(project, info, assets=None):
@@ -491,6 +497,8 @@ def normalize_project(project, info, assets=None):
         fade_in, fade_out = _fades(given, duration)
         tracks.append({
             "index": default["index"],
+            **track_color(given),
+            **({"title": given["title"].strip()[:60]} if isinstance(given.get("title"), str) and given["title"].strip() else {}),
             "volume_db": round(_clamp(_number(given.get("volume_db")), MUTE_DB, MAX_GAIN_DB), 2),
             "offset": round(_clamp(_number(given.get("offset")), -MAX_OFFSET_SECONDS, MAX_OFFSET_SECONDS), 3),
             "muted": bool(given.get("muted", False)),
@@ -512,7 +520,10 @@ def normalize_project(project, info, assets=None):
     fade_in, fade_out = _fades(project, duration)
     import captions
 
-    return {"version": PROJECT_VERSION, "inputs_overlay": normalize_inputs_overlay(project.get("inputs_overlay")),
+    raw = project.get("markers")
+    markers = sorted({round(t, 3) for t in raw if isinstance(t, (int, float)) and 0 <= t <= duration}) if isinstance(raw, list) else []
+    return {**({"markers": markers} if markers else {}),
+            "version": PROJECT_VERSION, "inputs_overlay": normalize_inputs_overlay(project.get("inputs_overlay")),
             "captions": captions.normalize_captions(project.get("captions"), len(info["audio"]), duration),
             "keep": keep, "tracks": tracks, "master_db": master_db,
             "crop": normalize_crop(project.get("crop"), info),
@@ -545,6 +556,15 @@ def normalize_crop(crop, info):
     if (x, y, w, h) == (0, 0, _even(width), _even(height)):
         return None
     return {"x": x, "y": y, "w": w, "h": h}
+
+
+def portrait_crop(info, project):
+    """Centre a vertical export inside the existing crop without changing the saved edit."""
+    box = project.get("crop") or {"x": 0, "y": 0, "w": info["width"], "h": info["height"]}
+    w, h = box["w"], box["h"]
+    width, height = min(w, h * 9 / 16), min(h, w * 16 / 9)
+    return normalize_crop({"x": box["x"] + (w - width) / 2, "y": box["y"] + (h - height) / 2,
+                           "w": width, "h": height}, info)
 
 
 def cropped_info(info, project):
@@ -1160,6 +1180,9 @@ def output_track_titles(info, project=None):
     titles = [track_title(info, track["index"]) for track in info["audio"]]
     if titles and is_split_layout(info):
         titles[0] = "Mix"
+    for track in (project or {}).get("tracks", []):
+        if track.get("title") and 0 <= track["index"] < len(titles):
+            titles[track["index"]] = track["title"]
     layers = sound_layers(project) if project else []
     return (titles or ["Mix"] if layers else titles) + [layer["title"] for layer in layers]
 

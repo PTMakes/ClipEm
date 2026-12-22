@@ -767,6 +767,29 @@ def test_tags_follow_a_rename_and_go_with_a_delete(server, editor, monkeypatch):
     assert _tags(server) == {"b.mp4": ["Not Exported"]}
 
 
+def test_undo_delete_keeps_edits_and_never_overwrites_a_new_recording(server, editor, tmp_path, monkeypatch):
+    monkeypatch.setattr(clip_browser, "move_to_trash", os.remove)
+    editor.exports_path = str(tmp_path / "exports.json")
+    clips = pathlib.Path(server.folder_fn())
+    source = clips / "a.mp4"
+    before = source.read_bytes()
+    editor.record_export(source, [tmp_path / "out.mp4"], now=110)
+    _post(server, "api/tags", {"names": [source.name], "add": ["Keep"]})
+    _post(server, "api/project", {"name": source.name, "project": {"markers": [2.5]}})
+    result = json.loads(_post(server, "api/delete", {"name": source.name, "undo": True})[2])
+    request = {"token": result["undo"]}
+    source.write_bytes(b"new")
+    assert _post(server, "api/undo-delete", request)[0] == 409
+    assert source.read_bytes() == b"new"
+    source.unlink()
+    assert _post(server, "api/undo-delete", request)[0] == 200
+    assert source.read_bytes() == before and (clips / "a-tracks.mkv").read_bytes() == b"mkv"
+    assert "Keep" in _tags(server)[source.name]
+    assert json.loads(_get(server, "api/project?name=a.mp4")[2])["project"]["markers"] == [2.5]
+    assert clip_browser.load_json(editor.exports_path)[str(source)]["time"] == 110
+    assert _post(server, "api/undo-delete", request)[0] == 409
+
+
 def test_delete_all_moves_every_clip_and_its_copies_to_the_trash(server, editor, monkeypatch):
     clips = pathlib.Path(server.folder_fn())
     _touch(clips, "b.mp4", mtime=90)

@@ -39,6 +39,7 @@ def page(tmp_path):
 
     def open_page(folder):
         srv = clip_browser.ClipBrowserServer(lambda: str(folder), token="tok")
+        srv.editor.workspace_path = str(tmp_path / "editor-workspace.json")
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         opened.append((srv, None))
         try:
@@ -702,6 +703,9 @@ def test_delete_all_moves_the_picked_clips_to_the_trash(clips, page, monkeypatch
     assert tools.js(SHOWN) == ["c3.mp4"] and tools.js("$('bulk-bar').hidden") is True
     assert "Moved 2 clips" in tools.js("$('status').textContent")
     assert tools.js("$('bulk-action').value") == ""
+    tools.js("$('undo-toast').querySelector('button').click()")
+    assert tools.wait_for("state.clips.length === 3")
+    assert sorted(os.listdir(folder)) == ["c1.mp4", "c2-small.mp4", "c2.mp4", "c3.mp4"]
 
 
 def test_move_all_asks_for_a_folder_then_moves_the_picked_clips(clips, page, tmp_path):
@@ -1226,3 +1230,163 @@ def test_returning_to_a_clip_consumes_only_its_own_captions(clips, page, tmp_pat
     saved = json.loads(project.read_text())
     assert "pending_captions" not in saved
     assert saved["captions"]["tracks"][0]["cues"][0]["text"] == "Caption"
+
+
+def test_caption_track_and_sidebar(clips, page, tmp_path, monkeypatch):
+    folder = clips(1)
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:r=30:d=1",
+                    "-f", "lavfi", "-i", "sine=duration=1", "-map", "0:v", "-map", "1:a", "-map", "1:a",
+                    "-map", "1:a", "-metadata:s:a:0", "title=Mix", "-metadata:s:a:1", "title=Mic",
+                    "-metadata:s:a:2", "title=Desktop", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-f", "matroska", str(folder / "c1.mp4")], check=True)
+    calls = []
+
+    def transcribe(job, ffmpeg, source, indexes, project, model, work_dir, **kwargs):
+        calls.append((indexes, model))
+        cues = [{"start": 0, "end": 0.2, "text": "First"}, {"start": 0.8, "end": 1, "text": "Last"}]
+        return {"model": model, "tracks": [{"track": i, "cues": cues} for i in indexes]}
+
+    monkeypatch.setattr(clip_browser, "CAPTIONS_WORK_DIR", str(tmp_path / "work"))
+    monkeypatch.setattr(clip_browser.captions, "transcribe", transcribe)
+    tools = page(folder)
+    tools.call("Emulation.setDeviceMetricsOverride", width=1600, height=900, deviceScaleFactor=1, mobile=False)
+    assert tools.wait_for("ed.info && caps.info")
+    assert tools.js("ed.info.split"), tools.js("ed.info.tracks")
+    tools.js("document.querySelector('.captions-toggle').click()")
+    assert tools.wait_for("ed.captions?.tracks.length === 1"), tools.js("$('status').textContent")
+    assert calls == [([1], "base.en")]
+    assert tools.js("linesAt(0.1).length === 1 && !linesAt(0.5).length && linesAt(0.9).length === 1")
+    assert tools.js("document.querySelectorAll('.captions-row').length") == 1
+    tools.js("document.querySelector('.captions-expand').click()")
+    assert tools.js("document.querySelectorAll('.captions-row').length") == 2
+    tools.js("document.querySelector('.captions-expand').click()")
+    assert tools.js("""(() => {
+        const strip = document.querySelector('.transcript-strip');
+        const r = strip.getBoundingClientRect();
+        return document.elementFromPoint(r.left + 3, r.top + r.height / 2) === strip;
+    })()""")
+    tools.js("""{ const strip = document.querySelector('.transcript-strip');
+        strip.value = '#ff0099';
+        strip.dispatchEvent(new Event('input'));
+        strip.dispatchEvent(new Event('change')); }""")
+    tools.js("for (let i=0; i<2; i++) document.querySelector('.captions-toggle').click()")
+    assert tools.js("linesAt(0.1)[0].color") == "#ff0099"
+    assert len(calls) == 1
+    assert tools.js("!$('captions-options').lastElementChild.open")
+    tools.js("document.querySelector('.captions-make summary').click()")
+    assert tools.js("[...document.querySelectorAll('.captions-tracks label')].map(l=>l.textContent.trim())") == [
+        "Mix", "Desktop", "Mic"]
+    tools.js("""{ const model = document.querySelector('.captions-model');
+        model.selectedIndex = 1;
+        model.dispatchEvent(new Event('change')); }""")
+    assert tools.wait_for("api('api/captions').then(info => info.default_model === caps.model)")
+    assert tools.js("caps.model !== 'base.en'")
+    assert tools.js("document.querySelector('.transcript-gap.pause').innerText") == "0.6 s gap"
+    height = tools.js("transcript.offsetHeight")
+    x, y = tools.js("(() => {const r=settingsHandle.getBoundingClientRect(); return [r.left+30,r.top+5]})()")
+    tools.call("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", buttons=1, clickCount=1)
+    tools.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y + 80, button="left", buttons=1)
+    tools.call("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y + 80, button="left", clickCount=1)
+    assert tools.js("transcript.offsetHeight") == pytest.approx(height + 80, abs=1)
+    height = tools.js("transcript.offsetHeight")
+    key(tools, "ArrowDown", target="settingsHandle")
+    assert tools.js("transcript.offsetHeight") > height
+    tools.js("document.querySelector('.captions-make .primary').click()")
+    assert tools.wait_for("!caps.starting && caps.info.job.state === 'idle'")
+    assert calls[1] == ([1], tools.js("caps.model"))
+
+
+def test_workspace_controls(clips, page, tmp_path, monkeypatch):
+    folder = clips(2)
+    name = post_clip_save(folder)
+    tools = page(folder)
+    tools.call("Emulation.setDeviceMetricsOverride", width=1440, height=900, deviceScaleFactor=1, mobile=False)
+    assert tools.wait_for("ed.info && ed.info.split && caps.info")
+    tools.js("""setMode('multi'); seek(1); $('add-marker').click(); $('timeline-in').click();
+        $('clip-view').value='grid'; $('clip-view').onchange();""")
+    assert tools.js("ed.markers.length === 1 && scrollPane.scrollWidth > scrollPane.clientWidth && list.classList.contains('grid')")
+    assert tools.js("snapToEdges(1.01, undefined, 0.01)") == 1
+    tools.js("$('snap').click()")
+    assert tools.js("snapToEdges(1.01, undefined, 0.01)") == 1.01
+    tools.js("$('fold-tracks').click()")
+    assert tools.js("document.querySelector('.audio-row.folded') !== null")
+    tools.js("$('fold-tracks').click(); $('timeline-fit').click()")
+    assert tools.js("document.querySelectorAll('.track-meter').length > 0")
+    tools.js("""{const name = document.querySelector('.audio-row:not(.collapsed-row) .layer-title');
+        name.value='Voice'; name.onchange(); }""")
+    assert tools.js("ed.tracks.some(t=>t.title==='Voice')")
+    tools.js("""document.querySelector('.audio-row .slider-line [role=button]').click();
+        valueBox.value = '-4.5'; valueBox.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));""")
+    assert tools.js("ed.tracks.some(t=>t.volume_db===-4.5)")
+    tools.js("""{ const swatch=document.querySelector('.audio-row .caption-color');
+      swatch.value='#22cc66'; swatch.dispatchEvent(new Event('change')); }""")
+    assert tools.js("ed.tracks.some(t=>t.color==='#22cc66')")
+    tools.js("$('next-frame').click()")
+    assert tools.js("position()") == pytest.approx(1 + 1/30, abs=0.01)
+    tools.js("""applyCaptions({tracks:[{track:1,cues:[{start:1,end:3,text:'Hello there'},
+        {start:4,end:5,text:'Hello again'}]}]}); openCaptionsSidebar(); seek(1.2);""")
+    assert tools.wait_for("caps.bounds && !captionsCanvas.hidden")
+    x, y = tools.js("""(() => {
+        const r = captionsCanvas.getBoundingClientRect();
+        return [r.left + (caps.bounds.x+caps.bounds.w/2)*r.width/ed.info.width,
+                r.top + (caps.bounds.y+caps.bounds.h/2)*r.height/ed.info.height];
+    })()""")
+    tools.call("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", buttons=1, clickCount=1)
+    tools.call("Input.dispatchMouseEvent", type="mouseMoved", x=x+35, y=y-80, button="left", buttons=1)
+    tools.call("Input.dispatchMouseEvent", type="mouseReleased", x=x+35, y=y-80, button="left", clickCount=1)
+    assert tools.js("ed.captions.style.y < 0.9 && ed.captions.style.x > 0.5")
+    tools.js("""$('cue-find').value='hello'; $('cue-find').oninput(); $('cue-replace').value='Hi';
+        $('replace-all').click()""")
+    assert tools.js("captionTrack(1).cues.map(c=>c.text)") == ["Hi there", "Hi again"]
+    tools.js("seek(2); $('cue-split').click()")
+    assert tools.js("captionTrack(1).cues.length") == 3
+    tools.js("selectCue(1,0); $('cue-merge').click()")
+    assert tools.js("captionTrack(1).cues.length") == 2
+    tools.js("document.querySelector('.cue-replay').click()", gesture=True)
+    assert tools.wait_for("isPlaying()")
+    assert tools.wait_for("!isPlaying() && position()>3 && position()<3.6")
+    tools.js("$('help').click()")
+    assert tools.js("guide.open")
+    tools.js("guide.close(); $('focus-mode').click(); compareOriginal(true)")
+    assert tools.js("!player.muted && !$('sidebar').offsetWidth")
+    tools.js("compareOriginal(false); $('focus-mode').click(); preferenceWrite")
+    assert tools.js("flushSave()")
+    project = json.loads((tmp_path / "edits" / (tools.js("ed.key") + ".json")).read_text())
+    assert project["markers"] == [1] and any(t.get("title") == "Voice" for t in project["tracks"])
+    monkeypatch.setattr(clip_browser, "move_to_trash", os.remove)
+    tools.js(f"window.confirm=()=>true; deleteClip({json.dumps(name)})")
+    assert not (folder / name).exists()
+    tools.js("$('undo-toast').querySelector('button').click()")
+    assert tools.wait_for(f"state.clips.some(c=>c.name==={json.dumps(name)})")
+    assert (folder / name).exists() and (folder / "Replay-x-extra.mkv").exists()
+    click(tools, name)
+    assert tools.wait_for("ed.markers?.length === 1 && ed.captions?.style.x > 0.5")
+    reload(tools)
+    assert tools.wait_for("prefs.grid && prefs.snap === false && prefs.captionStyle.x > 0.5")
+
+
+def test_export_continues_on_another_clip(clips, page, tmp_path, monkeypatch):
+    folder = clips(2)
+    _clip(folder, "c1.mp4", seconds=4, size="640x360")
+    monkeypatch.setattr(clip_browser, "PASSLOG_PATH", str(tmp_path / "pass"))
+    monkeypatch.setattr(clip_browser, "CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(clip_browser, "load_run_config", lambda: {})
+    tools = page(folder)
+    assert tools.wait_for("ed.name === 'c1.mp4'")
+    tools.js('''$("export-preset").value = "shorts";
+        $("export-preset").onchange();
+        $("custom-bitrate").value = "8000";
+        $("custom-export").onchange();''')
+    assert tools.js("customSettings().portrait && customSettings().video_kbps === 8000")
+    tools.js('''$("export-preset").value = "shorts"; $("export-preset").onchange();
+        $("export-start").click()''')
+    assert tools.wait_for("!$('export-progress').hidden"), tools.js("$('status').textContent")
+    click(tools, "c2.mp4")
+    assert tools.wait_for("ed.name === 'c2.mp4'")
+    assert tools.wait_for("!$('export-done').hidden"), tools.js("$('status').textContent")
+    assert tools.js("ed.name") == "c2.mp4"
+    exported = tools.js("lastExportPath")
+    assert exported and os.path.isfile(exported)
+    info = clip_browser.Editor().info(exported)
+    assert info["width"] == 202 and info["height"] == 360
+    assert tools.js("!ed.crop && !$('export-start').disabled")

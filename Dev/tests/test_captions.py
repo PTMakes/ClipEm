@@ -1,5 +1,6 @@
 """Local transcription lifecycle and subtitle export."""
 
+import json
 import shutil
 import subprocess
 import sys
@@ -51,3 +52,27 @@ def test_release_lists_every_caption_dependency():
     assert paths[1].endswith("windows-x86_64.zip")
     assert paths[2].endswith("source.tar.gz")
     assert {Path(p).name for p in paths[3:]} == {m["file"] for m in captions.MODELS.values()} | {captions.VAD_MODEL}
+
+
+def test_generated_captions_leave_silence_between_phrases():
+    # Segment offsets use source time, tokens use VAD-compressed time.
+    spans = [(2.53, 3.29, 0, 0.76), (23.49, 24.41, 0.96, 1.88)]
+    tokens = [{"text": text, "offsets": {"from": start, "to": end}} for text, start, end in (
+        ("[_BEG_]", 0, 0), (" Hello", 20, 490), (" wor", 490, 630), ("ld", 920, 1000),
+        (",", 1000, 1090),
+        (" we", 1090, 1180), (" are back.", 1180, 1700), ("[_TT_94]", 1880, 1880))]
+    raw = json.dumps({"transcription": [{"text": " Hello world, we are back.", "tokens": tokens,
+                                        "offsets": {"from": 2530, "to": 24410}}]})
+    cues = captions.parse_transcript(raw, 1, spans)
+    assert cues == [{"text": "Hello world,", "start": 3.53, "end": 4.29},
+                    {"text": "we are back.", "start": 24.49, "end": 25.41}]
+    project = captions.normalize_captions({"tracks": [{"track": 0, "cues": cues}]}, 1, 30)
+    assert not captions.groups(project, (5, 24))
+    assert "00:00:24,490 --> 00:00:25,410" in captions.srt_text(project, [[0, 30]])
+
+
+def test_short_pauses_stay_together_and_missing_vad_keeps_segment_times():
+    raw = json.dumps({"transcription": [{"text": "Hello there", "offsets": {"from": 0, "to": 3000}}]})
+    assert captions.parse_transcript(raw) == [{"text": "Hello there", "start": 0, "end": 3}]
+    spans = [(0.2, 1, 0, 0.8), (1.2, 2.8, 1, 2.6)]
+    assert captions.parse_transcript(raw, spans=spans) == [{"text": "Hello there", "start": 0.2, "end": 2.8}]

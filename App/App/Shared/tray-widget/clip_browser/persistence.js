@@ -6,6 +6,7 @@ let revision = 0;
 
 function saveStatus(message, failed = false) {
   $("save-state").textContent = message;
+  $("save-state").dataset.phase = failed ? "failed" : message;
   $("save-state").classList.toggle("error", failed);
   $("retry-save").hidden = !failed;
 }

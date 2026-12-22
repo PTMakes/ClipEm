@@ -305,7 +305,7 @@ def language_of(model, language=None):
 
 
 def whisper_command(exe, model_file, wav_path, out_base, language, vad_file=None, thread_count=None):
-    cmd = [exe, "-m", model_file, "-f", wav_path, "-oj", "-of", out_base, "-l", language,
+    cmd = [exe, "-m", model_file, "-f", wav_path, "-ojf", "-of", out_base, "-l", language,
            "-ml", str(MAX_LINE_CHARS), "-sow", "-sns", "-pp", "-t", str(thread_count or threads())]
     if vad_file:
         cmd += ["--vad", "-vm", vad_file]
@@ -326,23 +326,77 @@ def clean_text(text):
     return "" if not text or NOT_SPEECH_RE.match(text) else text
 
 
-def parse_transcript(text, shift=0.0):
-    """[{"start", "end", "text"}] from whisper's -oj JSON, `shift` seconds
-    later (where the track's audio sits on the timeline)."""
+# whisper.cpp maps segment times back to the source, but token times
+# still refer to the audio with silence removed. Keep both clocks.
+VAD_SPAN = re.compile(r"vad_segment_info: orig_start: (\d+\.\d+), orig_end: (\d+\.\d+), "
+                      r"vad_start: (\d+\.\d+), vad_end: (\d+\.\d+)")
+
+
+def speech_windows(spans):
+    windows = []
+    for start, end, compressed_start, compressed_end in spans:
+        if windows and start - windows[-1][1] < 0.55:
+            start, _, compressed_start, _ = windows.pop()
+        windows.append((start, end, compressed_start, compressed_end))
+    return windows
+
+
+def split_words(segment, windows, words):
+    if len(windows) == 1:
+        return [words]
+    parts = [""] * len(windows)
+    index = 0
+    for token in segment.get("tokens") or []:
+        text = token.get("text", "")
+        if text.startswith("[_") and text.endswith("]"):
+            continue
+        offsets = token.get("offsets", {})
+        # Whisper can emit several tokens for one word. Keep continuations
+        # and closing punctuation beside the preceding token.
+        boundary = parts[index][-1:] + text[:1]
+        continuation = len(boundary) == 2 and boundary.isascii() and boundary.isalnum()
+        if not continuation and text.strip() and text.strip()[0] not in ",.!?;:。！？、，":
+            midpoint = (offsets.get("from", 0) + offsets.get("to", 0)) / 2000
+            while index + 1 < len(windows) and midpoint >= (windows[index][3] + windows[index + 1][2]) / 2:
+                index += 1
+        parts[index] += text
+    if not any(parts):
+        longest = max(range(len(windows)), key=lambda i: windows[i][1] - windows[i][0])
+        parts[longest] = words
+    return [clean_text(part) for part in parts]
+
+
+def parse_transcript(text, shift=0.0, spans=()):
+    """Split generated cues at detected pauses before applying the track offset."""
     try:
         segments = json.loads(text).get("transcription") or []
     except (ValueError, AttributeError) as exc:
         raise CaptionError(f"whisper's transcript couldn't be read: {exc}") from exc
     cues = []
+    windows = speech_windows(spans)
+    first = 0
     for segment in segments:
         try:
-            start = segment["offsets"]["from"] / 1000 + shift
-            end = segment["offsets"]["to"] / 1000 + shift
+            start = segment["offsets"]["from"] / 1000
+            end = segment["offsets"]["to"] / 1000
         except (KeyError, TypeError):
             continue
         words = clean_text(segment.get("text"))
-        if words and end > start:
-            cues.append({"start": round(max(0.0, start), 3), "end": round(end, 3), "text": words})
+        if not words or end <= start:
+            continue
+        while first < len(windows) and windows[first][1] <= start:
+            first += 1
+        last = first
+        while last < len(windows) and windows[last][0] < end:
+            last += 1
+        active = windows[first:last] if windows else [(start, end, 0, 0)]
+        if not active:
+            continue
+        for window, part in zip(active, split_words(segment, active, words), strict=True):
+            left = round(max(0.0, max(start, window[0]) + shift), 3)
+            right = round(min(end, window[1]) + shift, 3)
+            if part and right > left:
+                cues.append({"start": left, "end": right, "text": part})
     return cues
 
 
@@ -490,7 +544,12 @@ def transcribe(job, ffmpeg, source, indexes, project, model, work_dir, language=
             raw_to_wav(raw, wav)
             os.remove(raw)
 
-            def on_line(line, number=number, name=name):
+            spans = []
+
+            def on_line(line, number=number, name=name, spans=spans):
+                match = VAD_SPAN.search(line)
+                if match:
+                    spans.append(tuple(map(float, match.groups())))
                 done = parse_progress(line)
                 if done is not None:
                     job.report(f"Listening to {name}... {round(done * 100)}%", (number + done) / len(indexes))
@@ -498,7 +557,7 @@ def transcribe(job, ffmpeg, source, indexes, project, model, work_dir, language=
             job.report(f"Listening to {name}...", number / len(indexes))
             job.run(whisper_command(whisper_exe(), model_path(model), wav, base, language, vad_path()), on_line)
             with open(base + ".json", encoding="utf-8", errors="replace") as transcript:
-                cues = parse_transcript(transcript.read(), track_shift(project, index))
+                cues = parse_transcript(transcript.read(), track_shift(project, index), spans)
             result.append({"track": index, "cues": cues})
         finally:
             for path in (raw, wav, base + ".json"):
@@ -524,7 +583,10 @@ def default_color(position):
 def normalize_style(style):
     style = style if isinstance(style, dict) else {}
     size = _number(style.get("size"))
-    return {"font": style.get("font") if style.get("font") in FONTS else DEFAULT_FONT,
+    point = {}
+    if _number(style.get("x")) is not None and _number(style.get("y")) is not None:
+        point = {axis: min(1, max(0, style[axis])) for axis in ("x", "y")}
+    return {**point, "font": style.get("font") if style.get("font") in FONTS else DEFAULT_FONT,
             "size": round(min(MAX_SIZE, max(MIN_SIZE, size)), 2) if size is not None else DEFAULT_STYLE["size"],
             "position": style.get("position") if style.get("position") in POSITIONS else DEFAULT_STYLE["position"],
             "outline": bool(style.get("outline", DEFAULT_STYLE["outline"])),
@@ -710,13 +772,17 @@ def render_group(rows, frame_w, band_h, frame_h, style, directory=None):
     image = Image.new("RGBA", (frame_w, band_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     top = pad if style["position"] == "top" else band_h - pad - len(rows) * line_h
+    if "y" in style:
+        top = pad + round((band_h - 2 * pad - len(rows) * line_h) * style["y"])
+    width_max = max((font.getlength(text) for text, _ in rows), default=0) + 2 * pad
+    center = frame_w / 2 + (style.get("x", 0.5) - 0.5) * max(0, frame_w - width_max)
     for number, (text, color) in enumerate(rows):
         middle = top + number * line_h + line_h / 2
         if style["background"]:
             width = font.getlength(text)
-            draw.rectangle([frame_w / 2 - width / 2 - pad, middle - line_h / 2,
-                            frame_w / 2 + width / 2 + pad, middle + line_h / 2], fill=BACKGROUND)
-        draw.text((frame_w / 2, middle), text, font=font, fill=_rgb(color), anchor="mm",
+            draw.rectangle([center - width / 2 - pad, middle - line_h / 2,
+                            center + width / 2 + pad, middle + line_h / 2], fill=BACKGROUND)
+        draw.text((center, middle), text, font=font, fill=_rgb(color), anchor="mm",
                   stroke_width=outline, stroke_fill=outline_rgb(color, style))
     return image
 
@@ -762,6 +828,8 @@ def render_frames(captions, frame_w, frame_h, span, out_dir, directory=None, fps
         _link(pictures[current] if inside else blank, os.path.join(out_dir, f"{frame:06d}.png"))
     margin = round(frame_h * MARGIN_OF_HEIGHT)
     top = margin if style["position"] == "top" else frame_h - margin - band_h
+    if "y" in style:
+        top = round((frame_h - band_h) * style["y"])
     return {"pattern": os.path.join(out_dir, "%06d.png"), "fps": fps, "start": round(start, 3), "x": 0,
             "y": max(0, top)}
 
