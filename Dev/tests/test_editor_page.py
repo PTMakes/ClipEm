@@ -1543,7 +1543,12 @@ def test_switching_clips_keeps_the_layout_still(tmp_path, page):
     tools = page(tmp_path)
     tools.call("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False)
     assert tools.wait_for("innerWidth === 1400 && state.clips.length === 2")
+    # The picture is shown without the tracks if they take over 0.6 s, as they can on a busy
+    # machine. Not what's tested here: it waits for them however long they take.
     tools.js("""{
+        const patient = document.createElement("style");
+        patient.textContent = "#stage.opening { animation-delay: 60s; }";
+        document.head.append(patient);
         const real = api; // the project takes a while, as on a slow drive
         api = async (path, body) => {
             if (path.startsWith("api/project?")) await new Promise((done) => setTimeout(done, 300));
