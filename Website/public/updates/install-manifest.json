@@ -1,5 +1,5 @@
 {
-  "version": "1.5.3",
+  "version": "1.5.4",
   "windows": {
     "obs": {
       "url": "https://github.com/obsproject/obs-studio/releases/download/32.2.2/OBS-Studio-32.2.2-Windows-x64.zip",
@@ -22,34 +22,42 @@
       "sha256": "71138adf1f4ca900cdb7d289c21b7494329f2332b6d85f0e1c42108c0384ed3e"
     },
     "ffmpeg": {
-      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.3/ffmpeg-9.0.2-r6-windows-x86_64.zip",
-      "sha256": "a359c5c1c1513a4ddb83893601a58e8a523bdaa1da7c1ede8db390ede3a22658"
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/ffmpeg-9.0.2-r6-windows-x86_64.zip",
+      "sha256": "eaf744df3321c3e8e307a131dc3880f301615f01017f5a8259d15b9cc2483da4"
+    },
+    "whisper": {
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/whisper-1.9.6-r1-windows-x86_64.zip",
+      "sha256": "2cedc647cf897ca32e89d340c2bac4216833d7083307ef90984f4aa0c026a9ea"
     },
     "editor_window": {
       "url": "https://github.com/electron/electron/releases/download/v44.9.3/electron-v44.9.3-win32-x64.zip",
       "sha256": "41a1ffa0541cb0f2c9b9fe920dd2cef1793ad0ea2ada1a9582958880f4d1b23c"
     },
     "shared": {
-      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.3/clipem-shared-1.5.3.zip",
-      "sha256": "dce66729437a8d9546d569ed2a720267eaf6aa5fd16ae69c1e18a066591d40e2"
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/clipem-shared-1.5.4.zip",
+      "sha256": "73bbd3ead75e0ae12bc041dc652ef2cf0a293553051b11106a0546e7d922000c"
     }
   },
   "linux": {
     "obs": {
-      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.3/linux-obs-install-32.2.2.tar.gz",
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/linux-obs-install-32.2.2.tar.gz",
       "sha256": "59744e2685988032568185a73028b22e426c40fccb670f7c08119e5a5c868358"
     },
     "python": {
-      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.3/cpython-3.12.16+20261026-x86_64-unknown-linux-gnu-install_only-xft.tar.gz",
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/cpython-3.12.16+20261026-x86_64-unknown-linux-gnu-install_only-xft.tar.gz",
       "sha256": "e7d25fc822d673599b9e3f5a0ccf16fc13ea022a83c2ea193c367ef598c7958d"
     },
     "shared": {
-      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.3/clipem-shared-1.5.3.zip",
-      "sha256": "dce66729437a8d9546d569ed2a720267eaf6aa5fd16ae69c1e18a066591d40e2"
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/clipem-shared-1.5.4.zip",
+      "sha256": "73bbd3ead75e0ae12bc041dc652ef2cf0a293553051b11106a0546e7d922000c"
     },
     "ffmpeg": {
-      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.3/ffmpeg-9.0.2-r6-linux-x86_64.tar.gz",
-      "sha256": "d3f0be2921e361f0eb49d8c521c6dffbc7796a6a36162e0ee57727c7d70173e1"
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/ffmpeg-9.0.2-r6-linux-x86_64.tar.gz",
+      "sha256": "4dd48eba14cda8a43ae1e7fe4ff08c6d215b7c862ed3d36952dfc00805736507"
+    },
+    "whisper": {
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/whisper-1.9.6-r1-linux-x86_64.tar.gz",
+      "sha256": "cfcc82f0db6c91169a810e5c1939f8dd09db1850ec82a43897b207307a3a9081"
     },
     "editor_window": {
       "url": "https://github.com/electron/electron/releases/download/v44.9.3/electron-v44.9.3-linux-x64.zip",
@@ -74,27 +82,53 @@
       "sha256": "451363b59bb7d2c1c9e0c4baa99106004eaabe724aa21a0c6b4c87469293531a"
     },
     "shared": {
-      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.3/clipem-shared-1.5.3.zip",
-      "sha256": "dce66729437a8d9546d569ed2a720267eaf6aa5fd16ae69c1e18a066591d40e2"
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/clipem-shared-1.5.4.zip",
+      "sha256": "73bbd3ead75e0ae12bc041dc652ef2cf0a293553051b11106a0546e7d922000c"
     }
   },
   "sources": {
     "ffmpeg": {
-      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.3/ffmpeg-9.0.2-r6-source.tar.gz",
-      "sha256": "bd3475f60375f3b72438a17509f68cb94caf829a74d3cdadd9a88181bf2a79f4"
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/ffmpeg-9.0.2-r6-source.tar.gz",
+      "sha256": "4fdf4544276699de1471c9ba971cf5dfd745280f5355d35a8941763bcf531c2e"
+    },
+    "whisper": {
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/whisper-1.9.6-r1-source.tar.gz",
+      "sha256": "e96f45eb6c391808864de54bd1dca09652c1eec8365f636c54acaca0528d19c9"
     }
   },
-  "release_notes": "New Features\n- Clip list: Ctrl-click clips to pick them one by one, Shift-click to pick a range, Ctrl+A for every clip shown. Esc or the X goes back to one. The mouse wheel still scrolls the list while Ctrl or Shift is held.\n- Bulk Actions for the picked clips: Delete All, Move All (to a folder you choose, with their copies, exports, saved edits and tags) and Set Tags.\n- Tags: the Status marks are now tags, and you can add your own. The new tag button on each clip (and Set Tags) shows its tags, a box for a new one, and every tag used before. ClipEm's own tags still update as you edit and export.\n- The Status filter is now Tags: tick one or more to show the clips with all of them.\n\nFixes\n- Post-clip saves take the clip sound out of the extra seconds more completely: it was measured quieter than it was in the recorded audio, so some of it stayed.\n- Clip Editor on a cloud drive (pCloud etc.) or with huge recordings: thumbnails no longer hold up the clip you open, Move All, Delete All and the rest. They load only for the clips in view, wait while you do something, and one that takes over 20 seconds is skipped.\n- And some minor edge case bugs, like renaming files while changing folders, etc.",
+  "whisper_models": {
+    "ggml-base.en.bin": {
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/ggml-base.en.bin",
+      "sha256": "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"
+    },
+    "ggml-base.bin": {
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/ggml-base.bin",
+      "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
+    },
+    "ggml-small.en.bin": {
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/ggml-small.en.bin",
+      "sha256": "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d"
+    },
+    "ggml-small.bin": {
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/ggml-small.bin",
+      "sha256": "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
+    },
+    "ggml-silero-v5.1.2.bin": {
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/ggml-silero-v5.1.2.bin",
+      "sha256": "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
+    }
+  },
+  "release_notes": "New Features\n- Input Overlay: record the keys, mouse buttons, and controller inputs you press, and show them in an editable layout over your clips. It's off until you turn it on in Settings > Input Overlay.\n- Clip-Saved Notification: shown in the corner after each clip without taking focus from your game. You can rename the clip, change the detected game, Copy, Edit Now or Delete it, and preview it, with sound and fullscreen.\n- Captions: use a local model to automatically generate fully editable captions.\n- Start Menu entry for Clip Editor: you can now easily open the Clip Editor just by searching it in the start menu.\n\nImprovements\n- Show in Folder and Open Clips Folder always bring File Explorer to the front.\n- Linux: Copy works with Flatpak apps, such as Discord from Flathub.\n- Editor exports have been reworked to be more straightforward.\n\nFixes\n- Check for Updates in Settings waits longer when GitHub is slow, instead of failing with \"The read operation timed out\".\n- Linux: ClipEm recovers when KDE leaves OBS's screen capture paused on the last frame.\n- Linux: if the desktop's screen-sharing service wasn't running when OBS started, ClipEm now tells you how to fix it.\n- Some fixes for edgecases for saving clips, undo/redo, edits, and updates.",
   "offline": {
     "linux": {
-      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.3/clipem-linux-portable-1.5.3.zip",
-      "sha256": "596c843650e308139ef12d600753f85587866271243c9180956335bb92e46b8f",
-      "size": 179236944
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/clipem-linux-portable-1.5.4.zip",
+      "sha256": "b40ba9ef8417461e7b9d7e66f1152a9f7d9e67e66677683392f398f67f79be3a",
+      "size": 179839660
     },
     "windows": {
-      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.3/clipem-windows-portable-1.5.3.zip",
-      "sha256": "973450e2e5bfa6c95d304a9eec50459c8cee7ca8c8ab8ce714ce189adb658de1",
-      "size": 232295516
+      "url": "https://github.com/PTMakes/ClipEm/releases/download/v1.5.4/clipem-windows-portable-1.5.4.zip",
+      "sha256": "85536c549b3d6687dd944756821c553ff095a68f2aaa24f9d931146c1b2de7d0",
+      "size": 232899148
     }
   }
 }
