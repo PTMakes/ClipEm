@@ -1034,12 +1034,13 @@ def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch)
         assert tools.js("document.querySelectorAll('.inputs-row').length") == 1, mode
         assert tools.js("document.querySelectorAll('.inputs-row .input-press').length") == 2, mode
         assert tools.js("document.querySelector('.inputs-row').nextElementSibling.classList.contains('video-row')")
-    # Its On/Off sits on the track's head, by its title; the lane has no button.
-    toggle = "document.querySelector('.inputs-row .row-head .overlay-toggle')"
+    # Its On/Off sits in the bar above the tracks, by its title; the track has no button.
+    toggle = "$('inputs-toggle')"
+    assert tools.js("$('transport').contains($('inputs-toggle')) && !$('inputs-tools').hidden")
     assert tools.js(f"{toggle}.getAttribute('aria-pressed')") == "true"
     assert tools.js(f"{toggle}.textContent") == "On"
     assert tools.js("document.querySelector('.inputs-row strong').textContent") == "Inputs Overlay"
-    assert tools.js("document.querySelectorAll('.inputs-lane button').length") == 0
+    assert tools.js("document.querySelectorAll('.inputs-row button').length") == 0
 
     # Over the video while W is down, the key in the pressed colour.
     tools.js("seek(2); drawInputs(2)")
@@ -1061,6 +1062,7 @@ def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch)
     tools.js(f"{toggle}.click()")
     assert tools.js(f"{toggle}.getAttribute('aria-pressed')") == "false"
     assert tools.js(f"{toggle}.textContent") == "Off"
+    assert tools.js("document.querySelector('.inputs-row')") is None  # no track while it's off
     tools.js("drawInputs(2)")
     assert tools.js("$('inputs-overlay').hidden")
     tools.js("undo()")
@@ -1077,7 +1079,7 @@ def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch)
     tools.js(f"{toggle}.click()")
 
     # Its panel moves and sizes it.
-    tools.js("document.querySelector('.inputs-row .toggle:not(.overlay-toggle)').click()")
+    tools.js("$('inputs-button').click()")
     assert tools.js("!$('panel').hidden && $('panel').textContent.includes('Input overlay')")
     # Its first choice is which overlay: the edit's own, kept apart from Settings' - the presets
     # among them, and last, Edit In Settings. Its label says Preset.
@@ -1145,7 +1147,7 @@ def test_the_input_overlay_drags_on_the_video_and_opens_the_overlay_editor(tmp_p
     # Without Edit open a press on it is the video's, not the overlay's.
     drag(1 / 4, 1 / 4)
     assert tools.js("ed.inputs_overlay") is None
-    tools.js("document.querySelector('.inputs-row .toggle:not(.overlay-toggle)').click()")
+    tools.js("$('inputs-button').click()")
     ready()
     x, y, width, height = drag(1 / 4, 1 / 4)
     moved = tools.js("ed.inputs_overlay")
@@ -1296,7 +1298,8 @@ def test_caption_track_and_sidebar(clips, page, tmp_path, monkeypatch):
     tools.call("Emulation.setDeviceMetricsOverride", width=1600, height=900, deviceScaleFactor=1, mobile=False)
     assert tools.wait_for("ed.info && caps.info")
     assert tools.js("ed.info.split"), tools.js("ed.info.tracks")
-    tools.js("document.querySelector('.captions-toggle').click()")
+    assert tools.js("$('inputs-tools').hidden && !document.querySelector('.captions-row')")
+    tools.js("$('captions-toggle').click()")
     assert tools.wait_for("ed.captions?.tracks.length === 1"), tools.js("$('status').textContent")
     assert calls == [([1], "base.en")]
     assert tools.js("linesAt(0.1).length === 1 && !linesAt(0.5).length && linesAt(0.9).length === 1")
@@ -1313,7 +1316,10 @@ def test_caption_track_and_sidebar(clips, page, tmp_path, monkeypatch):
         strip.value = '#ff0099';
         strip.dispatchEvent(new Event('input'));
         strip.dispatchEvent(new Event('change')); }""")
-    tools.js("for (let i=0; i<2; i++) document.querySelector('.captions-toggle').click()")
+    tools.js("$('captions-toggle').click()")
+    assert tools.js("$('captions-toggle').textContent === 'Off' && !document.querySelector('.captions-row')")
+    tools.js("$('captions-toggle').click()")
+    assert tools.js("$('captions-toggle').textContent === 'On' && !!document.querySelector('.captions-row')")
     assert tools.js("linesAt(0.1)[0].color") == "#ff0099"
     assert len(calls) == 1
     assert tools.js("!$('captions-options').lastElementChild.open")

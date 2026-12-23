@@ -446,6 +446,8 @@ function renderTimeline() {
   drawItemWaves();
   syncEffects();
   renderModeBar();
+  renderCaptionsTools();
+  renderInputsTools();
   const hidden = ed.info.tracks.length - shown.length;
   const toggle = $("toggle-unused");
   toggle.hidden = !multi || (!hidden && !ed.showUnused);

@@ -134,7 +134,7 @@ function foldKeys() {
   return [...shownTracks().map(t => String(t.index)), ...ed.layers.filter(l => l.kind === "audio").map(l => l.id)];
 }
 function allFolded() {
-  return foldKeys().every(id => folded.has(id)) && (!ed.captions || !caps.expanded);
+  return foldKeys().every(id => folded.has(id)) && (!captionsOn() || !caps.expanded);
 }
 $("fold-tracks").onclick = () => {
   const collapse = !allFolded();

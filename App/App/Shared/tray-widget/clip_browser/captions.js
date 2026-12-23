@@ -293,44 +293,51 @@ function sortCues(track, keep) {
   if (keep) ed.captionCue = { track: track.track, cue: track.cues.indexOf(keep) };
 }
 
-function captionsRows() {
-  if (!ed.info) return [];
+function captionsOn() {
+  return !!ed.captions?.tracks?.length && !!ed.captions.shown;
+}
+
+// Captions' On/Off and Edit, in the bar above the tracks.
+function renderCaptionsTools() {
   const tracks = ed.captions?.tracks || [];
-  const shown = tracks.length > 0 && ed.captions.shown;
+  const shown = captionsOn();
   const busy = caps.starting || caps.info?.job?.state === "running";
-  const row = el("div", "row captions-row captions-master");
-  row.classList.toggle("muted-track", !shown);
-  const head = el("div", "row-head");
-  const title = el("div", "title-line");
-  if (tracks.length) {
-    const expand = el("button", "captions-expand", caps.expanded ? "▾" : "▸");
-    expand.setAttribute("aria-expanded", String(caps.expanded));
-    expand.setAttribute("aria-label", "Caption tracks");
-    expand.addEventListener("click", () => {
-      caps.expanded = !caps.expanded;
-      remember({ expanded: caps.expanded });
-      renderTimeline();
-    });
-    title.append(expand);
-  }
-  const toggle = el("button", "toggle captions-toggle", shown ? "On" : "Off");
+  const toggle = $("captions-toggle");
+  toggle.textContent = shown ? "On" : "Off";
   toggle.setAttribute("aria-pressed", String(shown));
   toggle.disabled = busy || (!tracks.length && !ed.info.tracks.length);
   toggle.title = tracks.length ? "Show or hide captions in preview and export" :
     ed.info.tracks.length ? "Turn on captions and transcribe audio" : "No audio to transcribe";
-  toggle.addEventListener("click", () => {
-    if (tracks.length) change(() => { ed.captions.shown = !shown; });
-    else {
-      openCaptionsSidebar();
-      startCaptions();
-    }
-  });
-  const edit = el("button", "toggle", "Edit");
-  edit.id = "captions-button";
+  const edit = $("captions-button");
   edit.setAttribute("aria-expanded", String(captionsSidebarOpen()));
   edit.classList.toggle("open", captionsSidebarOpen());
-  edit.addEventListener("click", () => captionsSidebarOpen() ? closeCaptionsSidebar() : openCaptionsSidebar());
-  title.append(el("strong", null, "Captions"), toggle, edit);
+}
+
+$("captions-toggle").addEventListener("click", () => {
+  if (ed.captions?.tracks?.length) change(() => { ed.captions.shown = !ed.captions.shown; });
+  else {
+    openCaptionsSidebar();
+    startCaptions();
+  }
+});
+$("captions-button").addEventListener("click", () => captionsSidebarOpen() ? closeCaptionsSidebar() : openCaptionsSidebar());
+
+// [] while captions are off, else the row, and each track's when expanded.
+function captionsRows() {
+  if (!ed.info || !captionsOn()) return [];
+  const tracks = ed.captions.tracks;
+  const row = el("div", "row captions-row captions-master");
+  const head = el("div", "row-head");
+  const title = el("div", "title-line");
+  const expand = el("button", "captions-expand", caps.expanded ? "▾" : "▸");
+  expand.setAttribute("aria-expanded", String(caps.expanded));
+  expand.setAttribute("aria-label", "Caption tracks");
+  expand.addEventListener("click", () => {
+    caps.expanded = !caps.expanded;
+    remember({ expanded: caps.expanded });
+    renderTimeline();
+  });
+  title.append(expand, el("strong", null, "Captions"));
   head.append(title);
   const lane = el("div", "lane captions-lane");
   if (!caps.expanded) {
@@ -352,14 +359,14 @@ function captionsRows() {
   lane.append(el("div", "playhead"));
   lane.addEventListener("pointerdown", (e) => laneDown(e, null));
   row.append(head, lane);
-  return caps.expanded && tracks.length ? [row, ...captionTrackRows()] : [row];
+  return caps.expanded ? [row, ...captionTrackRows()] : [row];
 }
 
 function captionTrackRows() {
   const echoes = new Set(captionCues().filter((c) => c.echo).map((c) => c.cue));
   return ed.captions.tracks.map((track) => {
     const row = el("div", "row captions-row");
-    if (!track.shown || !ed.captions.shown) row.classList.add("muted-track");
+    if (!track.shown) row.classList.add("muted-track");
     const head = el("div", "row-head");
     const title = el("div", "title-line");
     title.append(colorSwatch(track), el("strong", null, `Captions: ${trackTitle(track.track)}`));
@@ -686,7 +693,7 @@ function renderTranscript() {
   if (!rows.length) {
     transcript.append(el("p", "muted transcript-empty",
       ed.captions ? "No captions yet - double-click a captions track to add one." :
-        "Turn on Captions in the timeline to transcribe audio, or choose tracks and a model below."));
+        "Turn on Captions above the timeline to transcribe audio, or choose tracks and a model below."));
     return;
   }
   transcript.style.setProperty("--time-chars", formatCueTime(duration()).length);

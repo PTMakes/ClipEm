@@ -2,8 +2,8 @@
 
 // The input overlay in the editor: the keys, mouse buttons and controller
 // recorded with the clip ("-inputs.json", tray-widget/input_capture.py), as
-// a track above the clip's video - one thin line per input, the Overlay
-// toggle at its right end - and drawn over the preview where the export puts
+// a track above the clip's video while it's on - one thin line per input, its
+// On/Off and Edit in the bar above the tracks - and drawn over the preview where the export puts
 // it. The overlay itself is a .json file (tray-widget/input_overlays.py,
 // made in Settings > Input Overlay); key_overlay.py draws the export's
 // frames from the same layout and numbers (api/project's "inputs"), so the
@@ -485,36 +485,38 @@ function inputLines() {
   return lines.slice(0, INPUT_LINES_MAX);
 }
 
-// [] without inputs, else [the row] - renderTimeline() puts it above the clip's video.
+// The overlay's On/Off and Edit, in the bar above the tracks - only for a clip with inputs.
+function renderInputsTools() {
+  $("inputs-tools").hidden = !ed.inputs;
+  const shown = overlayShown();
+  const toggle = $("inputs-toggle");
+  toggle.textContent = shown ? "On" : "Off";
+  toggle.setAttribute("aria-pressed", String(shown));
+  toggle.title = shown ? "Turn the input overlay off (it isn't exported)" : "Show the keys pressed over the video, and export them";
+  $("inputs-button").classList.toggle("open", !!ed.inputsPanel);
+}
+
+$("inputs-toggle").addEventListener("click", () => change(() => setOverlay({ shown: !overlayShown() })));
+$("inputs-button").addEventListener("click", () => {
+  ed.inputsPanel = !ed.inputsPanel;
+  if (ed.inputsPanel) {
+    ed.selection = null;
+    ed.region = null;
+    ed.fx = null;
+    ed.item = null;
+    ed.showAssets = false;
+  }
+  renderTimeline();
+  renderPanel();
+});
+
+// [] without inputs or while the overlay's off, else [the row] - renderTimeline() puts it above the clip's video.
 function inputsRows() {
-  if (!ed.info || !ed.inputs) return [];
+  if (!ed.info || !overlayShown()) return [];
   const row = el("div", "row inputs-row");
-  if (!overlayShown()) row.classList.add("muted-track");
   const head = el("div", "row-head");
   const title = el("div", "title-line");
   title.append(el("strong", null, "Inputs Overlay"));
-  const shown = overlayShown();
-  const toggle = el("button", "toggle overlay-toggle", shown ? "On" : "Off");
-  toggle.setAttribute("aria-pressed", String(shown));
-  toggle.title = shown ? "Turn the input overlay off (it isn't exported)" : "Show the keys pressed over the video, and export them";
-  toggle.addEventListener("click", () => change(() => setOverlay({ shown: !shown })));
-  title.append(toggle);
-  const options = el("button", "toggle", "Edit");
-  options.title = "Where the overlay goes, its size and opacity";
-  options.classList.toggle("open", !!ed.inputsPanel);
-  options.addEventListener("click", () => {
-    ed.inputsPanel = !ed.inputsPanel;
-    if (ed.inputsPanel) {
-      ed.selection = null;
-      ed.region = null;
-      ed.fx = null;
-      ed.item = null;
-      ed.showAssets = false;
-    }
-    renderTimeline();
-    renderPanel();
-  });
-  title.append(options);
   head.append(title);
   const lane = el("div", "lane inputs-lane");
   lane.title = "The keys and buttons recorded with this clip (Settings > Input Overlay) - drag to select, as on the video";
@@ -539,7 +541,7 @@ function inputsRows() {
 }
 
 // ---------------------------------------------------------------------------
-// The panel (Edit on the track)
+// The panel (Edit in the bar above the tracks)
 // ---------------------------------------------------------------------------
 
 const OVERLAY_CORNERS = [["top-left", "Top left"], ["top-right", "Top right"], ["bottom-left", "Bottom left"],
