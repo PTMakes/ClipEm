@@ -443,8 +443,8 @@ def inputs_file_of(folder, clip):
 
 def overlay_settings(project, settings=None):
     """Settings > Input Overlay's, with the edit's own scale, opacity and
-    overlay, and whether it's shown: the edit's choice, else Settings' "show
-    automatically"."""
+    overlay, and whether it's shown: the edit's choice, else Settings > Clip
+    Editor's "Input overlay on by default"."""
     settings = settings or input_capture.load_settings()
     chosen = project.get("inputs_overlay") or {}
     settings = dict(settings, scale=chosen.get("scale") or settings["scale"],
@@ -1134,7 +1134,8 @@ def editor_options():
     """What Settings > Clip Editor tells the page."""
     config = load_run_config()
     return {"open_in": config.get("editor_open_in") if config.get("editor_open_in") in OPEN_IN else "last",
-            "sub_tracks": config.get("editor_sub_tracks", True) is not False}
+            "sub_tracks": config.get("editor_sub_tracks", True) is not False,
+            "captions_on": config.get("editor_captions_on") is True}
 
 
 def asset_keep_days():
@@ -2333,6 +2334,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         payload = project_payload(os.path.basename(clip), source, info, project, editor.missing_features())
         payload["key"] = key
+        payload["new"] = record is None  # nothing saved for it yet: "Captions on by default" makes them
         payload["defaults"] = clip_edit.default_project(info)
         if isinstance(record, dict) and record.get("pending_captions"):
             payload["pending_captions"] = {**record["pending_captions"], "key": payload["key"]}

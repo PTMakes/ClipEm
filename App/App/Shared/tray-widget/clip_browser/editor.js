@@ -313,6 +313,8 @@ async function loadEditor(name) {
   syncSources();
   setupAudio(name);
   if (data.pending_captions) acceptCaptions(data.pending_captions);
+  ed.autoCaptions = !!(data.new && ed.editor.captions_on && ed.info.tracks.length);
+  autoCaptions();
   renderDetails();
   for (const track of ed.info.tracks) loadPeaks(name, track.index, token);
 }

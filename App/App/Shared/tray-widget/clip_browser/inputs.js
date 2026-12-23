@@ -10,7 +10,7 @@
 // two match.
 //
 // The edit's choice is ed.inputs_overlay: null until it makes one (Settings
-// > Input Overlay's "show automatically" decides), else {shown, x, y,
+// > Clip Editor's "Input overlay on by default" decides), else {shown, x, y,
 // scale, opacity, overlay} - x/y the overlay's centre in frame fractions, or
 // null for Settings' corner; scale/opacity/overlay null for Settings'.
 

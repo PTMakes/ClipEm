@@ -1335,6 +1335,15 @@ def open_dialog(start_tab=None, highlight=()):
     tk.Checkbutton(frame, text="Start the Full Editor on the sub-tracks (Mic, Desktop, apps) instead of the Mix",
                    variable=sub_tracks_var).grid(row=next_row, column=0, columnspan=2, sticky="w")
     next_row += 1
+    captions_on_var = tk.BooleanVar(value=run_config.get("editor_captions_on") is True)
+    tk.Checkbutton(frame, text="Captions on by default (made when a new clip is opened; the first time downloads "
+                               "the speech-to-text files)", variable=captions_on_var, wraplength=px(560),
+                   justify="left").grid(row=next_row, column=0, columnspan=2, sticky="w")
+    next_row += 1
+    overlay_on_var = tk.BooleanVar(value=run_config.get("editor_overlay_on") is True)
+    tk.Checkbutton(frame, text="Input overlay on by default (for clips with recorded inputs)",
+                   variable=overlay_on_var).grid(row=next_row, column=0, columnspan=2, sticky="w")
+    next_row += 1
     asset_days_var = tk.StringVar(value=str(run_config.get("editor_asset_days") or 30))
     tk.Label(frame, text="Delete unused imports after:").grid(row=next_row, column=0, sticky="w")
     asset_row = tk.Frame(frame)
@@ -2342,6 +2351,8 @@ def open_dialog(start_tab=None, highlight=()):
             run_config.update(editor_numbers)
             run_config["editor_open_in"] = next(k for k, v in open_in_labels.items() if v == open_in_combo.get())
             run_config["editor_sub_tracks"] = bool(sub_tracks_var.get())
+            run_config["editor_captions_on"] = bool(captions_on_var.get())
+            run_config["editor_overlay_on"] = bool(overlay_on_var.get())
             for key, var in menu_item_vars.items():  # read by the tray menu
                 run_config[key] = bool(var.get())
             appearance = (current_theme["id"], custom_colors())

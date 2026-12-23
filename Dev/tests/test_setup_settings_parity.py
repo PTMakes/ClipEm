@@ -38,6 +38,8 @@ SETTINGS_ONLY = {
     "editor_discord_mb": "Likewise",
     "editor_open_in": "Likewise",
     "editor_sub_tracks": "Likewise",
+    "editor_captions_on": "Likewise",
+    "editor_overlay_on": "Likewise",
     "editor_asset_days": "Likewise",
     "dark_mode": "Appearance: nothing to choose before ClipEm has been used",
     "custom_colors": "Appearance: nothing to choose before ClipEm has been used",

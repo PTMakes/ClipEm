@@ -558,6 +558,7 @@ def test_editor_settings_are_on_the_clip_editor_page_and_saved(fake_obs_config, 
     config = settings_dialog.load_run_config()
     assert config["editor_export"] == {"encoder": "x264", "quality": "best", "speed": "medium"}
     assert config["editor_sub_tracks"] is True and config["editor_open_in"] == "last"
+    assert config["editor_captions_on"] is False and config["editor_overlay_on"] is False
     assert config["editor_discord_mb"] == 20 and config["editor_asset_days"] == 30
 
 

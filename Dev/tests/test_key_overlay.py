@@ -23,7 +23,7 @@ pytest.importorskip("PIL")
 def _settings(**changes):
     settings = copy.deepcopy(input_capture.DEFAULT_SETTINGS)
     settings.update(changes)
-    return input_capture.normalize_settings(settings)
+    return dict(input_capture.normalize_settings(settings), auto_show=changes.get("auto_show", False))
 
 
 def _data(keys=None, buttons=None, axes=None, latency=0.0):

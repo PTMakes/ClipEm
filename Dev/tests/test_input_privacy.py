@@ -159,7 +159,7 @@ def test_the_input_group_warning(monkeypatch):
 def test_the_form_saves_what_it_shows(tk_root):
     form = input_overlay_form.InputOverlayForm(tk_root, {"record": True, "keys": ["W", "A"], "controller": True})
     value = form.value()
-    assert value == {"record": input_overlay_form.supported(), "auto_show": True, "controller": True,
+    assert value == {"record": input_overlay_form.supported(), "controller": True,
                      "keys": ["W", "A"]}
     form.remove_key("A")
     form.use_selection("moba")

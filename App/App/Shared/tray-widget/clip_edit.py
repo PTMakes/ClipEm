@@ -623,7 +623,7 @@ def normalize_inputs_overlay(overlay):
     "scale", "opacity", "overlay"} - x/y its centre in frame fractions, or
     None for the corner in Settings; scale/opacity None for Settings';
     overlay the one drawn (an input_overlays.py id), None for Settings' - or
-    None when the edit never chose (Settings' "show automatically" decides)."""
+    None when the edit never chose (Settings' "on by default" decides)."""
     import input_capture
 
     if not isinstance(overlay, dict) or not isinstance(overlay.get("shown"), bool):

@@ -1021,7 +1021,7 @@ def test_the_inputs_track_and_overlay_in_both_modes(tmp_path, page, monkeypatch)
     (folder / "Replay-keys-inputs.json").write_text(json.dumps(
         {"version": 1, "latency": 0, "keys": {"W": [[-3, -1]], "Space": [[-0.5, 0]]},
          "pad": {"buttons": {}, "axes": {}}}))
-    settings = input_capture.normalize_settings({"auto_show": True, "position": "top-left", "opacity": 1})
+    settings = dict(input_capture.normalize_settings({"position": "top-left", "opacity": 1}), auto_show=True)
     monkeypatch.setattr(input_capture, "load_settings", lambda: settings)
     import input_overlays
 
@@ -1106,7 +1106,7 @@ def test_the_input_overlay_drags_on_the_video_and_opens_the_overlay_editor(tmp_p
     _clip(folder, "Replay-drag.mp4", seconds=3, size="640x360")
     (folder / "Replay-drag-inputs.json").write_text(json.dumps(
         {"version": 1, "latency": 0, "keys": {"W": [[-2, -1]]}, "pad": {"buttons": {}, "axes": {}}}))
-    settings = input_capture.normalize_settings({"auto_show": True, "position": "top-left", "keys": ["W"]})
+    settings = dict(input_capture.normalize_settings({"position": "top-left", "keys": ["W"]}), auto_show=True)
     monkeypatch.setattr(input_capture, "load_settings", lambda: settings)
     opened = []
     monkeypatch.setattr(clip_browser, "open_settings", lambda tab=None: opened.append(tab) or True)
@@ -1344,6 +1344,48 @@ def test_caption_track_and_sidebar(clips, page, tmp_path, monkeypatch):
     tools.js("document.querySelector('.captions-make .primary').click()")
     assert tools.wait_for("!caps.starting && caps.info.job.state === 'idle'")
     assert calls[1] == ([1], tools.js("caps.model"))
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_captions_on_by_default_makes_them_for_new_clips_once(clips, page, tmp_path, monkeypatch, on):
+    folder = clips(2)
+    for name in ("c1.mp4", "c2.mp4"):
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:r=30:d=1",
+                        "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", str(folder / name)], check=True)
+    calls = []
+    release = threading.Event()
+
+    def transcribe(job, ffmpeg, source, indexes, project, model, work_dir, **kwargs):
+        calls.append(os.path.basename(source))
+        release.wait(20)
+        return {"model": model, "tracks": [{"track": i, "cues": [{"start": 0, "end": 0.5, "text": "Hi"}]}
+                                           for i in indexes]}
+
+    monkeypatch.setattr(clip_browser, "CAPTIONS_WORK_DIR", str(tmp_path / "work"))
+    monkeypatch.setattr(clip_browser.captions, "transcribe", transcribe)
+    monkeypatch.setattr(clip_browser, "load_run_config", lambda: {"editor_captions_on": on})
+    tools = page(folder)
+    assert tools.wait_for("ed.info && caps.info")
+    first = tools.js("ed.name")
+    second = "c2.mp4" if first == "c1.mp4" else "c1.mp4"
+    if not on:
+        time.sleep(1)
+        assert not calls and tools.js("!ed.captions && !ed.autoCaptions")
+        return
+    assert tools.wait_for("caps.info.job?.state === 'running'")
+    click(tools, second)  # opened while the first's are being made: it waits for them
+    assert tools.wait_for(f"ed.name === '{second}' && ed.autoCaptions")
+    release.set()
+    assert tools.wait_for("captionsOn()"), tools.js("$('status').textContent")
+    assert calls == [first, second]
+    tools.js("change(() => { ed.captions = null; }); flushSave()")
+    click(tools, first)
+    assert tools.wait_for(f"ed.name === '{first}' && captionsOn()")
+    click(tools, second)  # removed there: not made again
+    assert tools.wait_for(f"ed.name === '{second}'")
+    time.sleep(1)
+    assert calls == [first, second] and tools.js("!ed.captions")
 
 
 def test_workspace_controls(clips, page, tmp_path, monkeypatch):

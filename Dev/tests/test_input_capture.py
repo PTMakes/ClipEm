@@ -435,3 +435,13 @@ def test_unplugging_another_pad_keeps_the_held_stick():
     assert pads.poll() == []
     pads._queue.append((7, None, 0, 0, {}))
     assert pads.poll() == [("axis", "LX", 0.0)]
+
+
+def test_the_overlay_is_off_by_default_and_follows_the_editor_setting(monkeypatch):
+    import clipem_common
+
+    config = {"input_overlay": {"auto_show": True}}  # where it was kept before
+    monkeypatch.setattr(clipem_common, "load_run_config", lambda: config)
+    assert input_capture.load_settings()["auto_show"] is False
+    config["editor_overlay_on"] = True
+    assert input_capture.load_settings()["auto_show"] is True

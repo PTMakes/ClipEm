@@ -126,7 +126,7 @@ WASD_MOUSE_OVERLAY = "preset:wasd-mouse"
 CONTROLLER_OVERLAY = "preset:controller"
 PRESET_OVERLAYS = (ALL_KEYS_OVERLAY, WASD_MOUSE_OVERLAY, CONTROLLER_OVERLAY)
 DEFAULT_SETTINGS = {
-    "record": False, "auto_show": True, "keys": list(QUICK_SELECTIONS["wasd"][1]),
+    "record": False, "keys": list(QUICK_SELECTIONS["wasd"][1]),
     "controller": False,
     # The overlay drawn: an input_overlays.py id - the preset, or the user's own .json.
     "overlay": WASD_MOUSE_OVERLAY, "position": "bottom-left", "scale": 1.0, "opacity": 0.85,
@@ -162,7 +162,7 @@ def normalize_settings(saved):
     settings = json.loads(json.dumps(DEFAULT_SETTINGS))
     if not isinstance(saved, dict):
         return settings
-    for key in ("record", "auto_show", "controller"):
+    for key in ("record", "controller"):
         if isinstance(saved.get(key), bool):
             settings[key] = saved[key]
     if "keys" in saved:
@@ -189,7 +189,9 @@ def normalize_settings(saved):
 def load_settings():
     from clipem_common import load_run_config
 
-    return normalize_settings(load_run_config().get("input_overlay"))
+    config = load_run_config()
+    # auto_show: Settings > Clip Editor's "Input overlay on by default".
+    return dict(normalize_settings(config.get("input_overlay")), auto_show=config.get("editor_overlay_on") is True)
 
 
 # ---------------------------------------------------------------------------

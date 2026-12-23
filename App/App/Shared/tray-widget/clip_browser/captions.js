@@ -1194,6 +1194,23 @@ function renderCaptionLook(parent) {
 // Making them
 // ---------------------------------------------------------------------------
 
+// Settings > Clip Editor's "Captions on by default": makes them for a clip with
+// nothing saved yet. While another clip's are being made it waits its turn
+// (ed.autoCaptions stays set, and this is called again when they're done).
+async function autoCaptions() {
+  if (!ed.autoCaptions) return;
+  const { key } = ed;
+  const info = await loadCaptionsInfo().catch(() => null);
+  if (!info?.supported || key !== ed.key || !ed.autoCaptions) return;
+  if (caps.starting || info.job?.state === "running") return;
+  ensurePicked();
+  if (ed.captions || !caps.picked.size) ed.autoCaptions = false;
+  else {
+    setStatus("Making captions...");
+    startCaptions();
+  }
+}
+
 async function startCaptions() {
   if (caps.starting || caps.info?.job?.state === "running") return;
   const { name, key } = ed;
@@ -1201,6 +1218,7 @@ async function startCaptions() {
   try {
     const info = await loadCaptionsInfo();
     if (key !== ed.key || info.job?.state === "running") return;
+    ed.autoCaptions = false;
     if (!info.supported) throw new Error("Captions are unavailable on this system.");
     ensurePicked();
     if (!caps.picked.size) throw new Error("Choose an audio track under Regenerate Captions.");
@@ -1217,6 +1235,7 @@ async function startCaptions() {
     caps.starting = false;
     renderTimeline();
     renderCaptionsSidebar();
+    autoCaptions();
   }
 }
 
@@ -1250,6 +1269,7 @@ function pollCaptions() {
     }
     renderTimeline();
     renderCaptionsSidebar();
+    autoCaptions();
   }, CAPTION_POLL_MS);
 }
 

@@ -169,7 +169,6 @@ class InputOverlayForm(tk.Frame):
         self.on_change = on_change or (lambda: None)
         s = self.settings
         self.record_var = tk.BooleanVar(value=s["record"])
-        self.auto_show_var = tk.BooleanVar(value=s["auto_show"])
         self.controller_var = tk.BooleanVar(value=s["controller"])
         self.keys = list(s["keys"])
         self.chooser = None
@@ -179,8 +178,6 @@ class InputOverlayForm(tk.Frame):
                        "for the editor's input overlay", variable=self.record_var, wraplength=px(560),
             justify="left", command=self._sync)
         self.record_check.pack(anchor="w")
-        tk.Checkbutton(self, text="Show the overlay on clips that have it, when they're opened in the editor",
-                       variable=self.auto_show_var).pack(anchor="w")
         tk.Checkbutton(self, text="Controllers too (buttons, sticks and triggers)", variable=self.controller_var,
                        command=self._controller_changed).pack(anchor="w")
 
@@ -320,5 +317,5 @@ class InputOverlayForm(tk.Frame):
 
     def value(self):
         """Its part of run_config["input_overlay"]."""
-        return {"record": bool(self.record_var.get()) and supported(), "auto_show": bool(self.auto_show_var.get()),
+        return {"record": bool(self.record_var.get()) and supported(),
                 "controller": bool(self.controller_var.get()), "keys": list(self.keys)}
